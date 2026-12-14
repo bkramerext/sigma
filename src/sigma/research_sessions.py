@@ -9392,18 +9392,17 @@ async def start_session(
                 locked_view, _locked_guard = _snapshot(view.path)
                 if locked_view.project.id != expected_project_id:
                     raise ProjectError("Project identity changed during research preflight")
-                current_limits = _session_start_limits(
-                    get_limits(view.path), expected_limits, flat=session_settings is not None
-                )
-                _admitted_selection.require_input_coverage(
-                    current_limits["maximum_input_tokens_per_session"]
-                )
                 current = _read(view.path, existing["id"])
                 if current.get("idempotency_key") != idempotency_key:
                     raise ProjectError("Research admission identity changed.")
-                _admitted_selection.require_input_coverage(
-                    current.get("maximum_input_tokens_per_session")
-                )
+                if current.get("status") not in {
+                    "paused", "stopped", "ended", "completed", "failed"
+                }:
+                    # A relaunch must match the original frozen cap; current
+                    # global defaults cannot grant authority over an old run.
+                    _admitted_selection.require_input_coverage(
+                        current.get("maximum_input_tokens_per_session")
+                    )
                 existing = current
     if existing is not None:
         if preview_only or _bounded_historical_restore is not None:
@@ -9566,10 +9565,6 @@ async def start_session(
                     "model_calls": 2 * turn_limit,
                 }
             runtime_limits = _effective_limits(limits)
-            if _admitted_selection is not None:
-                _admitted_selection.require_input_coverage(
-                    limits["maximum_input_tokens_per_session"]
-                )
             records = (
                 historical_records() if _bounded_historical_restore is not None else _all(view.path)
             )
@@ -9577,7 +9572,9 @@ async def start_session(
                 (r for r in records if r.get("idempotency_key") == idempotency_key), None
             )
             if existing:
-                if _admitted_selection is not None:
+                if _admitted_selection is not None and existing.get("status") not in {
+                    "paused", "stopped", "ended", "completed", "failed"
+                }:
                     _admitted_selection.require_input_coverage(
                         existing.get("maximum_input_tokens_per_session")
                     )
@@ -9600,6 +9597,10 @@ async def start_session(
                         existing, view.path, check_deadline=False
                     )
                 return _public(_recover(existing))
+            if _admitted_selection is not None:
+                _admitted_selection.require_input_coverage(
+                    limits["maximum_input_tokens_per_session"]
+                )
             continuation_source = (
                 _continuation_source(
                     records, _continuation_source_id, expected_project_id, selected_ids
