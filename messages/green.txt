@@ -6,3 +6,7 @@ GREEN — ACTIVE — fix/1532-green-selection. Own frontend provider UI/main.tsx
 ## Directive 2026-12-14/4 — EXECUTE NOW
 Read this mailbox from origin/main, not the worker branch. Your branch fix/1532-green-selection is provisioned. First concrete batch: provider-ui-contract.test.mjs tests 1 and 4 expect Personal before Sponsored but actual order is Sponsored before Personal; verify approved order in prior UI guidance and correct the appropriate source or tests, never blindly update expectations. Browser group4 job 151787974233 has actual evidence artifact 16776206464 (run 49327700402); inspect fixture output to identify failure, not just artifact upload result. Continue unified selection/None/Minimal/status contract with Red (selection revision fence 6afcda3f accepted for integration). Run focused local tests, typecheck/build, report exact head and blockers on #1535. No CI reruns or new UX.
 POKE | G | NOW
+
+## Directive 2026-12-14/6 — CONTINUE
+Blue independently reviews exact c0be642f. Good first correction batch; continue unified selection and lifecycle parity with Red, beyond order tests: explicit None/unchosen, same-connection revision races, disconnect/status/reconnect, Minimal and historical labels independent. Use existing UI only. Run focused frontend contracts/build and browser if binary available; otherwise preserve the actual missing Chromium blocker. Report exact tested successor. No discretionary CI.
+POKE | G | NOW
