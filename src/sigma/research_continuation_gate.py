@@ -94,7 +94,9 @@ def _clean_attempt(row: Any) -> bool:
     return True
 
 
-def require_clean_attempt_history(source: dict[str, Any]) -> OriginalRunProof | None:
+def require_clean_attempt_history(
+    source: dict[str, Any], *, report_workspace_id: str | None = None
+) -> OriginalRunProof | None:
     """Called only on an authorized, saved source under the project writer fence."""
     steps = source.get("steps", [])
     reviews = source.get("supervisor_reviews", [])
@@ -152,7 +154,14 @@ def require_clean_attempt_history(source: dict[str, Any]) -> OriginalRunProof | 
             or root_project is None
         ):
             raise ProjectError("Continuation source has unresolved original provider evidence.")
-        proof = read_original_rekeyed_run_attempts(session_id=root, project_id=root_project)
+        if report_workspace_id is None:
+            proof = read_original_rekeyed_run_attempts(session_id=root, project_id=root_project)
+        else:
+            # Only the reporting caller supplies an authenticated workspace.
+            # Continuation proof remains independent of current billing.
+            proof = read_original_rekeyed_run_attempts(
+                session_id=root, project_id=root_project, required_workspace_id=report_workspace_id
+            )
     elif "inference_admission_version" not in source:
         if read_original_job_presence(session_id=session_id) != "absent":
             raise ProjectError("Continuation source has unresolved original provider evidence.")
