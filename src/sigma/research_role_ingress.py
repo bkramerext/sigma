@@ -386,7 +386,11 @@ async def dispatch_saved_role(
     output = rs._validate_role_domain_response(
         record, role, context, data, rs._role_schema_model(role, context)
     )
-    rs._validate_guidance_acknowledgments(context.get("human_guidance", []), output)
+    from sigma import brainstorm_messages
+
+    rs._validate_guidance_acknowledgments(
+        context.get("human_guidance", []), output, brainstorm=brainstorm_messages.enabled(record)
+    )
     usage = observation.receipt.usage
     return ResearchRoleResult(
         output=output,
