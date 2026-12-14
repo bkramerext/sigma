@@ -62,7 +62,6 @@ class SettingsFixture:
         self.receipts = {}
         self.mutations = []
         self.errors = []
-        self.reject_next_swap = False
 
     def effective(self, slot):
         selected = self.selected[slot]
@@ -203,9 +202,6 @@ class SettingsFixture:
             "primary_preference_revision", "secondary_preference_revision"
         }
         primary, secondary = self.selected["primary"], self.selected["secondary"]
-        if self.reject_next_swap:
-            self.reject_next_swap = False
-            return "stale_revision"
         if (
             body["expected_revision"] != str(self.revision)
             or body["primary_connection_id"] != primary
