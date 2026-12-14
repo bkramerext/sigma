@@ -2,9 +2,11 @@
 
 import unittest
 from copy import deepcopy
+from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sigma.inference_adapter import UsageObservation
 from sigma.projects import ProjectError
 from sigma.research_continuation_gate import require_clean_attempt_history
 from sigma.research_role_ingress import VERSION
@@ -106,29 +108,77 @@ class ContinuationGateTests(unittest.TestCase):
             )
 
     def test_local_registered_source_uses_original_identity_and_all_attempts(self):
+        usage = UsageObservation(20, 10, 5, None)
+        ids = ("role", "review", "compiler", "curation")
+
+        def observation(identifier, *, auxiliary=False):
+            return {
+                "attempt_id": identifier,
+                "claim_id": "claim-" + identifier,
+                ("wire_sha256" if auxiliary else "request_sha256"): "wire-" + identifier,
+                "provider": "openai",
+                "model": "original-model",
+                "reasoning_effort": "medium",
+                "funding": "personal",
+                "receipt_state": "terminal",
+                "usage": asdict(usage),
+            }
+
         source = {
             **_source(),
             "inference_admission_version": VERSION,
+            "steps": [
+                {
+                    "id": "role",
+                    "status": "completed",
+                    "inference_observation": observation("role"),
+                }
+            ],
             "supervisor_reviews": [
-                {"id": "review", "status": "completed", "attempt_status": "settled"}
+                {
+                    "id": "review",
+                    "status": "completed",
+                    "attempt_status": "settled",
+                    "inference_observation": observation("review"),
+                }
             ],
             "reference_compilation": {
                 "status": "completed",
                 "admitted_attempt_id": "compiler",
-                "attempts": [{"usage_status": "known"}],
+                "attempts": [
+                    {
+                        "attempt_id": "compiler",
+                        "usage_status": "known",
+                        "inference_observation": observation("compiler", auxiliary=True),
+                    }
+                ],
             },
             "obligation_curation_attempts": [
                 {
                     "admitted_attempt_id": "curation",
                     "status": "completed",
                     "attempt_status": "settled",
+                    "inference_observation": observation("curation", auxiliary=True),
                 }
             ],
         }
         before = deepcopy(source)
         attempts = tuple(
-            SimpleNamespace(attempt_id=identifier, funding="original-payer")
-            for identifier in ("role", "review", "compiler", "curation")
+            SimpleNamespace(
+                attempt_id=identifier,
+                state="settled",
+                settlement=SimpleNamespace(
+                    attempt_id=identifier,
+                    claim_id="claim-" + identifier,
+                    wire_sha256="wire-" + identifier,
+                    family="openai",
+                    model="original-model",
+                    effort="medium",
+                    funding="personal",
+                    usage=usage,
+                ),
+            )
+            for identifier in ids
         )
         with patch(
             "sigma.provider_settlement_proof.read_original_run_attempts", create=True
@@ -145,6 +195,26 @@ class ContinuationGateTests(unittest.TestCase):
             lookup.assert_called_with(
                 project_id="project", session_id="current-session", idempotency_key="original-key"
             )
+            for field, changed in (
+                ("funding", "sponsored"),
+                ("model", "other-model"),
+                ("claim_id", "other-claim"),
+                ("request_sha256", "different-wire"),
+                ("usage", {**asdict(usage), "cached_input_tokens": 0}),
+            ):
+                with self.subTest(field=field):
+                    tampered = deepcopy(source)
+                    tampered["steps"][0]["inference_observation"][field] = changed
+                    with self.assertRaisesRegex(ProjectError, "disagrees"):
+                        require_clean_attempt_history(tampered)
+            tampered = deepcopy(source)
+            tampered["reference_compilation"]["attempts"] = []
+            with self.assertRaises(ProjectError):
+                require_clean_attempt_history(tampered)
+            tampered = deepcopy(source)
+            tampered["steps"] = []
+            with self.assertRaisesRegex(ProjectError, "missing original"):
+                require_clean_attempt_history(tampered)
         self.assertEqual(before, source)
 
     def test_unrekeyed_import_flag_cannot_replace_missing_local_proof(self):
