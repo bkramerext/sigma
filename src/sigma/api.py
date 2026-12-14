@@ -2763,8 +2763,36 @@ async def research_sessions_view(path: str):
     "/api/projects/research-sessions/{session_id}",
     dependencies=[Depends(_recover_registered_research_view)],
 )
-async def research_session_view(session_id: str, path: str):
-    return research_sessions.get_session(path, session_id)
+async def research_session_view(session_id: str, path: str, request: Request):
+    from sigma.provider_lifecycle import BrowserAuthority
+
+    # History does not require a current provider, connection, model or budget.
+    # Only a verified signed-in workspace may request original ledger evidence.
+    browser = None
+    principal = cloud_auth.current_principal()
+    workspace = cloud_workspaces.current()
+    if (
+        principal is not None
+        and principal.role in {"member", "admin"}
+        and workspace is not None
+        and not workspace.guest
+        and workspace.verified_subject == principal.subject
+        and workspace.email == principal.email
+    ):
+        try:
+            verified = BrowserAuthority.verify(
+                cloud_auth._raw_session(request, cloud_auth.config())
+            )
+        except ProjectError:
+            pass  # Preserve ordinary saved history without ledger disclosure.
+        else:
+            if verified.owner == principal.subject:
+                browser = verified
+    if browser is None:
+        return await run_in_threadpool(research_sessions.get_session, path, session_id)
+    return await run_in_threadpool(
+        research_sessions.get_session, path, session_id, browser=browser
+    )
 
 
 class ClientDiagnosticRequest(OpenRequest):
