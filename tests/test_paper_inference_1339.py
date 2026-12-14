@@ -407,8 +407,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             effort="low",
             scope=replace(scope, connection_id="personal"),
         )
+        revised_personal = replace(personal, effort="medium")
+        registration = AsyncMock()
+        registration.managed_launch_selection.side_effect = [sponsor, revised_personal]
+        registration.managed_launch_route = lambda selected: selected.kind
         native = NativeLegacySelection(
-            AsyncMock(), BrowserAuthority("owner", "generation", "proof"), sponsor, "project", path
+            registration, BrowserAuthority("owner", "generation", "proof"), sponsor, "project", path
         )
         credential = {
             "mode": "chatgpt",
@@ -439,7 +443,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
 
         def send(request):
             wire = json.loads(request.content)
-            expected = sponsor if not sends else personal
+            expected = sponsor if not sends else revised_personal
             self.assertEqual(wire["model"], expected.model)
             self.assertEqual(wire["reasoning"], {"effort": expected.effort})
             self.assertEqual(request.headers["Authorization"], "Bearer fixture-token")
@@ -476,7 +480,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 "completed",
                 side_effect=[
                     response(sponsor.model, authored.model_dump_json()),
-                    response(personal.model, '{"result":"accepted"}'),
+                    response(revised_personal.model, '{"result":"accepted"}'),
                 ],
             ),
             patch.object(
@@ -512,6 +516,10 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(result.model_dump(), {"result": "accepted"})
             self.assertEqual(reserve.await_count, 2)
+            self.assertEqual(registration.managed_launch_selection.await_count, 2)
+            registration.managed_launch_selection.assert_awaited_with(
+                native.browser, slot="primary", task=None
+            )
             self.assertIs(settle.call_args_list[0].args[0], claim)
             self.assertIsNone(settle.call_args_list[1].args[0])
         self.assertEqual(len(sends), 2)
@@ -520,9 +528,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(paper_inference.valid_attempt_metadata(proofread))
         self.assertNotEqual(proofread["attempt_id"], accepted["attempt_id"])
         self.assertEqual(proofread["model"], personal.model)
-        self.assertEqual(proofread["effort"], personal.effort)
+        self.assertEqual(proofread["effort"], revised_personal.effort)
         self.assertEqual(proofread["funding"], "personal")
-        config = {"model": personal.model, "reasoning_effort": personal.effort}
+        config = {"model": revised_personal.model, "reasoning_effort": revised_personal.effort}
         work = {
             **config,
             "one_shot_attempt": accepted,
