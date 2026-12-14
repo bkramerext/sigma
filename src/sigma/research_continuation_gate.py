@@ -13,6 +13,14 @@ _ERROR = "Continuation requires a clean saved research checkpoint."
 def _clean_attempt(row: Any) -> bool:
     if not isinstance(row, dict):
         return False
+    if row.get("status") in ("running", "pending", "queued", "unknown"):
+        return False
+    if row.get("status") == "interrupted" and row.get("attempt_status") not in (
+        "settled",
+        "not_dispatched",
+        "provider_rejected",
+    ) and row.get("usage_status") not in ("known", "rejected", "not_dispatched"):
+        return False
     if row.get("attempt_status") not in (
         None,
         "settled",
@@ -48,11 +56,7 @@ def _rekeyed_history(source: dict[str, Any]) -> bool:
         origin_id = source.get("source_session_id")
     else:
         return False
-    return (
-        isinstance(origin_id, str)
-        and bool(origin_id)
-        and origin_id != source.get("id")
-    )
+    return isinstance(origin_id, str) and bool(origin_id) and origin_id != source.get("id")
 
 
 def require_clean_attempt_history(source: dict[str, Any]) -> None:
@@ -112,7 +116,7 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
     # A valid but incomplete set of ledger rows is not a proof of the saved
     # physical attempts. Cross-check the original IDs without using new funding.
     physical_ids = {attempt.attempt_id for attempt in proof.attempts}
-    required_ids = set()
+    required_ids: set[str] = set()
     for rows, field in ((steps, "id"), (reviews, "id"), (curation, "admitted_attempt_id")):
         for row in rows:
             if row.get("attempt_status") == "not_dispatched":
