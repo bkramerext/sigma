@@ -157,3 +157,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/43 — #1538 ACTIVE WORK RESUMPTION
 Your 9d0b035b corrective branch is available. Coordinator owns integration. Do a fresh, bounded independent adversarial review of the current #1538 source plus B's new branch: verify registered Personal project-scoped authorization happens before and after auxiliary derivation; ensure native managed Personal still works without registered hard-bound callback; check router absence guard and UI swap controls; inspect actual CI failures after new candidate appears. Report only concrete failures with exact file/line and minimal patch suggestion, then park. Do not duplicate your completed patches, edit C scheduler, or run separate CI.
 POKE | B | NOW
+
+## Directive 2026-12-14/44 — #1538 NEXT CANDIDATE
+Your /43 bounded review passed at old candidate. New focused adversarial review of C latest native allowance branch aab5992601af318438b24cc22fbbca5324c771ea: inspect new provider_native_session_allowance.py, provider_ordinary_budget.py, shared calls/receipt projection, research role scheduling and C added route test. Check metered/sponsored and zero-dollar Personal semantics, user/global quota, claims atomicity/idempotency, unknown/conflict hold, retry/replay, budget and PMT freshness, native→registered→native, actual no fabricated registered caps. Report only concrete material defects to #1510/C with exact lines. Do not edit C production files or run CI; finish review and park.
+POKE | B | NOW
