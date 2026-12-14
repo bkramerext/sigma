@@ -168,6 +168,14 @@ class BrainstormMessagesTests(unittest.TestCase):
         branch["pending_skeptic"] = {"message": "wrong"}
         self.assertIsNone(rs._protocol_completion_recovery_plan(record)[0])
         branch["pending_skeptic"] = {"message": "second"}
+        duplicate_id = deepcopy(record)
+        duplicate_id["steps"][1]["id"] = duplicate_id["steps"][0]["id"]
+        with self.assertRaisesRegex(ProjectError, "does not match"):
+            rs._require_accepted_brainstorm_pair(duplicate_id, branch)
+        wrong_cycle = deepcopy(record)
+        wrong_cycle["steps"][1]["cycle"] = 2
+        with self.assertRaisesRegex(ProjectError, "does not match"):
+            rs._require_accepted_brainstorm_pair(wrong_cycle, branch)
         rs._commit_brainstorm_pair(record, branch)
         self.assertNotIn("pending_skeptic", branch)
         self.assertNotIn("pending_investigation", branch)

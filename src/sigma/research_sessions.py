@@ -19939,6 +19939,12 @@ def _require_accepted_brainstorm_pair(record: dict[str, Any], branch: dict[str, 
     if (
         not brainstorm_messages.enabled(record)
         or [item["speaker"] for item in messages] != ["ai_1", "ai_2"]
+        or len({item["step_id"] for item in messages}) != 2
+        or any(
+            not isinstance(item.get("step_id"), str) or not item["step_id"]
+            or item.get("cycle") != cycle
+            for item in messages
+        )
         or {"message": messages[0]["message"]} != branch.get("pending_investigation")
         or {"message": messages[1]["message"]} != branch.get("pending_skeptic")
     ):
