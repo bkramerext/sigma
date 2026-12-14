@@ -5,12 +5,12 @@ import hashlib
 import json
 import unittest
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
 import httpx2
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from test_registered_gemini_paper_http_1341 import make_gemini_fixture
 
 from sigma import (
@@ -26,7 +26,77 @@ from sigma import (
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_managed_legacy import NativeLegacySelection, current_native_selection
 from sigma.provider_registration import ExecutionBudget
+
+
+class ManagedNativeQAScope(unittest.IsolatedAsyncioTestCase):
+    async def test_native_answer_task_owns_explicit_selection(self):
+        native = Mock(spec=NativeLegacySelection)
+        native.path = "/fixture/project"
+        body = api.ResearchQARequest(
+            path=native.path,
+            expected_project_id="fixture-project",
+            expected_binding="opaque-native-connection",
+            request_id=uuid4().hex,
+            question="What was established?",
+        )
+        request = Request({"type": "http", "method": "POST", "path": "/api/projects/research-qa"})
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def answer(path, question, project_id, binding, request_id, **kwargs):
+            self.assertIs(current_native_selection(), native)
+            self.assertEqual(
+                (path, question, project_id, binding, request_id),
+                (
+                    native.path,
+                    body.question,
+                    body.expected_project_id,
+                    body.expected_binding,
+                    body.request_id,
+                ),
+            )
+            self.assertEqual(kwargs, {})
+            entered.set()
+            await release.wait()
+            self.assertIs(current_native_selection(), native)
+            return {"answer": "fixture"}
+
+        registered = (Mock(), Mock())
+        with (
+            patch.object(api, "_provider_execution_context", return_value=registered),
+            patch.object(api, "_managed_native_project_authority", return_value=native) as choose,
+            patch.object(api, "require_cloud_inference_binding") as legacy,
+            patch.object(api.research_qa, "answer", side_effect=answer) as dispatch,
+            patch.object(api, "_research_qa_tasks", {}),
+            patch.object(api.memory_guard, "require_capacity"),
+            patch.object(api.memory_guard, "track_task"),
+            patch.object(project_collaboration, "collaborator_identity", return_value="alice")
+            as identity,
+        ):
+            task = asyncio.create_task(api.research_qa_answer(body, request))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                self.assertIsNone(current_native_selection())
+                identity.return_value = "bob"
+                with self.assertRaisesRegex(api.ProjectError, "different request parameters"):
+                    await api.research_qa_answer(body, request)
+                self.assertEqual(dispatch.await_count, 1)
+                legacy.assert_not_awaited()
+                choose.assert_awaited_with(
+                    request,
+                    registered,
+                    path=body.path,
+                    project_id=body.expected_project_id,
+                    expected_binding=body.expected_binding,
+                    kind="research_qa",
+                    run_id=body.request_id,
+                )
+            finally:
+                release.set()
+                result = await task
+            self.assertEqual(result, {"answer": "fixture"})
+            self.assertIsNone(current_native_selection())
 
 
 class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
