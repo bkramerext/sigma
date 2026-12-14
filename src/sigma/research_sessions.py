@@ -7720,7 +7720,10 @@ def _authorized_original_settlement(
                 elif not canonical.is_relative_to(workspace.path):
                     raise ProjectError("Research report workspace identity changed.")
                 with role_fence(browser) as live:
-                    if live.principal.email.casefold() != workspace.email.casefold():
+                    if (
+                        workspace.email is None
+                        or live.principal.email.casefold() != workspace.email.casefold()
+                    ):
                         raise ProjectError("Research report workspace identity changed.")
                     if (
                         current != record
