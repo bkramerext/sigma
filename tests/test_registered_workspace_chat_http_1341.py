@@ -628,8 +628,31 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         replay = events(
                             await client.post("/api/explorelean/analyze", json=analysis)
                         )[-1]
-                        recovered_turn = events(await client.post("/api/chat/turn", json=turn))[-1]
+                        switched = {
+                            "expected_binding": vertex,
+                            "model": fixture.selected_model,
+                            "reasoning_effort": "high",
+                        }
+                        recovered_turn = events(
+                            await client.post("/api/chat/turn", json={**turn, **switched})
+                        )[-1]
                         self.assertEqual(recovered_turn, first[-1])
+                        recovered_review = await client.post(
+                            "/api/chat/supervisor", json={**review, **switched}
+                        )
+                        self.assertEqual(recovered_review.status_code, 200)
+                        self.assertEqual(recovered_review.json(), response.json())
+                        recovered_analysis = events(
+                            await client.post(
+                                "/api/explorelean/analyze",
+                                json={
+                                    **analysis,
+                                    "expected_binding": sponsor,
+                                    "model": "gpt-6.1-sol",
+                                },
+                            )
+                        )[-1]
+                        self.assertEqual(recovered_analysis, result)
                         select.assert_not_called()
                     self.assertEqual(replay, result)
                     self.assertEqual(len(calls), 3)
