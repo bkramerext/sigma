@@ -353,6 +353,7 @@ class OpenAIAttemptAuthority:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
         native_plan = binding.effective_openai_mode() == "chatgpt"
+        plan_label = "Personal" if kind == "chatgpt" else "Sponsored"
         verifier = (
             self.personal_bound_verifier if kind == "chatgpt" else self.sponsored_bound_verifier
         )
@@ -371,7 +372,7 @@ class OpenAIAttemptAuthority:
             try:
                 payload = json.loads(wire.body)
             except (ValueError, UnicodeError):
-                raise ProjectError("Invalid bounded native plan request.") from None
+                raise ProjectError(f"Invalid bounded {plan_label} request.") from None
             if (
                 not isinstance(payload, dict)
                 or payload.get("model") != binding.model
@@ -403,7 +404,7 @@ class OpenAIAttemptAuthority:
                 or ("instructions" in payload and not isinstance(payload["instructions"], str))
                 or ("text" in payload and not _bounded_personal_text_format(payload["text"]))
             ):
-                raise ProjectError("Invalid bounded native plan request.")
+                raise ProjectError(f"Invalid bounded {plan_label} request.")
         elif (
             kind != "chatgpt_sponsored"
             or binding.effective_openai_mode() != "api_key"
@@ -443,7 +444,7 @@ class OpenAIAttemptAuthority:
                 ):
                     raise ProjectError("Provider credential binding changed.")
                 if native_plan and (verifier is None or not verifier(binding, wire.output_limit)):
-                    raise ProjectError("No current verified native plan output-bound evidence.")
+                    raise ProjectError(f"No current verified {plan_label} output-bound evidence.")
                 policy = self.policy(wire, live.principal)
                 if kind == "chatgpt" and (
                     policy.cost_scope != "metered" or policy.tariff is not None
