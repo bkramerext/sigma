@@ -816,7 +816,7 @@ class NativeClaimsTests(unittest.TestCase):
                         "operation_id": operation_id,
                         "attempt_id": uuid4().hex,
                         "status": "pending",
-                        "creator": "creator",
+                        "creator": "owner@example.invalid",
                         "owner": "owner",
                         "locator": proof.locator,
                         "project_id": proof.project_id,
@@ -858,7 +858,7 @@ class NativeClaimsTests(unittest.TestCase):
                         text_conversion_requests.reserve(proof.path, operation_id, marker, verify)
                     with self.assertRaises(ProjectError):
                         text_conversion_requests.replay_completed(
-                            proof.path, operation_id, authored, verify
+                            proof.path, operation_id, authored, verify, browser=authority.browser
                         )
                     attempt = reserve_legacy_project_attempt(
                         self.live, selected, proof.project_id, proof.path, payload, 8000
@@ -896,15 +896,49 @@ class NativeClaimsTests(unittest.TestCase):
                     with patch.object(cloud_research, "_PROCESS_EPOCH", "historical-replay"):
                         self.assertEqual(
                             text_conversion_requests.replay_completed(
-                                proof.path, operation_id, authored, verify
+                                proof.path, operation_id, authored, verify, browser=authority.browser
                             ),
                             result,
                         )
                     self.assertEqual(self.path.read_bytes(), before)
                     publish.assert_called_once_with()
+                    # Request context and project membership remain unchanged.
+                    # Expired/revoked live authority must fail before source or ledger reads.
+                    for reason in (
+                        "Provider session authorization changed.",
+                        "Provider authorization revoked.",
+                    ):
+                        with (
+                            patch(
+                                "sigma.provider_lifecycle.role_fence",
+                                side_effect=ProjectError(reason),
+                            ),
+                            self.assertRaises(ProjectError),
+                        ):
+                            text_conversion_requests.replay_completed(
+                                proof.path,
+                                operation_id,
+                                authored,
+                                verify,
+                                browser=authority.browser,
+                            )
+                        self.assertEqual(self.path.read_bytes(), before)
                     with self.assertRaises(ProjectError):
                         text_conversion_requests.replay_completed(
-                            proof.path, operation_id, {**authored, "scope": "project"}, verify
+                            proof.path,
+                            operation_id,
+                            {**authored, "creator": "different@example.invalid"},
+                            verify,
+                            browser=authority.browser,
+                        )
+                    self.assertEqual(self.path.read_bytes(), before)
+                    with self.assertRaises(ProjectError):
+                        text_conversion_requests.replay_completed(
+                            proof.path,
+                            operation_id,
+                            {**authored, "scope": "project"},
+                            verify,
+                            browser=authority.browser,
                         )
                     with cloud_research._transaction() as db:
                         db.execute(
@@ -914,6 +948,6 @@ class NativeClaimsTests(unittest.TestCase):
                         )
                     with self.assertRaises(ProjectError):
                         text_conversion_requests.replay_completed(
-                            proof.path, operation_id, authored, verify
+                            proof.path, operation_id, authored, verify, browser=authority.browser
                         )
             self.assertEqual(self.calls(), [("usage_estimated", 0.02, 15)])

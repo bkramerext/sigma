@@ -12,12 +12,16 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sigma import cloud_research, cloud_workspaces, project_collaboration
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.projects import ProjectError, project_write_lock
 from sigma.provider_admission import _binding_json, _digest
+
+if TYPE_CHECKING:
+    from sigma.provider_lifecycle import BrowserAuthority, FencedRole
+
 
 MAX_RECORD_BYTES = 2_000_000
 
@@ -603,10 +607,33 @@ def _verify_saved_result(db, marker, row):
     return result
 
 
-def replay_completed(path, operation_id, authored, verify_source):
-    """Replay an exact authored conversion before resolving the current payer."""
+def _check_live_creator(browser: "BrowserAuthority", live: "FencedRole", marker) -> None:
+    workspace = cloud_workspaces.current()
+    principal = live.principal
+    if (
+        workspace is None
+        or workspace.guest
+        or not workspace.workspace_id
+        or workspace.verified_subject != browser.owner
+        or principal.subject != browser.owner
+        or principal.subject != marker["owner"]
+        or principal.role not in ("member", "admin")
+        or not workspace.email
+        or workspace.email.casefold() != principal.email.casefold()
+        or marker["creator"] != principal.email.casefold()
+    ):
+        raise ProjectError("Verified conversion creator authorization changed.")
+
+
+def replay_completed(
+    path, operation_id, authored, verify_source, *, browser: "BrowserAuthority"
+):
+    """Replay an exact authored conversion under live role, not current payer."""
+    from sigma.provider_lifecycle import role_fence
+
     try:
-        with project_write_lock(path, advance_revision=False):
+        with project_write_lock(path, advance_revision=False), role_fence(browser) as live:
+            _check_live_creator(browser, live, authored)
             _check_owner(path, authored)
             verify_source()
             database = cloud_research._database()
