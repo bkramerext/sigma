@@ -653,9 +653,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(tuple(receipt), (None, 28))
                                 self.assertEqual(
                                     row["charged_units"],
-                                    cloud_research._money_units(
-                                        Decimal("0.0004035"), upward=True
-                                    ),
+                                    cloud_research._money_units(Decimal("0.0004035"), upward=True),
                                 )
                             joined = db.execute(
                                 "SELECT j.job_kind,j.project_id,j.workspace_id,a.call_limit,"

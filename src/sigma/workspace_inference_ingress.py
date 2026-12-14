@@ -119,7 +119,7 @@ async def execute(
     operation = WorkspaceOperation(
         workspace.workspace_id, kind, operation_id, resource_id, semantic_digest(semantic_input)
     )
-    previous = replay_workspace(browser, operation, selected)
+    previous = replay_workspace(browser, operation, resource_fence=resource_fence)
     if previous is not None:
         return previous
     policy = getattr(request.app.state, "registered_workspace_budget_policy", None)

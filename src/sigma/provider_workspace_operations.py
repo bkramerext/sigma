@@ -164,8 +164,13 @@ def require_selection(job: WorkspaceJob, selected: SelectedProvider) -> None:
         raise ProjectError("Workspace operation selection changed.")
 
 
-def _replay(db, previous, marker, operation, owner):
-    if previous["owner"] != owner or previous["marker"] != marker:
+def _replay(db, previous, operation: WorkspaceOperation, owner: str):
+    marker = json.loads(previous["marker"])
+    if (
+        previous["owner"] != owner
+        or marker["owner"] != owner
+        or marker["operation"] != asdict(operation)
+    ):
         raise ProjectError("Workspace operation identifier belongs to a different request.")
     if previous["result"] is None:
         raise ProjectError("Workspace operation may already have reached the provider.")
@@ -177,11 +182,15 @@ def _replay(db, previous, marker, operation, owner):
 
 
 def replay_workspace(
-    browser: BrowserAuthority, operation: WorkspaceOperation, selected: SelectedProvider
+    browser: BrowserAuthority,
+    operation: WorkspaceOperation,
+    *,
+    resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> dict[str, Any] | None:
+    """Read a completed operation using its original intent and settlement proof."""
     if verified_workspace(browser).workspace_id != operation.workspace_id:
         raise ProjectError("Workspace operation authority changed.")
-    with role_fence(browser), cloud_research._transaction() as db:
+    with resource_fence(), role_fence(browser), cloud_research._transaction() as db:
         _schema(db)
         previous = db.execute(
             "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
@@ -189,9 +198,7 @@ def replay_workspace(
         ).fetchone()
         if previous is None:
             return None
-        return _replay(
-            db, previous, _marker(operation, browser, selected), operation, browser.owner
-        )
+        return _replay(db, previous, operation, browser.owner)
 
 
 def _cap(budget):
@@ -243,7 +250,7 @@ def start_workspace(
         values,
         resource_fence,
     )
-    with role_fence(browser) as live:
+    with resource_fence(), role_fence(browser) as live:
         locked_job_quota(live, browser.owner, funding)
         with cloud_research._transaction() as db:
             _schema(db)
@@ -252,7 +259,7 @@ def start_workspace(
                 (operation.workspace_id, operation.operation_id),
             ).fetchone()
             if previous is not None:
-                return _replay(db, previous, marker, operation, browser.owner)
+                return _replay(db, previous, operation, browser.owner)
             totals = db.execute(
                 "SELECT COUNT(*),COALESCE(SUM(length(marker)+COALESCE(length(result),0)),0) "
                 "FROM admitted_workspace_operations_v1 WHERE workspace_id=?",

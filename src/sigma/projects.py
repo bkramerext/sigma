@@ -735,7 +735,8 @@ def _decode(raw: Any) -> Project:
             if asdict(next_change) != normalized_change:
                 raise ProjectError("Project change text must be canonical")
             previous_matches = project_change is None or (
-                _authored_settings(project_change.current) == _authored_settings(next_change.previous)
+                _authored_settings(project_change.current)
+                == _authored_settings(next_change.previous)
                 if version >= 12
                 else project_change.current == next_change.previous
             )

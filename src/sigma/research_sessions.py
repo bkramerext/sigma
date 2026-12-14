@@ -3251,7 +3251,12 @@ def _outcome_metrics(
         else None
     )
     if estimate is not None:
-        cost_value = f"${estimate:.6f} API-rate equivalent (reviewed standard rates; not a bill)"
+        from sigma.provider_vertex_models import VERTEX_MODELS
+
+        if any(isinstance(model, str) and model in VERTEX_MODELS for model in usage_models):
+            cost_value = f"${estimate:.6f} advisory API-rate equivalent (reviewed standard rates)"
+        else:
+            cost_value = f"${estimate:.6f} estimated (rates checked 2026-10-23)"
     else:
         cost_value = "— (complete usage metadata or applicable price unavailable)"
     if record.get("mode") == "chatgpt":
