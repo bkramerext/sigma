@@ -136,7 +136,14 @@ class ProjectChange:
     current: ProjectSettings
 
 
-def _settings(raw: Any) -> ProjectSettings:
+def _settings(raw: Any, *, authored_only: bool = False) -> ProjectSettings:
+    if authored_only and isinstance(raw, dict):
+        raw = {
+            **raw,
+            "ai_model": legacy_model(),
+            "reasoning_effort": "high",
+            "show_advanced_outcome_details": False,
+        }
     if isinstance(raw, dict) and "research_mode" in raw and "investigation_type" not in raw:
         raw = {**raw, "investigation_type": raw["research_mode"]}
         del raw["research_mode"]
@@ -1612,15 +1619,8 @@ def update_project(
             if metadata["owner"] in emails:
                 raise ProjectError("The owner is already included automatically.")
     # Older clients send the user model in project settings. It is neither
-    # a project edit nor permission to run inference. An explicit None
-    # selection may have empty compatibility fields.
-    ai_model = ai_model or legacy_model()
-    reasoning_effort = reasoning_effort or "high"
-    expected = dict(expected)
-    if expected.get("ai_model") == "":
-        expected["ai_model"] = legacy_model()
-    if expected.get("reasoning_effort") == "":
-        expected["reasoning_effort"] = "high"
+    # a project edit nor permission to run inference. Parse the two authored
+    # snapshots independently of those user preferences.
     wanted = _settings(
         {
             "title": title,
@@ -1636,17 +1636,11 @@ def update_project(
                 else expected.get("paper_requirements", "")
             ),
             "investigation_type": research_mode,
-            "ai_model": ai_model,
-            "reasoning_effort": reasoning_effort,
             "difficulty": difficulty if difficulty is not None else expected.get("difficulty"),
-            "show_advanced_outcome_details": (
-                show_advanced_outcome_details
-                if show_advanced_outcome_details is not None
-                else expected.get("show_advanced_outcome_details", False)
-            ),
-        }
+        },
+        authored_only=True,
     )
-    prior = _settings(expected)
+    prior = _settings(expected, authored_only=True)
 
     # Membership is SQLite ACL metadata rather than a project-document edit.
     # Owner revocation must not have to acquire the running worker's lease.

@@ -472,7 +472,20 @@ def main():
                 prior,
             )
             assert inspect_project(portable) == changed_again
-        assert inspect_project(portable).project.title == "Portable again"
+            authored = asdict(project_settings(changed_again.project))
+            del authored["ai_model"], authored["reasoning_effort"]
+            updated = edit(
+                portable,
+                {
+                    **authored,
+                    "title": "Portable without catalog",
+                    "ai_model": "vendor/retired model",
+                    "reasoning_effort": "vendor-specific-effort",
+                },
+                authored,
+            )
+            assert updated.project.strategies == original.project.strategies
+        assert inspect_project(portable).project.title == "Portable without catalog"
         assert "ai_model" not in json.loads((portable / "project.json").read_text())
         assert initial.project.schema_version == 13
         assert initial.project.difficulty is not None
