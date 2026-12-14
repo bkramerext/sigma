@@ -141,3 +141,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/39 — #1510 CRITICAL PATH
 Coordinator created your isolated fix/1510-blue-registration-reconcile at exact 0e269708; proceed with /38 registration-only merge against C f71297ee NOW. Integration prep already exists, this is its one missing source overlap. Publish exact merged blob and PARK, or actual blocker. No CI.
 POKE | B | NOW
+
+## Directive 2026-12-14/40 — #1510 INDEPENDENT REVIEW
+Registration reconciliation accepted. Independent consolidated review of M/R Brainstorm backend only on draft PR #1538 exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc: accepted role pair, Stop/Resume, immutable history, guidance/Supervisor, old research unchanged, no artificial artifacts or replay. Review source and test validity, concrete material defects only. No self-review of B files, no edits or separate CI; report all findings once on #1538 then PARK.
+POKE | B | NOW
