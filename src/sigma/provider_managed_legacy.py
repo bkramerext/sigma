@@ -279,11 +279,14 @@ def require_unfunded_native_paper(authority: NativeLegacySelection, run_id: str)
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='admitted_auxiliary_jobs_v1'"
         ).fetchone()
-        if table is not None and db.execute(
-            "SELECT 1 FROM admitted_auxiliary_jobs_v1 "
-            "WHERE workspace_id=? AND project_id=? AND kind='paper' AND operation_id=?",
-            (workspace.workspace_id, authority.project_id, run_id),
-        ).fetchone():
+        if (
+            table is not None
+            and db.execute(
+                "SELECT 1 FROM admitted_auxiliary_jobs_v1 "
+                "WHERE workspace_id=? AND project_id=? AND kind='paper' AND operation_id=?",
+                (workspace.workspace_id, authority.project_id, run_id),
+            ).fetchone()
+        ):
             raise projects.ProjectError(
                 "Paper continuation requires its original bounded execution authority."
             )
