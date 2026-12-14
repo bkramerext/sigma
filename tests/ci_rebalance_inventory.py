@@ -253,9 +253,7 @@ def check_ci_rebalance_inventory() -> None:
                 before_settings + settings + after_settings,
                 before_settings + after_settings,
             )
-            before_transcript = (
-                "          uv run --with playwright python browser_checks/transcript_reconciliation.py\n"
-            )
+            before_transcript = "          uv run --with playwright python browser_checks/transcript_reconciliation.py\n"
             transcript = (
                 "          # Saved PMT and versioned Brainstorm projection, real reader, no provider.\n"
                 "          uv run --with playwright python browser_checks/dual_pmt_transcript.py\n"
