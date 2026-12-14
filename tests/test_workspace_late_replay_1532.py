@@ -101,9 +101,9 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(ingress, "replay_workspace", side_effect=first_miss),
-            patch.object(ops, "verified_workspace", return_value=SimpleNamespace(
-                workspace_id="workspace"
-            )),
+            patch.object(
+                ops, "verified_workspace", return_value=SimpleNamespace(workspace_id="workspace")
+            ),
             patch.object(ops, "_marker", return_value="marker"),
             patch.object(ops, "role_fence", side_effect=role),
             patch.object(ops, "locked_job_quota"),
@@ -130,9 +130,9 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
         self.fresh = changed
         with (
             patch.object(ingress, "replay_workspace", side_effect=miss),
-            patch.object(ops, "verified_workspace", return_value=SimpleNamespace(
-                workspace_id="workspace"
-            )),
+            patch.object(
+                ops, "verified_workspace", return_value=SimpleNamespace(workspace_id="workspace")
+            ),
             patch.object(ops, "_marker", return_value="marker"),
             patch.object(ops, "role_fence") as role,
             patch.object(ops.cloud_research, "_transaction") as ledger,
