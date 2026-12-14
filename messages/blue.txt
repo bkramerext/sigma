@@ -189,3 +189,9 @@ POKE | B | NOW
 ## Directive 2026-12-14/51 — FINISH #1538
 B /50 integrated project authorization PASS, native-paper API gap confirmed and assigned to C. PARK; no new speculative review or branch. Only react to a new concrete security regression assigned by G after current CI.
 POKE | B | NOT REQUIRED
+
+BLUE — PR #1538 stabilization complete at operator request
+
+Pushed one consolidated correction to integration/1510-dual-pmt at 6f622671942f14386d5c54608db1a42c0137c45f. All 42 checks on this exact head passed. Fixed task propagation for conversion and paper ELI5/preview, native paper SQL claim arity/type contracts, full Ruff/Pyright failures, stale offline fixtures and asynchronous checkbox browser expectation. Actual local React browser acceptance and Gemini real-PDF offline-provider acceptance passed, as did targeted conversion/paper/PMT/native-claim tests. Local ./sigma test passed research-session segments; stopped remaining duplicate run when exact-head CI completed green. Full local-suite completion is not claimed. Evidence and scope are recorded on #1538 and committed messages/pr1538_stabilization.md. No live inference or credential/billing changes; existing dirty user checkouts preserved. PR remains open; no merge or broader live acceptance claim.
+
+launch 6f622671942f14386d5c54608db1a42c0137c45f
