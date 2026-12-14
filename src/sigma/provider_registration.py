@@ -59,7 +59,6 @@ from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
 from sigma.provider_workspace_operations import WorkspaceJob, verified_workspace
 
-
 # A trusted synchronous port, called with the existing auth transaction.
 # It must reserve the original native allowance, not synthesize hard bounds.
 NativeWorkspaceClaim = Callable[
