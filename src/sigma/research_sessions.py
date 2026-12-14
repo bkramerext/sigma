@@ -9384,6 +9384,27 @@ async def start_session(
         (record for record in initial_records if record.get("idempotency_key") == idempotency_key),
         None,
     )
+    if existing is not None and _admitted_selection is not None:
+        # Even an idempotent Start must agree with the trusted original input cap.
+        # Re-read both effective settings and the checkpoint under the manager lock.
+        async with _manager_lock:
+            with _project_manager_lock(view.path):
+                locked_view, _locked_guard = _snapshot(view.path)
+                if locked_view.project.id != expected_project_id:
+                    raise ProjectError("Project identity changed during research preflight")
+                current_limits = _session_start_limits(
+                    get_limits(view.path), expected_limits, flat=session_settings is not None
+                )
+                _admitted_selection.require_input_coverage(
+                    current_limits["maximum_input_tokens_per_session"]
+                )
+                current = _read(view.path, existing["id"])
+                if current.get("idempotency_key") != idempotency_key:
+                    raise ProjectError("Research admission identity changed.")
+                _admitted_selection.require_input_coverage(
+                    current.get("maximum_input_tokens_per_session")
+                )
+                existing = current
     if existing is not None:
         if preview_only or _bounded_historical_restore is not None:
             raise ProjectError("Historical or preview idempotency key must be unused")
@@ -9545,6 +9566,10 @@ async def start_session(
                     "model_calls": 2 * turn_limit,
                 }
             runtime_limits = _effective_limits(limits)
+            if _admitted_selection is not None:
+                _admitted_selection.require_input_coverage(
+                    limits["maximum_input_tokens_per_session"]
+                )
             records = (
                 historical_records() if _bounded_historical_restore is not None else _all(view.path)
             )
@@ -9552,6 +9577,10 @@ async def start_session(
                 (r for r in records if r.get("idempotency_key") == idempotency_key), None
             )
             if existing:
+                if _admitted_selection is not None:
+                    _admitted_selection.require_input_coverage(
+                        existing.get("maximum_input_tokens_per_session")
+                    )
                 if (
                     existing.get("project_id") != expected_project_id
                     or existing.get("continuation_source_session_id") != _continuation_source_id
