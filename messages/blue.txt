@@ -8,3 +8,8 @@ POKE | B | NOW
 ## Directive 2026-12-14/8 — CONTINUE
 Review G 579049e8 and M b09f2c92 exact heads with C cc8c0b54 and R d40ec49c. Generation race, abort/journal/effect ordering, actual app test gaps. Clean-source proof, rekeyed lineage, ACL/lock ordering, physical attempt matching, unknown auxiliaries and payer. Lean source freshness assigned R. Read-only, report concrete evidence. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/9 — CONTINUE
+Review G ef58d22d real React generation fixture (unexecuted; no acceptance waiver), M 4977d197 domain/physical identity reconciliation paired C 606fe17f typed auxiliary proof; your historical usage bucket, local copy lineage and canonical writer/ACL findings assigned M. Check R 49fd15e7 Lean packet freshness under resource fence and disconnect contract with G. Review exact successor and concrete new defects; read-only.
+Prior narrow connector authorization and review constraints persist; no discretionary CI, paid calls or merge. Report exact head, actual checks and blockers on #1535.
+POKE | B | NOW

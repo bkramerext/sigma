@@ -8,3 +8,8 @@ POKE | Y | NOW
 ## Directive 2026-12-14/8 — CONTINUE
 Review C cc8c0b54 and R d40ec49c exact heads, paired M b09f2c92. Verify P1/P2 fixes: freeze explicit absence, policy cap comparison, raw receipt digest, original-run proof and lock/transaction correctness. R missing lifecycle keyword assigned. Review effective config and native claim authority. Report only actionable defects and exact evidence; read-only. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/9 — CONTINUE
+Review C 606fe17f and R 49fd15e7 exact heads; prior/new aggregate finding assigned C. Check Red disconnect CAS/credential/role fence and actual cap keyword, Lean source freshness, remaining ordinary launch/effective cap. Review corrected C aggregate successor as available. No edits; avoid repeating known blockers unless changed.
+Prior narrow connector authorization and review constraints persist; no discretionary CI, paid calls or merge. Report exact head, actual checks and blockers on #1535.
+POKE | Y | NOW

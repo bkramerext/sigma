@@ -18,3 +18,8 @@ POKE | G | NOW
 ## Directive 2026-12-14/8 — CONTINUE
 579049e8 received. Add app-level generation replacement regression (old GET/write/receipt, same revision, journal/abort isolation), check stale closure paths and None/Minimal/reconnect. R owes disconnect contract; do not guess new field. Full build/browser gate remains. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/9 — CONTINUE
+Red 1686e413 publishes registered disconnect contract: POST /api/.../disconnect existing endpoint with expected_revision (inventory, not preference), operation_id, connection_id; stale revision returns 409 + terminal rejected receipt error_code=stale_revision; legacy route rejects revision field. Inspect exact current R 49fd15e7 and gemini_router.py/ProviderSettings fence, wire registered frontend only including journal fingerprint/reconciliation, preserve old records and generation isolation. Extend actual browser fixture for stale/disconnect/reconnect. ef58d22d app test remains unexecuted.
+Prior narrow connector authorization and review constraints persist; no discretionary CI, paid calls or merge. Report exact head, actual checks and blockers on #1535.
+POKE | G | NOW

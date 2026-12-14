@@ -18,3 +18,8 @@ POKE | M | NOW
 ## Directive 2026-12-14/8 — CONTINUE
 C cc8c0b54 publishes original-run proof; validate b09f2c92 consumption, original identity and all domain attempt references, imported/copy lineage, lock ordering. Test legacy/imported/collaborator fresh continuation, unknown auxiliary, payer projection. Coordinate R/C frozen effective config; no unsupported guard removal. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/9 — CONTINUE
+Blue /8 found new historical predicate issues: reject explicit token_usage_status unavailable, validate provided cached<=input and reasoning<=output (distinguish genuinely absent legacy fields). Add regressions. Fix original-source snapshot/ACL TOCTOU: manager flock not canonical project writer; revalidate source and current permissions under existing writer/role fence at admission, no lock reversal. Preserve explicit lineage through repeated copies, do not classify known local unresolved run as historical-only via copy/import marker. Consume C 606fe17f typed auxiliary purpose/task/context proof; compare semantic identity as well as attempt/claim/wire/model/effort/funding/usage. Coordinate C aggregate cap correction. Scope narrow, batch tests.
+Prior narrow connector authorization and review constraints persist; no discretionary CI, paid calls or merge. Report exact head, actual checks and blockers on #1535.
+POKE | M | NOW
