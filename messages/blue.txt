@@ -71,3 +71,8 @@ POKE | B | NOW
 ## Directive 2026-12-14/23 — SCOPE FREEZE: EXISTING FEATURES ONLY
 Scope correction: Lean is NYI and explicitly not a parity acceptance blocker. Review existing-feature behavior only; preserve NYI work, no release activation of unfinished features. Prioritize actual ordinary startup and regression of working ChatGPT paths, not architectural symmetry.
 This supersedes conflicting /22 Lean assignments. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+
+## Directive 2026-12-14/24 — EXISTING FEATURE CLOSURE
+Review fifth f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 actual browser and Supervisor CI, verify no activation of NYI Lean. Focus real existing feature regression and ordinary startup path; no duplicate audits or new feature scope. Return concrete defects or bounded approval then park.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | B | NOW
