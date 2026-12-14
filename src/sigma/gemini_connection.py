@@ -20,7 +20,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -325,8 +325,10 @@ class GeminiService:
         *,
         connection_id: str | None = None,
         error_code: str | None = None,
+        live_fenced: bool = False,
     ) -> dict[str, Any]:
-        self._check_live()
+        if not live_fenced:
+            self._check_live()
         receipt = {"operation_id": operation_id, "status": "applied"}
         if error_code is not None:
             receipt.update(status="rejected", error_code=error_code)
@@ -1126,32 +1128,86 @@ class GeminiService:
             return {"cancelled": True, "remote_revoked": False}
 
     async def disconnect(
-        self, connection_id: str, browser_binding: str, *, operation_id: str
+        self,
+        connection_id: str,
+        browser_binding: str,
+        *,
+        operation_id: str,
+        expected_revision: str | None = None,
+        selection_store: ProviderSettings | None = None,
+        commit_fence: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> dict[str, Any]:
         browser = self._browser(browser_binding)
+        registered = expected_revision is not None
+        if registered != (selection_store is not None) or registered != (commit_fence is not None):
+            raise _fail("selection_invalid", "Disconnect selection authority is unavailable.")
         with self._locked():
             stored = self._read()
+            payload = [connection_id]
+            if expected_revision is not None:
+                payload.append(expected_revision)
             fingerprint, prior = self._operation_start(
-                stored, operation_id, browser, "disconnect", [connection_id]
+                stored, operation_id, browser, "disconnect", payload
             )
             if prior is not None:
                 return prior
-            connection = stored["connections"].pop(connection_id, None)
-            if not connection:
-                self._operation_finish(
-                    stored, operation_id, browser, fingerprint, error_code="connection_unknown"
+            if registered:
+                assert selection_store is not None and expected_revision is not None
+                if self._settings is None or self._revalidate is None:
+                    raise _fail("not_configured", "Transactional Gemini disconnect is unavailable.")
+                recovery_store = self._settings()
+                if (
+                    not selection_store.explicit_only
+                    or selection_store._path != recovery_store._path
+                    or selection_store.identity() != recovery_store.identity()
+                ):
+                    raise _fail("storage_unavailable", "Provider selection storage is inconsistent.")
+                revision_fence = selection_store.disconnect_revision_fence(
+                    self._owner_subject, expected_revision
                 )
-                raise _fail("connection_unknown", "Gemini connection is unavailable.")
-            subject = connection["subject"]
-            if not any(item["subject"] == subject for item in stored["connections"].values()):
-                stored["accounts"].pop(subject)
-                pending = stored.get("pending")
-                if pending and pending["account"]["subject"] == subject:
-                    stored.pop("pending")
-            # Only local grant removal; never revoke a Google account grant.
-            return self._operation_finish(
-                stored, operation_id, browser, fingerprint, connection_id=connection_id
-            )
+            else:
+                revision_fence = nullcontext(True)
+            # Writer ordering matches transactional selection: vault, role, settings.
+            # A reauthorization of the same grant increments the inventory revision.
+            with (
+                commit_fence() if commit_fence is not None else nullcontext(),
+                revision_fence as current,
+            ):
+                if not current:
+                    return self._operation_finish(
+                        stored,
+                        operation_id,
+                        browser,
+                        fingerprint,
+                        error_code="stale_revision",
+                        live_fenced=registered,
+                    )
+                connection = stored["connections"].pop(connection_id, None)
+                if not connection:
+                    self._operation_finish(
+                        stored,
+                        operation_id,
+                        browser,
+                        fingerprint,
+                        error_code="connection_unknown",
+                        live_fenced=registered,
+                    )
+                    raise _fail("connection_unknown", "Gemini connection is unavailable.")
+                subject = connection["subject"]
+                if not any(item["subject"] == subject for item in stored["connections"].values()):
+                    stored["accounts"].pop(subject)
+                    pending = stored.get("pending")
+                    if pending and pending["account"]["subject"] == subject:
+                        stored.pop("pending")
+                # Only local grant removal; never revoke a Google account grant.
+                return self._operation_finish(
+                    stored,
+                    operation_id,
+                    browser,
+                    fingerprint,
+                    connection_id=connection_id,
+                    live_fenced=registered,
+                )
 
     @contextmanager
     def dispatch_fence(self, expected: GeminiAccess) -> Iterator[GeminiAccess]:
