@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import ProviderSettings, SecondaryUnconfiguredError
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):

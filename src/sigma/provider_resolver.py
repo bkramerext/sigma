@@ -481,13 +481,17 @@ class RouteResolver:
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
 
-            if binding.kind == "chatgpt" and selection.task is not None and (
-                personal_source is None
-                or not personal_source.verifies_scope(
-                    selection.scope, request.project_id, *selection.preference_pair
-                )
-                or not personal_source.verifies_scope(
-                    selection.scope, request.project_id, binding.model, binding.effort
+            if (
+                binding.kind == "chatgpt"
+                and selection.task is not None
+                and (
+                    personal_source is None
+                    or not personal_source.verifies_scope(
+                        selection.scope, request.project_id, *selection.preference_pair
+                    )
+                    or not personal_source.verifies_scope(
+                        selection.scope, request.project_id, binding.model, binding.effort
+                    )
                 )
             ):
                 raise projects.ProjectError("Personal project entitlement expired or changed.")

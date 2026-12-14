@@ -385,8 +385,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             self.options[1],
         )
         self.models[self.connection] = tuple(
-            self.row(self.scope, model)
-            for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna")
+            self.row(self.scope, model) for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna")
         )
         self.select("primary", self.connection)
         self.preference("primary", self.connection, "gpt-6-astra", "high")
