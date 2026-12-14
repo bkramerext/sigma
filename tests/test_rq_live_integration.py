@@ -794,7 +794,14 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 copied = next(
                     row for row in restored if row["id"] == receipt["identity_mapping"][old["id"]]
                 )
-                self.assertEqual(copied, _rebind(old, receipt["identity_mapping"]))
+                expected = _rebind(old, receipt["identity_mapping"])
+                expected["continuation_history_origin"] = {
+                    "kind": "rekeyed_copy",
+                    "session_id": old["id"],
+                    "project_id": old["project_id"],
+                    "ancestors": [old["id"]],
+                }
+                self.assertEqual(copied, expected)
                 self.assertEqual(
                     json.loads(project_bundle.read_file(destination, "project.json")),
                     _rebind(old_project, receipt["identity_mapping"]),
