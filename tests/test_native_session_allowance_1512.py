@@ -133,39 +133,26 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         ).fetchone()
         assert settled["state"] == "settled"
         assert settled["receipt_sha"] is not None
-        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='native-1'").fetchone()[0] == 1
+        assert db.execute(
+            "SELECT COUNT(*) FROM calls WHERE call_id='native-1'"
+        ).fetchone()[0] == 1
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
-        "run",
-        "workspace",
-        100,
-        limits.output_tokens,
-        6,
-        100000,
-        dollars,
-        tariff,
-        True,
-        "metered",
-        "generation",
-        "locator",
-        "research",
+        "run", "workspace", 100, limits.output_tokens, 6, 100000,
+        dollars, tariff, True, "metered", "generation", "locator", "research",
     )
     reserve_intent(admit_wire(vertex, b"{}", limits), "claim-2", policy, quota=quota)
     finish_intent(vertex, receipt, "claim-2")
     second = replace(binding, attempt_id="native-2")
     native._reserve(
         prepare_openai(second, payload, limits, native_allowance=True).admission,
-        "claim-3",
-        quota,
-        "locator",
+        "claim-3", quota, "locator",
     )
     asyncio.run(native.finish(second, AttemptReceipt("unknown"), "claim-3"))
     with pytest.raises(cloud_research.CloudResearchUnavailable, match="requires reconciliation"):
         reserve_intent(
             admit_wire(replace(vertex, attempt_id="vertex-2"), b"{}", limits),
-            "claim-4",
-            policy,
-            quota=quota,
+            "claim-4", policy, quota=quota,
         )
     with cloud_research._transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
