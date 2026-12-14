@@ -779,7 +779,7 @@ class ProviderRegistration:
                 require_new_paper=require_new_paper,
             )
         try:
-            yield self.paper_resolver(
+            resolver = self.paper_resolver(
                 browser,
                 project_id=project_id,
                 project_path=project_path,
@@ -788,6 +788,11 @@ class ProviderRegistration:
                 budget=budget,
                 auxiliary_job=job,
             )
+            # Native paper dispatch must claim against this exact job and budget;
+            # expose them on the callable resolver without changing its call API.
+            resolver.auxiliary_job = job
+            resolver.execution_budget = budget
+            yield resolver
         finally:
             finish_auxiliary(job)
 
