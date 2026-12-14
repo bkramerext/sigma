@@ -49,11 +49,7 @@ class ContinuationGateTests(unittest.TestCase):
                 ]
             },
             {"current_steps": ["active"]},
-            {
-                "supervisor_reviews": [
-                    {"status": "failed", "token_usage_status": "unavailable"}
-                ]
-            },
+            {"supervisor_reviews": [{"status": "failed", "token_usage_status": "unavailable"}]},
             {
                 "steps": [
                     {
@@ -107,9 +103,11 @@ class ContinuationGateTests(unittest.TestCase):
             },
         )
         for changes in cases:
-            with self.subTest(changes=changes):
-                with self.assertRaisesRegex(ProjectError, "clean saved"):
-                    require_clean_attempt_history({**_source(), **changes})
+            with (
+                self.subTest(changes=changes),
+                self.assertRaisesRegex(ProjectError, "clean saved"),
+            ):
+                require_clean_attempt_history({**_source(), **changes})
 
     def test_legacy_and_rekeyed_history_do_not_require_current_payer(self):
         source = _source()
@@ -170,16 +168,18 @@ class ContinuationGateTests(unittest.TestCase):
         self.assertEqual(root_project_id(second), "project")
         for blocked in ("root", "first", "second"):
             for state in ("present", "unavailable"):
-                with self.subTest(blocked=blocked, state=state):
-                    with patch(
+                with (
+                    self.subTest(blocked=blocked, state=state),
+                    patch(
                         "sigma.provider_settlement_proof.read_original_job_presence",
                         create=True,
-                        side_effect=lambda *, session_id: (
+                        side_effect=lambda *, session_id, state=state, blocked=blocked: (
                             state if session_id == blocked else "absent"
                         ),
-                    ):
-                        with self.assertRaisesRegex(ProjectError, "unresolved original"):
-                            require_clean_attempt_history(second)
+                    ),
+                    self.assertRaisesRegex(ProjectError, "unresolved original"),
+                ):
+                    require_clean_attempt_history(second)
 
     def test_local_registered_source_uses_original_identity_and_all_attempts(self):
         usage = UsageObservation(20, 10, 5, None)
@@ -262,8 +262,10 @@ class ContinuationGateTests(unittest.TestCase):
                 attempt_id=identifier,
                 state="settled",
                 auxiliary_purpose=(
-                    "reference_compiler" if identifier == "compiler"
-                    else "obligation_curation" if identifier == "curation"
+                    "reference_compiler"
+                    if identifier == "compiler"
+                    else "obligation_curation"
+                    if identifier == "curation"
                     else None
                 ),
                 auxiliary_task_id=(
@@ -348,9 +350,7 @@ class ContinuationGateTests(unittest.TestCase):
                     require_clean_attempt_history(copied)
             self.assertEqual(copied, copy_before)
             with self.assertRaisesRegex(ProjectError, "input cap changed"):
-                require_clean_attempt_history(
-                    {**source, "maximum_input_tokens_per_session": 100}
-                )
+                require_clean_attempt_history({**source, "maximum_input_tokens_per_session": 100})
             lookup.assert_called_with(
                 project_id="project", session_id="current-session", idempotency_key="original-key"
             )
