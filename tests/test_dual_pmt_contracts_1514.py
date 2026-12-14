@@ -1,0 +1,221 @@
+"""Integrated settings and typed attempt-binding contracts for dual PMT.
+
+The snapshot is synthetic: exercise real SQLite CAS and read_selection with
+no credentials, external service or provider request. Physical dispatch,
+settlement and domain-specific freshness require separate acceptance.
+"""
+
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
+
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_pmt import PMT, format_pmt, pmt_for_binding, role_slot
+from sigma.provider_resolver import AttemptRequest, binding_for
+from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
+from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
+from sigma.provider_settings import ProviderSettings
+
+
+class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.store = ProviderSettings(Path(temporary.name) / "settings.sqlite", explicit_only=True)
+        self.browser = BrowserAuthority("owner", "generation", "synthetic-proof")
+        self.session = VerifiedSession(self.browser.owner, self.browser.generation)
+        self.store.initialize(self.browser.owner)
+        self.connection = "sponsored"
+        self.scope = CatalogScope(
+            "owner", self.connection, "openai", "principal", None, None, "auth", "capability"
+        )
+        self.vertex_scope = CatalogScope(
+            "owner", "vertex", "vertex", "google-principal", "billing", "global", "auth", "capability"
+        )
+        self.options = (
+            ConnectionOption("owner", self.connection, "chatgpt_sponsored", "available", True),
+            ConnectionOption("owner", "vertex", "gemini", "available", True),
+        )
+        self.models = {
+            self.connection: tuple(
+                self.row(self.scope, model)
+                for model in ("gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra")
+            ),
+            "vertex": tuple(
+                self.row(self.vertex_scope, model)
+                for model in ("gemini-4-neon", "gemini-3.5-flash")
+            ),
+        }
+        self.select("primary", self.connection)
+        self.preference("primary", self.connection, "gpt-6.1-sol", "high")
+
+    @staticmethod
+    def row(scope, model):
+        return (
+            ReviewedCapability(model, model, (("medium", "Medium"), ("high", "High")), True, True),
+            ModelEvidence(scope, model, True, True, "available"),
+        )
+
+    def select(self, slot, connection, *, enabled=True):
+        receipt = self.store.mutate(
+            self.browser.owner,
+            self.browser.generation,
+            uuid4().hex,
+            action="select",
+            expected_revision=self.store.selection(self.browser.owner, slot=slot).revision,
+            connection_id=connection,
+            verified_connections={
+                self.connection: "chatgpt_sponsored",
+                "vertex": "gemini",
+            },
+            slot=slot,
+            model_selection_enabled=enabled,
+        )
+        self.assertEqual(receipt["status"], "applied", receipt)
+
+    def preference(self, slot, connection, model, effort):
+        scope = self.scope if connection == self.connection else self.vertex_scope
+        capability, evidence = next(
+            item for item in self.models[connection] if item[0].model_id == model
+        )
+        receipt = self.store.mutate(
+            self.browser.owner,
+            self.browser.generation,
+            uuid4().hex,
+            action="preference",
+            expected_revision=self.store.preference(
+                self.browser.owner, connection, slot=slot
+            ).revision,
+            connection_id=connection,
+            verified_connections={
+                self.connection: "chatgpt_sponsored",
+                "vertex": "gemini",
+            },
+            model_id=model,
+            thinking_id=effort,
+            current_scope=scope,
+            capability=capability,
+            evidence=evidence,
+            slot=slot,
+        )
+        self.assertEqual(receipt["status"], "applied", receipt)
+
+    @asynccontextmanager
+    async def snapshot(self, session, connection):
+        self.assertEqual(session, self.session)
+        yield ProviderSnapshot(
+            owner=self.browser.owner,
+            session_generation=self.browser.generation,
+            options=self.options,
+            sponsor_eligible=True,
+            force_sponsored=False,
+            legacy_explicit_kind=None,
+            scope=(
+                None
+                if connection is None
+                else self.scope
+                if connection == self.connection
+                else self.vertex_scope
+            ),
+            models=self.models.get(connection, ()),
+            transport_mode=(
+                None
+                if connection is None
+                else "api_key"
+                if connection == self.connection
+                else "gemini"
+            ),
+        )
+
+    async def resolve(self, *, slot="primary", task=None):
+        return await read_selection(
+            self.store, self.snapshot, self.session, slot=slot, task=task
+        )
+
+    def binding(self, selected, *, slot="primary", task=None):
+        request = AttemptRequest(
+            "project",
+            "project.sigma",
+            "job",
+            "operation",
+            4,
+            100_000,
+            Decimal("5"),
+            "all_provider",
+            attempt_id=uuid4().hex,
+            slot=slot,
+            task=task,
+        )
+        return binding_for(self.browser, selected, request)
+
+    async def test_derived_binding_uses_actual_model_but_cas_uses_saved_pair(self):
+        primary = await self.resolve()
+        derived = await self.resolve(task="paper_eli5")
+        self.assertEqual(primary.pmt, PMT("openai", "gpt-6.1-sol", "high", True))
+        self.assertEqual(derived.pmt, PMT("openai", "gpt-6-luna", "medium", True))
+        self.assertEqual(derived.preference_pair, ("gpt-6.1-sol", "high"))
+        self.assertEqual(derived.scope, primary.scope)
+        self.assertEqual(derived.connection_id, primary.connection_id)
+        self.assertEqual(derived.selection_revision, primary.selection_revision)
+        self.assertEqual(derived.preference_revision, primary.preference_revision)
+        with derived.dispatch_fence(self.store, self.browser.owner):
+            physical = self.binding(derived, task="paper_eli5")
+        self.assertEqual(physical.funding, "sponsored")
+        self.assertEqual(physical.connection_id, primary.connection_id)
+        self.assertEqual(physical.authorization_generation, primary.scope.authorization_generation)
+        self.assertEqual(format_pmt(pmt_for_binding(physical)), "ChatGPT:Luna:Medium")
+        self.preference("primary", self.connection, "gpt-6-astra", "high")
+        with self.assertRaises(ValueError), derived.dispatch_fence(self.store, self.browser.owner):
+            self.fail("stale saved preference admitted a derived attempt")
+        self.assertEqual(format_pmt(pmt_for_binding(physical)), "ChatGPT:Luna:Medium")
+        self.assertEqual((await self.resolve(task="paper_eli5")).model, "gpt-6.1-sol")
+
+    async def test_secondary_absence_guard_and_explicit_unavailable(self):
+        fallback = await self.resolve(slot=role_slot("skeptic"))
+        self.assertTrue(fallback.require_secondary_absent)
+        self.assertEqual(fallback.slot, "primary")
+        self.assertEqual(fallback.requested_slot, "secondary")
+        with fallback.dispatch_fence(self.store, self.browser.owner):
+            pass
+        self.select("secondary", "vertex")
+        self.preference("secondary", "vertex", "gemini-4-neon", "high")
+        with self.assertRaises(ValueError), fallback.dispatch_fence(self.store, self.browser.owner):
+            self.fail("stale absent-secondary fallback admitted an attempt")
+        secondary = await self.resolve(slot=role_slot("supervisor"))
+        self.assertEqual(secondary.slot, "secondary")
+        self.assertFalse(secondary.require_secondary_absent)
+        physical = self.binding(secondary, slot="secondary")
+        self.assertEqual(physical.funding, "google_project")
+        self.assertEqual(physical.billing_project, "billing")
+        self.assertEqual(format_pmt(pmt_for_binding(physical)), "Gemini:Neon:High")
+        self.options = (
+            self.options[0],
+            replace(self.options[1], health="unavailable"),
+        )
+        with self.assertRaises(ValueError):
+            await self.resolve(slot="secondary")
+        self.assertEqual((await self.resolve()).connection_id, self.connection)
+
+    async def test_same_connection_independent_slots_and_master(self):
+        self.select("secondary", self.connection)
+        self.preference("secondary", self.connection, "gpt-6-astra", "medium")
+        primary = await self.resolve()
+        secondary = await self.resolve(slot="secondary")
+        self.assertEqual(primary.connection_id, secondary.connection_id)
+        self.assertEqual(primary.pmt, PMT("openai", "gpt-6.1-sol", "high", True))
+        self.assertEqual(secondary.pmt, PMT("openai", "gpt-6-astra", "medium", True))
+        with secondary.dispatch_fence(self.store, self.browser.owner):
+            pass
+        self.select("primary", None, enabled=False)
+        for slot in ("primary", "secondary"):
+            with self.assertRaises(ValueError):
+                await self.resolve(slot=slot)
+        for selected in (primary, secondary):
+            with self.assertRaises(ValueError), selected.dispatch_fence(
+                self.store, self.browser.owner
+            ):
+                self.fail("browse-only setting admitted an attempt")
