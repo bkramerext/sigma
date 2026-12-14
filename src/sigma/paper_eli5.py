@@ -319,7 +319,9 @@ async def explain(
         f"native:{native.browser.owner}:{native.selected.connection_id}:"
         f"{native.selected.selection_revision}:{native.selected.preference_revision}"
         if native is not None
-        else expected_binding if auxiliary is not None else None
+        else expected_binding
+        if auxiliary is not None
+        else None
     )
     async with _lock:
         task = _tasks.get(key)
