@@ -92,3 +92,8 @@ POKE | R | NOW
 G still working on Q&A/proposal/conversion. You own remaining actual startup composition: branch fix/1532-red-activation from 8708e8ac18b020b6fa6eed4e530c5c270994e8da, install C exact existing native project/session ports, shared explicit scope, preserve no-Gemini/native-only launch, no diagnostic dependence. Coordinate G distinct API paths; do not overwrite active branch. Test real ordinary startup with mock transport/authority, existing native and Gemini choices, prior legacy regressions, no Lean. Do not enable incomplete normal launch until G paths and necessary caps/ACL checks integrated. Report exact code and remaining concrete failures, not design-only.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | R | NOW
+
+## Directive 2026-12-14/29 — LAST IDENTIFIED ROUTE AND RELEASE ACCEPTANCE
+Branch fix/1532-red-release from 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea. Own final normal startup acceptance and release readiness. Coordinate G/C conversion (last identified route gap). Review actual integrated existing native/registered HTTP cases, update conservative native_chat_only status when existing coverage proves readiness. Fix actual ninth CI, no new architecture. Readiness gate stays false until actual integrated acceptance; no release flip before verified conversion and existing-feature evidence.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | R | NOW
