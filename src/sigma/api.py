@@ -347,12 +347,13 @@ async def _managed_native_project_authority(
     claim = getattr(request.app.state, "managed_legacy_project_claim", None)
     session_port = getattr(request.app.state, "managed_native_session_reservation", None)
     auxiliary_port = getattr(request.app.state, "managed_native_auxiliary_claim", None)
+    port_available = (
+        callable(session_port) if kind == "session"
+        else callable(auxiliary_port) if kind == "paper"
+        else callable(claim)
+    )
     if (
-        not (
-            callable(session_port) if kind == "session"
-            else callable(auxiliary_port) and kind == "paper"
-            or callable(claim)
-        )
+        not port_available
         or getattr(request.app.state, "local_provider_connector", False) is not True
         or not cloud_auth.config().local
     ):
