@@ -178,12 +178,21 @@ class SettingsFixture:
 
     def _preference(self, body, connection):
         assert set(body) <= {
-            "operation_id", "expected_revision", "model_id", "thinking_id", "slot"
+            "operation_id",
+            "expected_revision",
+            "model_id",
+            "thinking_id",
+            "slot",
+            "expected_selection_revision",
         }
         slot = body.get("slot", "primary")
         assert slot in SLOTS
         _, _, revision = self.preferences[slot, connection]
-        if body["expected_revision"] != str(revision):
+        selection_revision = body.get("expected_selection_revision")
+        if body["expected_revision"] != str(revision) or (
+            selection_revision is not None
+            and (selection_revision != str(self.revision) or self.selected[slot] != connection)
+        ):
             return "stale_revision"
         model, thinking = body["model_id"], body["thinking_id"]
         if (
@@ -194,6 +203,8 @@ class SettingsFixture:
         ):
             return "preference_unavailable"
         self.preferences[slot, connection] = (model, thinking, revision + 1)
+        if selection_revision is not None:
+            self.revision += 1
         return None
 
     def _swap(self, body):
