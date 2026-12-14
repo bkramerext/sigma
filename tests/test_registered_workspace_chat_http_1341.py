@@ -653,6 +653,32 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             )
                         )[-1]
                         self.assertEqual(recovered_analysis, result)
+                        # Mutate the retrieved packet after the initial source read.
+                        # Replay must recheck it before returning an accepted result.
+                        original_packet = lean_explorer.analysis_packet
+                        for dossier in (dossier_id, None):
+                            reads = 0
+
+                            def changed_packet(*args, **kwargs):
+                                nonlocal reads
+                                reads += 1
+                                packet, sources, selected = original_packet(*args, **kwargs)
+                                if reads > 1:
+                                    packet += "\nChanged source evidence"
+                                return packet, sources, selected
+
+                            with patch.object(
+                                lean_explorer, "analysis_packet", side_effect=changed_packet
+                            ):
+                                changed = events(
+                                    await client.post(
+                                        "/api/explorelean/analyze",
+                                        json={**analysis, "dossier_id": dossier},
+                                    )
+                                )[-1]
+                            self.assertEqual(reads, 2)
+                            self.assertEqual(changed["type"], "error")
+                            self.assertIn("source changed", changed["error"].lower())
                         select.assert_not_called()
                     self.assertEqual(replay, result)
                     self.assertEqual(len(calls), 3)
