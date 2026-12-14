@@ -32,7 +32,7 @@ import jwt
 from sigma import cloud_auth
 from sigma.config_secrets import SecretConfigurationError, secret_value
 from sigma.personal_vault import Vault, VaultError
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import PMTSlot, ProviderSettings
 
 _AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
@@ -1024,6 +1024,7 @@ class GeminiService:
         expected_revision: str,
         commit_fence: Callable[[], AbstractContextManager[None]],
         selection_store: ProviderSettings | None = None,
+        slot: PMTSlot = "primary",
     ) -> dict[str, Any]:
         """Commit staged credentials and explicit selection via a recoverable prepare.
 
@@ -1043,9 +1044,10 @@ class GeminiService:
             raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
         browser = self._browser(browser_binding)
         epoch = cloud_auth._provider_session_generation(browser_binding)
-        binding = _digest(
-            json.dumps([pending_id, project_id, location, expected_revision], separators=(",", ":"))
-        )
+        intent = [pending_id, project_id, location, expected_revision]
+        if slot != "primary":
+            intent.extend(("slot", slot))
+        binding = _digest(json.dumps(intent, separators=(",", ":")))
         with self._locked():
             self._check_live()
             stored = self._read()
@@ -1114,6 +1116,7 @@ class GeminiService:
                     connection_id=key,
                     verified_connections={key: "gemini"},
                     staged_binding=binding,
+                    slot=slot,
                 )
             self._recover_selection(stored)
             return receipt

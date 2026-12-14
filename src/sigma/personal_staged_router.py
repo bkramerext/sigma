@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sigma import chatgpt_auth, cloud_auth, personal_browser, personal_staged_auth
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_settings import PMTSlot
 
 router = APIRouter(prefix="/api/ai/personal/stage", tags=["personal"])
 
@@ -27,6 +28,7 @@ class Selection(BaseModel):
     pending_id: str = Field(min_length=20, max_length=128)
     expected_revision: str = Field(min_length=1, max_length=128)
     operation_id: str = Field(min_length=36, max_length=36)
+    slot: PMTSlot = "primary"
 
 
 def authority(request: Request) -> BrowserAuthority:
@@ -112,6 +114,7 @@ async def commit(body: Selection, request: Request, response: Response):
         body.pending_id,
         body.expected_revision,
         body.operation_id,
+        slot=body.slot,
     )
     if receipt.get("error_code") == "stale_revision":
         response.status_code = 409

@@ -425,7 +425,6 @@ class ProviderSettings:
             _identifier(staged_binding)
             if (
                 not self.explicit_only
-                or slot != "primary"
                 or action != "select"
                 or not model_selection_enabled
                 or connection_id is None

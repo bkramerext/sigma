@@ -14,7 +14,7 @@ from sigma.gemini_connection import local_selection_store
 from sigma.projects import ProjectError
 from sigma.provider_inventory import _live_policy, opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import PMTSlot, ProviderSettings
 
 
 def state_digest(state: dict) -> str:
@@ -76,6 +76,8 @@ async def commit(
     pending_id: str,
     expected_revision: str,
     operation_id: str,
+    *,
+    slot: PMTSlot = "primary",
 ) -> dict:
     try:
         if str(UUID(operation_id)) != operation_id or UUID(operation_id).version != 4:
@@ -89,7 +91,10 @@ async def commit(
         or store.identity() != expected_store.identity()
     ):
         raise ProjectError("Personal selection storage is unavailable.")
-    binding = state_digest({"pending_id": pending_id, "revision": expected_revision})
+    intent = {"pending_id": pending_id, "revision": expected_revision}
+    if slot != "primary":
+        intent["slot"] = slot
+    binding = state_digest(intent)
     directory = ai_store.directory()
     async with ai_store.transaction_at(directory) as state:
         prior = store.staged_status(authority.owner, authority.generation, operation_id, binding)
@@ -134,6 +139,7 @@ async def commit(
                 connection_id=connection_id,
                 verified_connections={connection_id: "chatgpt"},
                 staged_binding=binding,
+                slot=slot,
             )
             recover_selection(directory / "credentials.json", state, store)
         if receipt["status"] == "applied":

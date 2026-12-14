@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sigma import cloud_auth, cloud_workspaces
 from sigma import gemini_connection as gemini
 from sigma.projects import ProjectError
+from sigma.provider_settings import PMTSlot
 
 router = APIRouter(tags=["gemini"])
 _PREFIX = "/api/ai/gemini"
@@ -38,6 +39,7 @@ class Selection(ProjectVerification):
 
 class TransactionalSelection(Selection):
     expected_revision: str = Field(min_length=1, max_length=128)
+    slot: PMTSlot = "primary"
 
 
 class Connection(BaseModel):
@@ -241,6 +243,7 @@ async def commit_selection(request: Request, response: Response, body: Transacti
             expected_revision=body.expected_revision,
             commit_fence=fence,
             selection_store=registration.store,
+            slot=body.slot,
         )
     if receipt.get("error_code") == "stale_revision":
         response.status_code = 409
