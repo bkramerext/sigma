@@ -8,8 +8,8 @@ Browser input cannot provide credential identity, owner, generation or price.
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, replace
+from contextlib import AbstractAsyncContextManager, contextmanager
+from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -74,6 +74,7 @@ class ProviderSnapshot:
     scope: CatalogScope | None = None
     models: CatalogRows = ()
     transport_mode: SelectedTransportMode | None = None
+    catalog_current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
 
 
 SnapshotFence = Callable[
@@ -267,6 +268,7 @@ class SelectedProvider:
     configured_model: str | None = None
     configured_effort: str | None = None
     task: str | None = None
+    catalog_current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
 
     @property
     def pmt(self) -> PMT:
@@ -280,20 +282,26 @@ class SelectedProvider:
     def preference_pair(self) -> tuple[str, str]:
         return self.configured_model or self.model, self.configured_effort or self.effort
 
+    @contextmanager
     def dispatch_fence(self, store: ProviderSettings, owner: str, **kwargs):
         """Fence the saved pair, not the derived physical attempt pair."""
         if self.slot != "primary" or self.require_secondary_absent:
             kwargs.update(
                 slot=self.slot, require_secondary_absent=self.require_secondary_absent
             )
-        return store.dispatch_fence(
+        with store.dispatch_fence(
             owner,
             self.connection_id,
             self.selection_revision,
             self.preference_revision,
             *self.preference_pair,
             **kwargs,
-        )
+        ):
+            if self.task is not None and (
+                self.catalog_current is None or not self.catalog_current()
+            ):
+                raise ValueError("Reviewed auxiliary model evidence changed.")
+            yield
 
 
 def _role_inventory(
@@ -389,6 +397,7 @@ async def read_selection(
                     slot=effective_slot,
                     require_secondary_absent=fallback,
                     task=task,
+                    catalog_current=snapshot.catalog_current,
                 )
                 if task is not None:
                     from sigma.auxiliary_pmt import derive_auxiliary_pmt
