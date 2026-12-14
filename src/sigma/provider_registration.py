@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -15,6 +15,7 @@ from sigma import (
     agentic,
     chat,
     cloud_auth,
+    cloud_research,
     paper_inference,
     projects,
     proposals,
@@ -37,7 +38,7 @@ from sigma.provider_inventory import (
     reviewed_vertex_capability,
 )
 from sigma.provider_job_lifecycle import FundedResearchJobs
-from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import (
@@ -56,7 +57,15 @@ from sigma.provider_router import (
 )
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
-from sigma.provider_workspace_operations import WorkspaceJob
+from sigma.provider_workspace_operations import WorkspaceJob, verified_workspace
+
+
+# A trusted synchronous port, called with the existing auth transaction.
+# It must reserve the original native allowance, not synthesize hard bounds.
+NativeWorkspaceClaim = Callable[
+    [FencedRole, SelectedProvider, str, dict[str, Any], int],
+    cloud_research.ProviderAttempt | None,
+]
 
 
 @dataclass(frozen=True)
@@ -170,6 +179,99 @@ class ProviderRegistration:
                 if selected.transport_mode == "api_key":
                     return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
+
+    async def managed_workspace_response(
+        self,
+        browser: BrowserAuthority,
+        selected: SelectedProvider,
+        *,
+        operation_id: str,
+        conversation_id: str,
+        speaker: chat.Speaker,
+        messages: list[dict[str, Any]],
+        research_objective: str,
+        native_claim: NativeWorkspaceClaim,
+        registered_handler: Callable[[], Awaitable[str]],
+    ) -> str:
+        """Dispatch an ordinary chat to exactly one trusted handler.
+
+        The native port is supplied only by server composition. No ambient
+        credential lookup, transport fallback, or claim based on a UI DTO.
+        """
+        from sigma.provider_openai_authority import (
+            context_scope,
+            credential_fence,
+            sponsored_plan_credential_fence,
+        )
+
+        if not operation_id or await self.managed_launch_selection(browser) != selected:
+            raise projects.ProjectError("Managed provider selection changed before dispatch.")
+        route = self.managed_launch_route(selected)
+        if route == "registered":
+            return await registered_handler()
+        workspace = verified_workspace(browser)
+        sponsored = route == "native_sponsored"
+
+        def credential_writer():
+            if sponsored:
+                return sponsored_plan_credential_fence(browser)
+            return credential_fence(browser, "chatgpt")
+
+        def require_scope(credential):
+            if (
+                credential["mode"] != "chatgpt"
+                or credential.get("transport") == "personal_worker"
+                or context_scope(browser, selected.kind, credential) != selected.scope
+            ):
+                raise projects.ProjectError("Managed native credential changed.")
+
+        async with credential_writer() as fresh:
+            require_scope(fresh)
+            frozen = fresh.copy()
+
+        claimed = False
+
+        async def claim(payload: dict[str, Any], output_tokens: int):
+            nonlocal claimed
+            if claimed:
+                raise projects.ProjectError("Managed native claim cannot be repeated.")
+            claimed = True
+            # Provider discovery/refresh happened before this short writer
+            # sequence. No network or await while holding the auth writer.
+            async with credential_writer() as fresh:
+                require_scope(fresh)
+                if fresh["token"] != frozen["token"]:
+                    raise projects.ProjectError("Managed native credential changed.")
+                with role_fence(browser) as live, ExitStack() as stack:
+                    quota = locked_job_quota(live, browser.owner, self.funding_for(selected))
+                    if quota.workspace != workspace:
+                        raise projects.ProjectError("Managed native workspace changed.")
+                    try:
+                        stack.enter_context(
+                            self.store.dispatch_fence(
+                                browser.owner,
+                                selected.connection_id,
+                                selected.selection_revision,
+                                selected.preference_revision,
+                                selected.model,
+                                selected.effort,
+                            )
+                        )
+                    except ValueError as exc:
+                        raise projects.ProjectError("Managed native selection changed.") from exc
+                    return native_claim(live, selected, operation_id, payload, output_tokens)
+
+        return await chat.respond(
+            speaker=speaker,
+            messages=messages,
+            conversation_id=conversation_id,
+            model=selected.model,
+            reasoning_effort=selected.effort,
+            research_objective=research_objective,
+            native_launch=chat.NativeChatLaunch(
+                frozen, selected.model, selected.effort, sponsored, claim
+            ),
+        )
 
     @staticmethod
     def funding_for(selected: SelectedProvider) -> AuxiliaryFunding:
