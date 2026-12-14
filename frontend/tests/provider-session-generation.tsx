@@ -17,8 +17,8 @@ const originalFetch = window.fetch;
 const originalOpen = window.open;
 const journalKey = (generation: string) => 'sigma.provider-operation.' + generation;
 const prefix = 'provider-session-regression-';
-const generations = ['a', 'b', 'c', 'd'].map(x => prefix + x);
-const [a, b, c, d] = generations;
+const generations = ['a', 'b', 'c', 'd', 'setup', 'registered'].map(x => prefix + x);
+const [a, b, c, d, legacySetup, registered] = generations;
 const inventory = (label: string): Inventory => ({
   provider_ui_version: 1, revision: 'same-revision', mode: 'explicit', explicit_selection: true,
   model_selection_enabled: true, requested_connection_id: 'same-connection',
@@ -80,10 +80,10 @@ function ModelFixture() {
   return connection && value ? <ConnectionModelSelector key={connection.connection_id + ':' + value.inventory?.revision}
     connection={connection} transport={value.transport} runMutation={value.mutate} blocked={value.busy}/> : null;
 }
-function render(generation: string, controls?: 'dialog' | 'model') {
-  flushSync(() => root.render(<ProviderUiProvider enabled capability={2}
+function render(generation: string, controls?: 'dialog' | 'model', ready = true) {
+  flushSync(() => root.render(<ProviderUiProvider enabled capability={ready ? 2 : undefined}
     sessionGeneration={generation} legacyRevision="unchanged"
-    connectorAvailable registrationReady>
+    connectorAvailable registrationReady={ready}>
     <Probe generation={generation}/>
     {controls === 'dialog' && <DialogFixture/>}
     {controls === 'model' && <ModelFixture/>}
@@ -359,6 +359,22 @@ void run().then(() => {
   (await next('/api/ai/providers/same-connection/models')).respond({ ...minimalCatalog, revision: 'pref-r3', selected_model_id: 'fixture-b' });
   (await next('/api/ai/providers')).respond(again);
   await until(() => !!document.querySelector('button[aria-label*="Fixture B"][aria-label*="Minimal"]:not(:disabled)'), 'Model switch did not retain Minimal');
+  // The separate credential-setup transport must also retire across a
+  // legacy-to-registered transition. Do not dispatch old cleanup in the
+  // new registered browser, or change the registered selection.
+  render(legacySetup, undefined, false);
+  const oldSetup = context().geminiSetupTransport?.setupGeminiRequest;
+  assert(oldSetup, 'Legacy setup transport missing');
+  const setupStart = oldSetup('start', {}).then(() => 'resolved', () => 'rejected');
+  const setupPost = await next('/api/ai/gemini/start', 'POST');
+  render(registered);
+  verifyNewGeneration(registered, setupPost);
+  await acceptInventory('Registered');
+  assert(!context().geminiSetupTransport, 'Registered context exposed legacy setup transport');
+  setupPost.respond({ attempt_id: 'old-setup-attempt' });
+  assert(await setupStart === 'rejected', 'Old setup start appeared successful');
+  assert(await oldSetup('cancel', { attempt_id: 'old-setup-attempt' }).then(() => false, () => true), 'Old setup cleanup dispatched');
+  assert(context().inventory?.connections[0]?.account_label === 'Registered', 'Setup changed registered selection');
   assert(requests.length === 0 && mounts === 1, 'Unexpected request or application remount');
 }
 void run().then(() => {

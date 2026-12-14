@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
-import { createProviderSessionFence, type ProviderSessionFence } from './provider-session-fence';
+import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
 import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
@@ -132,12 +132,13 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   }
   return { pending, reconcile, execute };
 }
-function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean): ProviderUiTransport {
+function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
 const post = (path: string, body: object, signal?: AbortSignal) => request(path, signal, 'POST', body);
 async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
 return {
   inventory,
+  ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
   async select(connectionId, revision, signal, enabled = true) {
     await journal.execute('providers', 'providers/select', {
@@ -266,15 +267,15 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
     fence: createProviderSessionFence(),
     active: null as AbortController | null,
     mutation: null as AbortController | null,
-  }), [sessionGeneration, enabled, supported, registrationReady, capability]);
+  }), [sessionGeneration, enabled, supported, registrationReady, capability, connectorAvailable]);
   const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable', session.fence), [sessionGeneration, session]);
   const registeredDisconnect = capability === 2 && registrationReady === true;
   const transport = useMemo(() => createProviderTransport(journal, session.fence, registeredDisconnect), [journal, session, registeredDisconnect]);
   // Independent setup receipts cannot be confused with earlier registered
   // provider selection receipts. Never journal an unverified browser.
-  const geminiSetupTransport = useMemo(() => sessionGeneration
-    ? createProviderTransport(createOperationJournal(sessionGeneration + '.gemini-setup', session.fence), session.fence, false)
-    : undefined, [sessionGeneration, session]);
+  const geminiSetupTransport = useMemo(() => sessionGeneration && enabled && registrationReady !== true
+    ? createProviderTransport(createOperationJournal(sessionGeneration + '.gemini-setup', session.fence), session.fence, false, true)
+    : undefined, [sessionGeneration, enabled, registrationReady, session]);
   const legacy = capability !== 2 && (!enabled || capability === undefined);
   const initialState = useMemo(() => ({ session, inventory: null as Inventory | null, stale: true, busy: false, uncertain: false }), [session]);
   const [saved, setSaved] = useState(initialState);

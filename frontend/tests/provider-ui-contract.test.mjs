@@ -80,7 +80,7 @@ test('Minimal is retained by identity, not by provider-specific effort index', (
   assert.equal(compatibleEffort({ efforts: [] }, 'minimal'), null);
 });
 
-import { createProviderSessionFence } from '../src/provider-session-fence.ts';
+import { createProviderSessionFence, createGeminiSetupRequest } from '../src/provider-session-fence.ts';
 const deferred = () => {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -148,4 +148,35 @@ test('Gemini disconnect binds the confirmed inventory revision only for register
   assert.deepEqual(geminiDisconnectBody('connection', 'inventory-r1', true), { connection_id: 'connection', expected_revision: 'inventory-r1' });
   assert.deepEqual(geminiDisconnectBody('connection', 'inventory-r1', false), { connection_id: 'connection' });
   assert.throws(() => geminiDisconnectBody('connection', '', true), /inventory revision/);
+});
+
+test('legacy Gemini setup preserves diagnostics but fences delayed start and stale cleanup', async () => {
+  const original = globalThis.fetch;
+  const fence = createProviderSessionFence();
+  fence.activate();
+  const request = createGeminiSetupRequest(fence);
+  const pending = deferred();
+  const seen = [];
+  globalThis.fetch = (path, init) => {
+    seen.push({ path, init });
+    if (path.endsWith('/start')) return pending.promise;
+    return Promise.resolve(new Response(JSON.stringify({ detail: { code: 'busy' } }), { status: 409 }));
+  };
+  try {
+    const diagnostic = await request('status', { attempt_id: 'old' });
+    assert.deepEqual(diagnostic, { ok: false, status: 409, value: { detail: { code: 'busy' } } });
+    await request('connections');
+    assert.equal(seen[1].init.method, 'GET');
+    assert.equal(seen[1].init.body, undefined);
+    const start = request('start', {});
+    fence.deactivate();
+    assert.equal(seen[2].init.signal.aborted, true);
+    await assert.rejects(request('cancel', { attempt_id: 'old' }), { name: 'AbortError' });
+    pending.resolve(new Response(JSON.stringify({ attempt_id: 'old' })));
+    await assert.rejects(start, { name: 'AbortError' });
+    assert.equal(seen.length, 3);
+  } finally {
+    globalThis.fetch = original;
+    fence.deactivate();
+  }
 });

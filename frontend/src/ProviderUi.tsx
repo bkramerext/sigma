@@ -8,9 +8,11 @@ import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedRe
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
+import type { createGeminiSetupRequest } from './provider-session-fence';
 
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
+  setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   reconcile?: (signal: AbortSignal) => Promise<boolean>;
   select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean) => Promise<Inventory>;
@@ -209,17 +211,14 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   const [geminiConnections, setGeminiConnections] = useState<GeminiConnectionSummary[]>([]);
   const [geminiStatus, setGeminiStatus] = useState<'idle' | 'checking' | 'ready' | 'unavailable'>('idle');
   const [geminiReadRevision, setGeminiReadRevision] = useState(0);
-  const geminiSetupAvailable = !!geminiTransport && allowGemini && !signedOut && !registrationReady && setupMissing.length === 0;
+  const geminiSetupAvailable = !!geminiTransport?.setupGeminiRequest && allowGemini && !signedOut && !registrationReady && setupMissing.length === 0;
   useEffect(() => {
-    if (kind !== 'gemini' || !enabled || !geminiSetupAvailable) return;
+    if (kind !== 'gemini' || !enabled || !geminiSetupAvailable || !geminiTransport?.setupGeminiRequest) return;
     const controller = new AbortController();
     setGeminiStatus('checking');
-    void fetch('/api/ai/gemini/connections', {
-      credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-      headers: {'X-Sigma-Error-Handled': 'true'},
-    }).then(async response => {
+    void geminiTransport.setupGeminiRequest('connections', undefined, controller.signal).then(response => {
       if (!response.ok) throw new Error('Gemini status unavailable');
-      const result: unknown = await response.json();
+      const result = response.value;
       if (!result || typeof result !== 'object' || !('connections' in result) || !Array.isArray(result.connections)) throw new Error('Gemini status unavailable');
       const rows = result.connections.filter((row): row is GeminiConnectionSummary =>
         !!row && typeof row === 'object' && row.provider === 'gemini' &&
@@ -231,7 +230,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       if (!controller.signal.aborted) { setGeminiConnections([]); setGeminiStatus('unavailable'); }
     });
     return () => controller.abort();
-  }, [kind, enabled, geminiSetupAvailable, geminiReadRevision]);
+  }, [kind, enabled, geminiSetupAvailable, geminiReadRevision, geminiTransport]);
   const authorization = useRef<AbortController | null>(null);
   const writable = !signedOut && !registrationReady && localMaster && !!saved;
   useEffect(() => {

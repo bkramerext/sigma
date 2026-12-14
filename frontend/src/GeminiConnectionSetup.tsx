@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import SigmaSelect from './SigmaSelect';
 import { isDefinitiveProviderRejection } from './provider-ui-transport';
 import type { ProviderUiTransport } from './ProviderUi';
+import type { GeminiSetupPath } from './provider-session-fence';
 
 export type GeminiConnectionSummary = {
   connection_id: string; provider: 'gemini'; account_label: string;
@@ -32,13 +33,10 @@ class ConnectionError extends Error {
   }
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-async function request(path: string, body: object, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await fetch('/api/ai/gemini/' + path, {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
-    headers: {'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true'},
-    body: JSON.stringify(body),
-  });
-  const value: unknown = await response.json().catch(() => null);
+async function setupRequest(transport: ProviderUiTransport, path: Exclude<GeminiSetupPath, 'connections'>, body: object, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  if (!transport.setupGeminiRequest) throw new Error('Gemini setup session is unavailable.');
+  const response = await transport.setupGeminiRequest(path, body, signal);
+  const value = response.value;
   if (!response.ok) {
     const code = record(value) && record(value.detail) && typeof value.detail.code === 'string' ? value.detail.code : '';
     throw new ConnectionError(code, 'Gemini request failed (HTTP ' + response.status + ').',
@@ -90,7 +88,7 @@ export default forwardRef<GeminiSetupActions, {
   async function cancelAttempt() {
     const previous = attempt.current;
     if (!previous) return;
-    try { await request('cancel', previous.kind === 'pending' ? {pending_id: previous.id} : {attempt_id: previous.id}); }
+    try { await setupRequest(transport, 'cancel', previous.kind === 'pending' ? {pending_id: previous.id} : {attempt_id: previous.id}); }
     catch (cause) {
       if (!(cause instanceof ConnectionError) || !['state_invalid', 'confirmation_expired'].includes(cause.code)) throw cause;
     }
@@ -121,8 +119,10 @@ export default forwardRef<GeminiSetupActions, {
     try {
       if (transport.reconcile) await transport.reconcile(controller.signal);
       await cancelAttempt();
-      // Do not abort the start response: a returned ID is needed for cancellation.
-      const start = await request('start', {});
+      if (controller.signal.aborted || !mounted.current) return;
+      // A dialog close alone does not abort start: a returned ID is needed
+      // for cancellation. Session retirement always fences the request.
+      const start = await setupRequest(transport, 'start', {});
       let staged = pendingValue(start);
       if (!staged) {
         if (typeof start.attempt_id !== 'string') throw new Error('Invalid Google authorization attempt.');
@@ -136,7 +136,7 @@ export default forwardRef<GeminiSetupActions, {
         const deadline = performance.now() + 660000;
         while (!staged && performance.now() < deadline) {
           let status: Record<string, unknown>;
-          try { status = await request('status', {attempt_id: start.attempt_id}, controller.signal); }
+          try { status = await setupRequest(transport, 'status', {attempt_id: start.attempt_id}, controller.signal); }
           catch (cause) { if (cause instanceof ConnectionError && cause.code === 'busy') { await delay(controller.signal); continue; } throw cause; }
           if (status.status === 'authorizing') { await delay(controller.signal); continue; }
           if (status.status === 'project_selection') { staged = pendingValue(status); break; }
@@ -151,7 +151,7 @@ export default forwardRef<GeminiSetupActions, {
       if (controller.signal.aborted) { await cancelAttempt(); return; }
       let result: Record<string, unknown> | undefined;
       for (let read = 0; read < 8; read += 1) {
-        try { result = await request('projects', {pending_id: staged.pending_id}, controller.signal); break; }
+        try { result = await setupRequest(transport, 'projects', {pending_id: staged.pending_id}, controller.signal); break; }
         catch (cause) {
           if (!(cause instanceof ConnectionError) || cause.code !== 'busy' || read === 7) throw cause;
           await delay(controller.signal);
