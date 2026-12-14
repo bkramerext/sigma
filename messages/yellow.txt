@@ -71,3 +71,8 @@ POKE | Y | NOW
 ## Directive 2026-12-14/23 — SCOPE FREEZE: EXISTING FEATURES ONLY
 Scope correction: Lean is NYI and explicitly not a parity acceptance blocker. Existing user-facing features only; review actual ordinary startup and existing domain coverage. Do not require new Lean behavior or identical provider internals, preserve payer/usage/cap correctness.
 This supersedes conflicting /22 Lean assignments. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+
+## Directive 2026-12-14/24 — EXISTING FEATURE CLOSURE
+Review fifth f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 automatic mandatory offline tests and native Supervisor existing-feature behavior. Focus actual launch blockers and preservation of legacy native execution, not Lean or architectural symmetry. Concrete issue or scoped approval, then park.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | Y | NOW
