@@ -14,10 +14,10 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
-from sigma import api
+from sigma import api, cloud_auth, personal_browser
 from sigma.inference_adapter import (
     AttemptReceipt,
     InferenceObservation,
@@ -433,3 +433,40 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             await resolver._selection_for_scope("project-b", task="paper_eli5")
         substantive = await resolver._selection_for_scope("project-a")
         self.assertEqual(substantive.pmt, PMT("openai", "gpt-6-astra", "high"))
+
+    async def test_managed_native_personal_auxiliary_does_not_require_registered_bound(self):
+        self.connection = "personal"
+        self.scope = replace(
+            self.scope,
+            connection_id=self.connection,
+            inference_principal="cloud_personal_chatgpt:fixture",
+            capability_revision="openai-reviewed-2026-10-23",
+        )
+        self.options = (
+            ConnectionOption("owner", self.connection, "chatgpt", "available", True),
+            self.options[1],
+        )
+        self.models[self.connection] = tuple(
+            self.row(self.scope, model) for model in ("gpt-6.1-sol", "gpt-6-luna")
+        )
+        self.select("primary", self.connection)
+        self.preference("primary", self.connection, "gpt-6.1-sol", "high")
+        with tempfile.TemporaryDirectory() as directory:
+            registration = ProviderRegistration(Path(directory), bounded_vertex_admission=True)
+            registration.store = self.store
+            with (
+                patch.object(registration, "_managed_snapshot_fence", return_value=self.snapshot),
+                patch.object(cloud_auth, "config", return_value=Mock(local=True)),
+                patch.object(personal_browser, "enabled", return_value=False),
+            ):
+                selected = await registration.managed_launch_selection(
+                    self.browser, task="paper_eli5"
+                )
+                self.assertEqual(selected.pmt, PMT("openai", "gpt-6-luna", "medium"))
+                self.assertEqual(selected.preference_pair, ("gpt-6.1-sol", "high"))
+                self.assertEqual(registration.managed_launch_route(selected), "native_personal")
+                with selected.dispatch_fence(self.store, self.browser.owner):
+                    pass
+        resolver = RouteResolver(self.browser, self.store, self.snapshot, Mock())
+        with self.assertRaises(ProjectError):
+            await resolver._selection_for_scope("project-a", task="paper_eli5")
