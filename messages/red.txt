@@ -184,3 +184,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/47 — EXACT-HEAD FAILURE REPAIR
 CURRENT PR HEAD 712cadb2: Ruff check/format FAILED run 49406674430. Fetch exact diagnostics, implement safe mechanical fixes for session_log.py SIM102 and owned tests, prepare exact full-file Ruff formatting plan for G/C/B/Y/M without overlapping production edits. Also offline routing helpers failed run 49406674152: diagnose exact traceback and assign root owner or fix disjoint helper test. Publish focused branch, exact evidence.
 POKE | R | NOW
+
+## Directive 2026-12-14/48 — CURRENT HEAD
+Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad integrated your a66bda2 fix. Fresh Ruff check failed: inspect exact current Ruff run/job and enumerate remaining diagnostics; fix only disjoint session/test issues; assign C-owned imports to C, M-owned paper to M, G-owned router to G. Publish exact patch if needed, no blanket formatter across overlapping files. CI current head, not prior.
+POKE | R | NOW
