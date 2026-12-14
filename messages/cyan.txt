@@ -84,3 +84,8 @@ This supersedes conflicting /22 Lean assignments. No discretionary CI, paid call
 Fifth candidate f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 includes your native Supervisor result work, retains NYI Lean unactivated. Create fix/1532-cyan-existing only for actual CI failures or R/M requested minimum existing native quota/identity adaptation. Preserve working legacy semantics; don't impose registered-only hard-bound model on existing native paths or fabricate bounds. No new Lean. Review actual fifth admission tests, then park if no concrete work.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/25 — EXISTING NATIVE LIFECYCLE
+REACTIVATE: R requests concrete reserve_legacy_project_attempt at #7711130250 and #7711293468. Implement exact NativeProjectClaim port on fix/1532-cyan-existing: synchronous live,selected,project_id,path,payload,output_tokens -> ProviderAttempt|None under existing project/credential/role/selection fences; original native standalone allowance, exact verified payer, frozen Sponsored settlement/finish without ambient workspace, Personal nonbilling. No standalone workspace marker, fabricated hard bound, or session-job substitution. Cover exact locator, stale scope, payer separation and frozen settlement offline. Preserve formatter fix. Coordinate R/M directly. No Lean.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | C | NOW
