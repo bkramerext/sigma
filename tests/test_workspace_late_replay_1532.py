@@ -7,6 +7,7 @@ import unittest
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -56,15 +57,15 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
     async def execute(self):
         with patch.object(ingress, "operation_intent", return_value=self.operation):
             return await ingress.execute(
-                self.request,
-                self.registration,
-                self.browser,
-                self.selected,
+                cast(Any, self.request),
+                cast(Any, self.registration),
+                cast(Any, self.browser),
+                cast(Any, self.selected),
                 kind="lean_analysis",
                 operation_id=self.operation.operation_id,
                 resource_id="resource",
                 semantic_input={},
-                speaker="investigator",
+                speaker="human",
                 messages=[],
                 resource_fence=self.ordinary,
                 replay_resource_fence=self.fresh,
