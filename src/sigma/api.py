@@ -4942,7 +4942,7 @@ async def chat_configuration_view(request: Request):
     if context is None:
         config = await chat.configuration()
     elif (
-        context[0].managed_local_candidate
+        getattr(context[0], "managed_local_candidate", False) is True
         and callable(getattr(request.app.state, "managed_native_workspace_claim", None))
     ):
         config = await workspace_inference_ingress.configuration(*context, managed_chat=True)
