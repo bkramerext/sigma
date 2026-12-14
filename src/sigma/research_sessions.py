@@ -251,6 +251,7 @@ restrict_obligation_citations_to_supplied_context = (
 )
 
 if TYPE_CHECKING:
+    from sigma.provider_lifecycle import BrowserAuthority
     from sigma.research_role_scheduler import AdmittedSelection
 
 
@@ -9240,6 +9241,7 @@ async def start_session(
     *,
     _admitted_selection: AdmittedSelection | None = None,
     _continuation_source_id: str | None = None,
+    _continuation_browser: BrowserAuthority | None = None,
     _bounded_preview: dict[str, Any] | None = None,
     _bounded_queued_capture: Callable[[dict[str, Any]], None] | None = None,
     _bounded_historical_restore: tuple[dict[str, Any] | None, str | None] | None = None,
@@ -9249,7 +9251,7 @@ async def start_session(
 
     preview_only = _bounded_preview is not None
     admitted = _admitted_selection is not None
-    if _continuation_source_id is not None and not admitted:
+    if _continuation_source_id is not None and (not admitted or _continuation_browser is None):
         raise ProjectError("Continuation requires a new authorized research segment.")
     if admitted and (
         preview_only or matched_arm_slot is not None or _bounded_historical_restore is not None
@@ -10059,7 +10061,11 @@ async def start_session(
                 record["id"],
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
-                historical_records=records if _bounded_historical_restore is not None else None,
+                historical_records=(
+                    records
+                    if _bounded_historical_restore is not None or continuation_source is not None
+                    else None
+                ),
                 continuation_session_id=_continuation_source_id,
                 query=(
                     str(record.get("problem", ""))
@@ -10141,7 +10147,26 @@ async def start_session(
                     cloud_research.prepare_job(record)
                 except cloud_research.CloudResearchUnavailable as exc:
                     raise ProjectError(str(exc)) from exc
-            _save(view.path, record)
+            if continuation_source is not None:
+                from sigma.projects import project_write_lock
+                from sigma.provider_lifecycle import role_fence
+
+                assert _continuation_browser is not None
+                assert _continuation_source_id is not None
+                # Reserve the new run outside this writer transaction: the
+                # reservation helper owns its own collaboration DB writer.
+                # Recheck exact source, ACL and live role before publication.
+                # Lock order is project file -> collaboration -> auth -> ledger.
+                with project_write_lock(view.path), role_fence(_continuation_browser):
+                    current = _read(view.path, _continuation_source_id)
+                    if current != continuation_source:
+                        raise ProjectError("Continuation source changed during admission.")
+                    _continuation_source(
+                        [current], _continuation_source_id, expected_project_id, selected_ids
+                    )
+                    _save_unlocked(view.path, record)
+            else:
+                _save(view.path, record)
             if _bounded_queued_capture is not None:
                 # Capture the actual saved queued record while admission locks
                 # still exclude all worker progress. Failure leaves the claim
