@@ -88,3 +88,8 @@ POKE | G | NOW
 1820c09b received and ready for next integration. PARK pending actual next mock CI; all four consolidated browser groups now green. No more speculative fixture or UI changes.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 PARK | G | NOW
+
+## Directive 2026-12-14/27 — PARALLEL EXISTING-FEATURE CLOSURE
+New parallel concrete task from 18f9f4f03076233f7bdfd07e9e7154bf4c53003f: build minimal existing-feature release acceptance checklist/test coverage mapping against normal startup (not UI redesign). R handoff #7711852611 identifies actual missing current native Q&A, proposal/agentic, text conversion and proposal config. Read exact legacy and managed dispatch; implement bounded native Q&A/proposal/config/conversion route corrections in isolated fix/1532-green-closure if safely using shared NativeLegacySelection + C proper original project/session authority, no invented hard cap, no ambient payer. Coordinate R owner API; isolate distinct functions, no ordinary mount activation. If needs common port, identify precise dependency and handoff, not speculative architecture. No Lean. Browser fully passed.
+No paid calls, discretionary CI, main merge, new features or weakening tests.
+POKE | G | NOW
