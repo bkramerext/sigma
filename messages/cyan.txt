@@ -40,3 +40,8 @@ POKE | C | NOW
 5b655332 received. Review M b6c018ee consumption and R aeb19058 managed-route selection. Verify original root proof with M, including local clean vs dirty, current vs root ID and no exported key. Address reviewer corrections; assist trusted cap/terminal historical read split and actual native/registered policy boundary, no payer substitution. If no further feasible code change, report explicit ready/parked pending combined runner instead of churn.
 Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/14 — NATIVE DISPATCH
+Add priority shared contract with R: inspect existing native legacy allowance reservation and role/auth transaction. Provide minimal locked quota/claim port using already-held authoritative transaction and explicit original native funding/credential identity (no independent legacy model_access or nested auth writer), preserving old allowance and unknown receipt semantics; if unsafe, give exact blocker and safe interface rather than synthetic bound. Coordinate R directly; existing rekeyed-proof review remains. Narrow connector auth persists.
+No discretionary CI, live inference, merge or main write. Report exact head and actual tests on #1535.
+POKE | C | NOW
