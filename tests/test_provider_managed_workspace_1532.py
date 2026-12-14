@@ -5,7 +5,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -671,7 +671,9 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         )
         application = FastAPI()
         application.exception_handlers.update(api.app.exception_handlers)
-        application.add_api_route("/api/chat/supervisor", api.chat_supervisor_view, methods=["POST"])
+        application.add_api_route(
+            "/api/chat/supervisor", api.chat_supervisor_view, methods=["POST"]
+        )
         application.state.local_provider_connector = True
         application.state.managed_native_workspace_claim = (
             provider_native_claims.reserve_native_workspace
@@ -725,45 +727,49 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         def provider_client(**kwargs):
             return original_client(transport=httpx.MockTransport(send))
 
-        with (
-            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
-            patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
-            patch.object(registration, "managed_launch_selection", new_callable=AsyncMock) as select,
-            patch.object(registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()),
-            patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
-            patch.object(
-                provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
-            ),
-            patch.object(provider_openai_authority, "context_scope", return_value=scope),
-            patch.object(provider_registration, "verified_workspace", return_value=workspace),
-            patch.object(provider_registration, "role_fence", return_value=nullcontext(live)),
-            patch.object(provider_registration, "locked_job_quota", return_value=quota),
-            patch.object(provider_native_claims, "verified_workspace", return_value=workspace),
-            patch.object(provider_native_claims, "role_fence", return_value=nullcontext(live)),
-            patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
-            patch.object(provider_workspace_operations, "verified_workspace", return_value=workspace),
-            patch.object(provider_workspace_operations, "role_fence", return_value=nullcontext(live)),
-            patch.object(workspace_inference_ingress, "verified_workspace", return_value=workspace),
-            patch.object(cloud_research, "_database", return_value=database),
-            patch.object(cloud_research, "standalone_call_reservation", return_value=(0.1, 100)),
-            patch.object(research_sessions, "_estimate_cost", return_value=0.02),
-            patch.object(login_activity, "require_execution_access"),
-            patch.object(chat.httpx, "AsyncClient", side_effect=provider_client),
-            patch.object(chat, "completed", return_value=raw),
-            patch.object(
-                chat, "models", return_value={
-                    "connection": {"status": "connected"},
-                    "models": [{"id": model, "availability": "available"}],
-                },
-            ),
-            patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
-            patch.object(
-                cloud_research, "start_provider_attempt", side_effect=AssertionError("legacy reserve")
-            ),
-            patch.object(
-                workspace_inference_ingress, "execute", new_callable=AsyncMock
-            ) as registered,
-        ):
+        with ExitStack() as stack:
+            select = stack.enter_context(
+                patch.object(registration, "managed_launch_selection", new_callable=AsyncMock)
+            )
+            registered = stack.enter_context(
+                patch.object(workspace_inference_ingress, "execute", new_callable=AsyncMock)
+            )
+            for patcher in (
+                patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+                patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
+                patch.object(registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()),
+                patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
+                patch.object(
+                    provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
+                ),
+                patch.object(provider_openai_authority, "context_scope", return_value=scope),
+                patch.object(provider_registration, "verified_workspace", return_value=workspace),
+                patch.object(provider_registration, "role_fence", return_value=nullcontext(live)),
+                patch.object(provider_registration, "locked_job_quota", return_value=quota),
+                patch.object(provider_native_claims, "verified_workspace", return_value=workspace),
+                patch.object(provider_native_claims, "role_fence", return_value=nullcontext(live)),
+                patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
+                patch.object(provider_workspace_operations, "verified_workspace", return_value=workspace),
+                patch.object(provider_workspace_operations, "role_fence", return_value=nullcontext(live)),
+                patch.object(workspace_inference_ingress, "verified_workspace", return_value=workspace),
+                patch.object(cloud_research, "_database", return_value=database),
+                patch.object(cloud_research, "standalone_call_reservation", return_value=(0.1, 100)),
+                patch.object(research_sessions, "_estimate_cost", return_value=0.02),
+                patch.object(login_activity, "require_execution_access"),
+                patch.object(chat.httpx, "AsyncClient", side_effect=provider_client),
+                patch.object(chat, "completed", return_value=raw),
+                patch.object(
+                    chat, "models", return_value={
+                        "connection": {"status": "connected"},
+                        "models": [{"id": model, "availability": "available"}],
+                    },
+                ),
+                patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
+                patch.object(
+                    cloud_research, "start_provider_attempt", side_effect=AssertionError("legacy reserve")
+                ),
+            ):
+                stack.enter_context(patcher)
             async with browser_client as client:
                 for provider in (personal, sponsor):
                     select.return_value = provider
