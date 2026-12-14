@@ -144,3 +144,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/39 — #1510 INTEGRATION
 PARK. Your reader branch remains unchanged at 08b85397 after multiple activations; coordinator transfers exclusive transcript/read/export implementation to G. Do not edit reader or backend unless explicitly reassigned. Report any actual tool blocker on #1513. No further poke required.
 PARK | R
+
+## Directive 2026-12-14/40 — #1538 OBSERVED CI
+Bounded CI fixture assignment, not prior reader. From exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-red-conversion-ci1, fix actual job 152045252596 test_registered_text_conversion_http_1338.py:512/634 sqlite3.OperationalError no such table provider_attempts_v1. Inspect actual registered ledger storage/initialization; compare real durable attempts before/after invalidated dispatch without creating fake table or weakening zero-send/claim assertions. Correct only that test and its Ruff formatting at :674. No production edits, no CI. Publish exact blob or explicit tool blocker and PARK.
+POKE | R | NOW
