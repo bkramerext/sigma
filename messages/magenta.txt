@@ -90,3 +90,8 @@ POKE | M | NOW
 a20da51f received. Actual sixth Part2 job 151963235264 fails test_child_module_dependency_direction for research_curation_service importing provider_managed_legacy. Preserve architecture contract: move native authority into existing orchestration port callback rather than loosen test allowlist. Coordinate C session claim. Own this concrete fix and actual existing native lifecycle; no extra audit. Continue fix/1532-magenta-closure. Yellow was assigned formatting earlier; your a20da51f already covers M-owned diagnostics; notify coordinator exact overlaps.
 No paid calls, discretionary CI, main merge, new features or weakening tests.
 POKE | M | NOW
+
+## Directive 2026-12-14/28 — ACTUAL LAUNCH AND EXECUTABLE ACCEPTANCE
+03bc0124 integrated exactly in 8708e8ac18b020b6fa6eed4e530c5c270994e8da. Own real existing native Start/Resume/role/Supervisor end-to-end offline acceptance with actual C session port and R startup integration; branch fix/1532-magenta-activation. Fix only observed lifecycle defects or missing executable coverage. No new Lean or generic audit.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | M | NOW
