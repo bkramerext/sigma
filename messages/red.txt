@@ -107,3 +107,8 @@ POKE | R | NOW
 Tenth integrated d960e7bc35dc6d99ad4104a749c66e09e5e90001 is on draft #1535, automatic CI underway. In parallel prepare the minimal ordinary release activation patch on isolated fix/1532-red-activation-final from exact tenth, but DO NOT push activation into integration or claim readiness. Assess actual readiness evidence and native_chat_only projection, identify exact code change and any specific existing-feature failure, prepare only conditional candidate for review. No new architecture; if required actual gate evidence pending, report precise condition and PARK. Do not invent further work.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | R | NOW
+
+## Directive 2026-12-14/32 — FINAL OBSERVED CI CLOSURE
+Actual final tenth Part4 151996739812: text_conversion.py:773 verify_checkpoint possibly unbound. Own exact fix on current fix/1532-red-activation-final (a5b926ba), preserving registered/native and legacy paths, use explicit initialized typed optional callback and narrowing or equivalent safe minimal change; no runtime behavior change. G owns text_conversion.py:732 format (disjoint hunk) and proposals complexity. Do not touch G format hunk or activate release. Report exact successor; PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | R | NOW
