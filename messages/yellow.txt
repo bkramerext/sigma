@@ -135,3 +135,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/38 — #1538 ACTIVE WORK RESUMPTION
 Your latest Y branch b5e2d330 is accepted source for inventory reversal, lazy ledger fixture and absent-secondary browser assertions. Now prepare exact browser acceptance on the next consolidated candidate: run the mandatory browser verification group (especially groups 2/4, settings and transcript), record exact commit and artifact/log findings. Also verify no configured-secondary swap behavior still passes and unconfigured swap is disabled/rejected without receipt/revision changes. If the integration head isn't published yet, review and stage the browser runner command/fixtures without changing production. Publish exact evidence and park.
 POKE | Y | NOW
+
+## Directive 2026-12-14/39 — #1538 NEXT CANDIDATE
+Your #37 source repair is published. New bounded preparatory task while G builds next candidate: review actual inventory reversal and browser fixtures against current PR baseline; establish exact command groups 2 and 4 that must run on successor, ensure new transcript/settings fixtures are invoked and unconfigured swap negative check is included. Do not claim executed browser tests without a real successor head/artifact. Prepare exact invocation checklist and remain parked for G's candidate; then poke/execute browser acceptance as soon as head appears. No edits to production.
+POKE | Y | NOW
