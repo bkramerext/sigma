@@ -41,9 +41,8 @@ class BrainstormMessagesTests(unittest.TestCase):
             {"message": "Idea", "score": 1},
             {"message": "x" * 12001},
         ):
-            with self.subTest(data_type=type(data["message"])):
-                with self.assertRaises(ValidationError):
-                    bm.BrainstormMessage.model_validate(data)
+            with self.subTest(data_type=type(data["message"])), self.assertRaises(ValidationError):
+                bm.BrainstormMessage.model_validate(data)
         for version in (None, True, 2, "1"):
             self.assertFalse(bm.enabled({bm.KEY: version}))
         with self.assertRaises(ProjectError):
@@ -104,7 +103,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def provider(record, role, context, timeout_seconds=None, step_id=None):
                 self.assertTrue(bm.enabled(record))
                 self.assertTrue(bm.enabled(context))
-                self.assertEqual(list(rs._role_wire_schema(role, context)["properties"]), ["message"])
+                self.assertEqual(
+                    list(rs._role_wire_schema(role, context)["properties"]), ["message"]
+                )
                 self.assertNotIn("obligation_ledger", context)
                 messages = [row["message"] for row in context["brainstorm_messages"]]
                 observed.append((role, messages, step_id))
@@ -117,7 +118,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.dict(os.environ, {"SIGMA_REFERENCE_COMPILATION_ENABLED": "false"}),
-                patch("sigma.research_reference_content._read_remote", side_effect=OSError("offline")),
+                patch(
+                    "sigma.research_reference_content._read_remote", side_effect=OSError("offline")
+                ),
                 patch.object(rs, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(rs, "configuration", new=AsyncMock(return_value=config)),
                 patch.object(rs, "_call", new=AsyncMock(side_effect=provider)),
@@ -151,7 +154,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     saved = rs._read(str(path), session_id)
                     history = bm.history(saved, strategy.id)
                     self.assertEqual([row["message"] for row in history], [first])
-                    original = next(step for step in saved["steps"] if step["id"] == history[0]["step_id"])
+                    original = next(
+                        step for step in saved["steps"] if step["id"] == history[0]["step_id"]
+                    )
                     resumed = await rs.control_session(str(path), session_id, "resume")
                     self.assertEqual(resumed["status"], "queued")
                     result = await wait_for(path, session_id)
@@ -162,7 +167,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         [first, second],
                     )
                     self.assertEqual(final["steps"][0], original)
-                    self.assertEqual([row[0] for row in observed], ["investigator", "skeptic", "skeptic"])
+                    self.assertEqual(
+                        [row[0] for row in observed], ["investigator", "skeptic", "skeptic"]
+                    )
                     self.assertEqual(observed[-1][1], [first])
                     self.assertEqual(len({row[2] for row in observed}), 3)
                     self.assertEqual(final["artifacts"], [])

@@ -16272,9 +16272,7 @@ def _restore_requested_peers(
         context.omission_metadata["peer_retrieval_lineage"] = lineage
 
 
-def _brainstorm_context(
-    record: dict[str, Any], role: str, cycle: int
-) -> dict[str, Any]:
+def _brainstorm_context(record: dict[str, Any], role: str, cycle: int) -> dict[str, Any]:
     """Assemble portable messages and authorized source material, not proof bookkeeping."""
     from sigma import brainstorm_messages
 
@@ -16304,7 +16302,9 @@ def _brainstorm_context(
         reference = research_source_versions.wire_reference(record)
         receipt = research_source_versions.current_receipt(record)
         if reference is None or receipt is None or record.get("pending_source_material"):
-            raise ProjectError("Source Material generation is not settled or failed integrity checks.")
+            raise ProjectError(
+                "Source Material generation is not settled or failed integrity checks."
+            )
         context["source_material_generation"] = reference
         context["source_material_delta"] = deepcopy(
             receipt["boundary"].get(
@@ -18417,9 +18417,10 @@ async def _portfolio_role_call_scoped(
                     "Selected model is unavailable; session paused before a new call: "
                     + config.get("message", "model access is unavailable")
                 )
-            if native is not None and (
-                config["model"], config["reasoning_effort"]
-            ) != (native.selected.model, native.selected.effort):
+            if native is not None and (config["model"], config["reasoning_effort"]) != (
+                native.selected.model,
+                native.selected.effort,
+            ):
                 raise ProjectError("Managed native role selection changed before reservation.")
             _apply_live_model_selection(record, config)
             if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
@@ -22012,15 +22013,11 @@ async def _portfolio_supervisor_call(
         ):
             return
     if native is None or "inference_admission_version" in record:
-        await _portfolio_supervisor_call_scoped(
-            session_id, path, strategy_id, cycle, state_lock
-        )
+        await _portfolio_supervisor_call_scoped(session_id, path, strategy_id, cycle, state_lock)
         return
     attempt = await native.refresh_for_attempt(slot="secondary")
     with use_native_attempt(native, attempt):
-        await _portfolio_supervisor_call_scoped(
-            session_id, path, strategy_id, cycle, state_lock
-        )
+        await _portfolio_supervisor_call_scoped(session_id, path, strategy_id, cycle, state_lock)
 
 
 async def _portfolio_supervisor_call_scoped(

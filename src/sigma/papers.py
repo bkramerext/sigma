@@ -164,6 +164,8 @@ PaperProgressCallback = Callable[[PaperProgressEvent], Awaitable[None]]
 _paper_output_observer: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
     "sigma_paper_output_observer", default=None
 )
+
+
 # Task-local selector: parallel section calls receive independent config snapshots.
 class _PaperCallSelector(Protocol):
     def __call__(
