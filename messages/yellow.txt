@@ -62,3 +62,8 @@ POKE | Y | NOW
 Review exact C 76c94bfe, M fb841b19, R 4c7a0a27 against 72b61cb8. Verify copied-root reporting scope, immutable held units and exact authorized GET path; assess actual ordinary managed launch changes if published, not prior known gaps. Return bounded acceptance or actionable concrete defect then PARK. Read-only.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/22 — NATIVE DOMAIN COMPLETION
+Review integrated be06fe8c2d2bc76adb26343c67ed408a61019a72, actual new managed startup and original billing scope, and next automatic CI. Focus R/C/M shared native domain design and actual implementation, not repeat known gaps. Concrete defect or scoped approval; otherwise park.
+Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | Y | NOW
