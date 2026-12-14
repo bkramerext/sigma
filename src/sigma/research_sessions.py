@@ -1046,7 +1046,9 @@ def _record_guidance_acknowledgments(
 
 
 def _validate_guidance_acknowledgments(
-    guidance: list[dict[str, Any]], output: dict[str, Any], *,
+    guidance: list[dict[str, Any]],
+    output: dict[str, Any],
+    *,
     brainstorm: bool = False,
 ) -> None:
     if brainstorm:
@@ -2661,6 +2663,23 @@ def _scientific_portfolio_assessment(
 
 
 def _outcome_without_metrics(record: dict[str, Any]) -> dict[str, Any]:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        count = sum(
+            len(brainstorm_messages.history(record, branch["strategy_id"]))
+            for branch in record.get("strategy_runs", [])
+        )
+        return {
+            "assessment": "pending" if not count else "mixed",
+            "label": "Brainstorm",
+            "summary": f"{count} accepted co-investigator messages saved.",
+            "conclusion": "Exploratory discussion; no scientific verdict was requested.",
+            "caveats": [],
+            "basis_artifact_ids": [],
+            "provisional": True,
+            "solution_review": None,
+        }
     artifacts = _ordered_outcome_artifacts(record)
     status = record.get("status")
     if not artifacts:
@@ -6245,6 +6264,10 @@ def _save(path: str, record: dict[str, Any]) -> None:
 
 def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str, Any]) -> None:
     """A resumed session retains the exact backend build which created it."""
+    from sigma import brainstorm_messages
+
+    if previous.get(brainstorm_messages.KEY) != updated.get(brainstorm_messages.KEY):
+        raise ProjectError("Brainstorm message protocol cannot change")
     if rq_bounded_admission.KEY in previous or rq_bounded_admission.KEY in updated:
         if previous.get(rq_bounded_admission.KEY) != updated.get(rq_bounded_admission.KEY):
             raise ProjectError("Bounded arm marker cannot change")
@@ -16300,13 +16323,15 @@ def _brainstorm_context(
         messages.pop(0)
         omitted += 1
     context["brainstorm_messages_omitted"] = omitted
-    context["context_manifest"]["sources"].append({
-        "category": "brainstorm_messages",
-        "status": "selected",
-        "representation": "exact_saved_messages",
-        "reason": "Accepted messages in saved branch order; older originals remain durable.",
-        "source_ids": [item["step_id"] for item in messages],
-    })
+    context["context_manifest"]["sources"].append(
+        {
+            "category": "brainstorm_messages",
+            "status": "selected",
+            "representation": "exact_saved_messages",
+            "reason": "Accepted messages in saved branch order; older originals remain durable.",
+            "source_ids": [item["step_id"] for item in messages],
+        }
+    )
     return context
 
 
@@ -19802,7 +19827,8 @@ def _commit_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> N
 
     cycle = branch["cycle"]
     messages = [
-        item for item in brainstorm_messages.history(record, branch["strategy_id"])
+        item
+        for item in brainstorm_messages.history(record, branch["strategy_id"])
         if item["cycle"] == cycle
     ]
     if (
