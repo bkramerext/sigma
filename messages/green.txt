@@ -112,3 +112,8 @@ POKE | G | NOW
 Blue /30 concrete replay ACL finding #7712858183: continue fix/1532-green-conversion at f307bbea. Pass explicit already verified browser=browser to C replay_completed under existing source helper, coordinate signature now. Add actual HTTP negative revoked/expired live authority fixture with zero sends if feasible using real role fence fixture (do not substitute mocked permissive authority). Preserve source/digest/creator and payer-independent replay. Proposal type repair received; no unrelated changes. Return exact head then PARK.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/32 — TENTH CI CORRECTIONS ONLY
+From exact tenth d960e7bc35dc6d99ad4104a749c66e09e5e90001 create fix/1532-green-ci10. Fix only actual Ruff 151996737746 text_conversion.py:732 formatting. C owns exception propagation in journal: retain actual HTTP revocation assertion and all unchanged journal/no send checks. No new feature. If actual Part4 fails G-owned code, repair exact diagnostics on same branch; otherwise return head then PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | G | NOW
