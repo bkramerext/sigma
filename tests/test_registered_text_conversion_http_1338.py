@@ -507,6 +507,13 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
 
         def ledger():
             with cloud_research._transaction() as db:
+                # The physical-attempt schema is initialized lazily. An absent
+                # attempt table means no physical attempt has been claimed yet.
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='provider_attempts_v1'"
+                ).fetchone() is None:
+                    return []
                 return [
                     tuple(row)
                     for row in db.execute(
@@ -671,7 +678,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                         "WHERE attempt_id=?",
                         (provenance["attempt_id"],),
                     ).fetchone()
-                    self.assertEqual(tuple(actual), ("gpt-6-luna", "medium", "sponsored", "settled"))
+                    self.assertEqual(
+                        tuple(actual), ("gpt-6-luna", "medium", "sponsored", "settled")
+                    )
                 before = ledger()
                 self.assertEqual(len(before), 1)
                 replay = await client.post(endpoint, json=first)
@@ -869,7 +878,10 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(journal(fifth["request_id"])[1])
                 self.assertEqual(
                     policies,
-                    [*rejected_operations, *[p["request_id"] for p in (first, second, third, fourth, fifth)]],
+                    [
+                        *rejected_operations,
+                        *[p["request_id"] for p in (first, second, third, fourth, fifth)],
+                    ],
                 )
 
 
