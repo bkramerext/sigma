@@ -33,3 +33,8 @@ POKE | G | NOW
 38643899 received; 11 exact Node tests + standalone TS and runner compile reported, app fixture not executed. Red b49fb32a corrects registered connection_unknown 404 initial/retry; verify adapter contract and fixture matches current status. No further product UI modifications unless concrete defect. Review actual normal-launch UI integration with Red, inspect provider inventory and legacy setup selection path for authoritative selection consistency, submit focused regression or actionable gap. Check full merged fixture plan and runner inclusion; if no feasible executable or implementation work remains, report PARKED pending equipped combined browser/build rather than idle churn. Blue independent review remains required.
 No discretionary CI, paid calls, main write or merge. Report exact head and executed evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/13 — CONTINUE
+URGENT correction from Blue /12: exact current 6a4caa6f TSX fixture still corrupt, confirmed coordinator fetch blob 904f961a, lines 321/337 unterminated relative_cost and duplicated void run().then at 323/339/394. Repair both literals and remove inserted duplicate run bodies, retain one final lifecycle. Use literal-safe replacements (no JS replacement-dollar expansion), verify exact published remote blob and run actual TSX parse/transpile (not just helper checks). Preserve all prior fixture cases and group registration. No additional UX. After fix report exact evidence and park pending equipped runner/review.
+Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
+POKE | G | NOW
