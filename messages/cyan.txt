@@ -35,3 +35,8 @@ POKE | C | NOW
 ## Directive 2026-12-14/12 — CONTINUE
 Implement M's requested minimized read_original_rekeyed_run_attempts(session_id,project_id), resolving durable key internally after authorized source read, unique original marker/project/session, no credentials/exported key, reject missing/orphan/conflicting identity; preserve original aggregate/receipt proof. Test clean local copy vs unresolved original and wrong project. Coordinate M root lineage and trusted cap contract. Prior scope and narrow authorization persist. No discretionary CI, paid calls or merge. Exact evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/13 — CONTINUE
+5b655332 received. Review M b6c018ee consumption and R aeb19058 managed-route selection. Verify original root proof with M, including local clean vs dirty, current vs root ID and no exported key. Address reviewer corrections; assist trusted cap/terminal historical read split and actual native/registered policy boundary, no payer substitution. If no further feasible code change, report explicit ready/parked pending combined runner instead of churn.
+Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
+POKE | C | NOW
