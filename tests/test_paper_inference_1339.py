@@ -4,7 +4,7 @@ import asyncio
 import json
 import tempfile
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -167,12 +167,44 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(schema_name, {"sigma_fixture_review", "sigma_fixture_write"})
             return next(routes)
 
+        state = papers._new_work(
+            "a" * 64,
+            "project",
+            papers._paper_binding_fingerprint("admitted", OPENAI.connection_id),
+            OPENAI.model,
+            OPENAI.effort,
+        )
+        snapshots: list[dict[str, Any]] = []
+
+        def select_next(base, *, resolved=False, binding_fingerprint=None):
+            self.assertTrue(resolved)
+            return papers._select_paper_call_config(
+                base,
+                state,
+                {"ai_model": base["model"], "reasoning_effort": base["reasoning_effort"]},
+                lambda: snapshots.append(json.loads(json.dumps(state))),
+                binding_fingerprint=binding_fingerprint,
+            )
+
+        @contextmanager
+        def observe_selection():
+            token = papers._paper_model_for_call.set(select_next)
+            try:
+                yield
+            finally:
+                papers._paper_model_for_call.reset(token)
+
         with (
+            observe_selection(),
             paper_inference.use_route(resolve),
             patch("sigma.papers.login_activity.require_execution_access"),
             patch(
                 "sigma.papers._paper_connection_at_dispatch",
                 side_effect=AssertionError("legacy fallback"),
+            ),
+            patch(
+                "sigma.papers._paper_call_selection_settings",
+                side_effect=AssertionError("ambient model settings"),
             ),
         ):
             review_usage = {}
@@ -188,6 +220,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(model, OPENAI.model)
             historical = dict(review_usage["accepted_attempt"])
+            state["plan_attempt"] = historical
+            state["provider_calls_total"] = 1
+            self.assertEqual(snapshots, [])
             usage: dict[str, Any] = dict(
                 review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep"
             )
@@ -209,6 +244,19 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["accepted_attempt"]["funding"], "google_project")
         self.assertEqual(usage["accepted_attempt"]["usage"]["output_tokens"], 40)
         self.assertEqual(review_usage["accepted_attempt"], historical)
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0]["plan_attempt"], historical)
+        self.assertEqual(snapshots[0]["provider_calls_total"], 1)
+        self.assertEqual(snapshots[0]["model"], VERTEX.model)
+        self.assertEqual(snapshots[0]["reasoning_effort"], VERTEX.effort)
+        self.assertEqual(
+            snapshots[0]["binding_fingerprint"],
+            papers._paper_binding_fingerprint("admitted", VERTEX.connection_id),
+        )
+        self.assertEqual(snapshots[0]["model_change_history"][0]["call_index"], 1)
+        self.assertEqual(
+            snapshots[0]["provider_change_history"][0]["reason"], "paper_next_dispatch"
+        )
         self.assertEqual(usage["output_tokens"], 40)
         self.assertEqual(usage["usage_status"], "measured")
         self.assertEqual(usage["tag"], "keep")
