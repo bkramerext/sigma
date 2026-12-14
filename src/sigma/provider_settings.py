@@ -560,3 +560,135 @@ class ProviderSettings:
                 (owner, operation_id, *row),
             )
             return self._public_receipt(operation_id, row)
+
+    def swap(
+        self,
+        owner: str,
+        session_generation: str,
+        operation_id: str,
+        *,
+        expected_revision: str,
+        primary_connection_id: str,
+        secondary_connection_id: str,
+        primary_preference_revision: str,
+        secondary_preference_revision: str,
+        verified_connections: dict[str, Kind],
+    ) -> dict:
+        """Move both complete saved PMTs in one CAS and one durable receipt.
+
+        The caller verifies both catalog pairs before admission; this store
+        neither discovers credentials nor grants funding. Each subsequent
+        physical attempt still requires its own live authorization.
+        """
+        for value in (
+            owner,
+            session_generation,
+            operation_id,
+            expected_revision,
+            primary_connection_id,
+            secondary_connection_id,
+            primary_preference_revision,
+            secondary_preference_revision,
+        ):
+            _identifier(value)
+        digest = hashlib.sha256(
+            json.dumps(
+                [
+                    "swap",
+                    expected_revision,
+                    primary_connection_id,
+                    secondary_connection_id,
+                    primary_preference_revision,
+                    secondary_preference_revision,
+                ],
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        with self._write() as db:
+            previous = self._receipt(db, owner, operation_id)
+            if previous is not None:
+                if previous[:2] != (session_generation, digest):
+                    raise ValueError("Conflicting operation identity")
+                return self._public_receipt(operation_id, previous)
+            if (
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_mutations WHERE owner=?", (owner,)
+                ).fetchone()[0]
+                >= _MAX_OWNER_RECEIPTS
+            ):
+                raise RuntimeError("Provider operation receipt capacity reached.")
+            primary = self._selection(db, owner, "primary")
+            secondary = self._selection(db, owner, "secondary")
+            first = self._preference(db, owner, primary_connection_id, "primary")
+            second = self._preference(db, owner, secondary_connection_id, "secondary")
+            error = None
+            revision = None
+            primary_kind = verified_connections.get(primary_connection_id)
+            secondary_kind = verified_connections.get(secondary_connection_id)
+            if (
+                primary.revision == "0"
+                or primary.revision != expected_revision
+                or primary.requested != primary_connection_id
+                or secondary.requested != secondary_connection_id
+                or first.revision != primary_preference_revision
+                or second.revision != secondary_preference_revision
+            ):
+                error = "stale_revision"
+            elif (
+                not primary.model_selection_enabled
+                or primary.unresolved_legacy is not None
+                or primary_kind is None
+                or secondary_kind is None
+                or first.model_id is None
+                or first.thinking_id is None
+                or second.model_id is None
+                or second.thinking_id is None
+            ):
+                error = "preference_unavailable"
+            else:
+                self._save_preference(
+                    db,
+                    owner,
+                    secondary_connection_id,
+                    second.model_id,
+                    second.thinking_id,
+                    "primary",
+                )
+                self._save_preference(
+                    db,
+                    owner,
+                    primary_connection_id,
+                    first.model_id,
+                    first.thinking_id,
+                    "secondary",
+                )
+                primary_last = dict(primary.last_selected)
+                secondary_last = dict(secondary.last_selected)
+                primary_last[secondary_kind] = secondary_connection_id
+                secondary_last[primary_kind] = primary_connection_id
+                db.execute(
+                    "UPDATE provider_selection SET revision=revision+1,requested=?,"
+                    "secondary_requested=?,last_selected=?,secondary_last_selected=? WHERE owner=?",
+                    (
+                        secondary_connection_id,
+                        primary_connection_id,
+                        json.dumps(primary_last, sort_keys=True),
+                        json.dumps(secondary_last, sort_keys=True),
+                        owner,
+                    ),
+                )
+                revision = self._selection(db, owner).revision
+            row = (
+                session_generation,
+                digest,
+                "rejected" if error is not None else "applied",
+                revision,
+                error,
+                None,
+                None,
+            )
+            db.execute(
+                "INSERT INTO provider_mutations VALUES (?,?,?,?,?,?,?,?,?)",
+                (owner, operation_id, *row),
+            )
+            return self._public_receipt(operation_id, row)
