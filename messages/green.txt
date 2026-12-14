@@ -143,3 +143,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/38 — #1510 INTEGRATION
 Router reconciliation 5363876d accepted and parked. Take exclusive remaining reader/transcript implementation from R (unchanged 08b85397) on NEW isolated feat/1513-green-transcript-reader from exact 7ba963f5f4607f00e60c6aee300adb49c9095493 (M lifecycle). Own session_log.py and frontend reader/export/tests only. Use actual accepted versioned output {message:string}, investigator/skeptic -> AI #1/#2, C actual pmt dict and shared canonical formatter, never infer old PMT. Publish concrete reader DTO to Y promptly and exact source head. Do not edit lifecycle or router branches. No CI/main merge.
 POKE | G | NOW
+
+## Directive 2026-12-14/39 — #1510 INDEPENDENT REVIEW
+Reader R4R accepted, now independent consolidated review of B auxiliary policy/callers on draft PR #1538 exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc: same provider/payer, reviewed lower tier Medium, task eligibility, effective catalog fence and freshness, unchanged substantive calls and receipts. No self-review of G settings/reader, no production edits or CI; report concrete material findings once on #1538 then PARK.
+POKE | G | NOW
