@@ -179,3 +179,6 @@ POKE | M | NOW
 ## Directive 2026-12-14/48 — FINISH #1538
 Your M /47 read-through accepted. DO NOT repeat API gap audit; C now owns native paper lifecycle bridge. Prepare one focused end-to-end SQLite acceptance test for native-origin paper -> registered continuation -> native, same canonical job cap/receipt, unknown hold and accepted work immutability, against current PR head; if bridge absent, add test scaffold that fails for exact missing API path and tell G, then finish once C code lands. Own paper tests/papers only. Publish commit and test evidence.
 POKE | M | NOW
+
+## Directive 2026-12-14/49 — FINAL ACCEPTANCE AFTER CODEX GREEN
+Codex stabilized exact PR head 6f622671942f14386d5c54608db1a42c0137c45f (42/42 checks). M contract adapter integrated. C is sole owner of remaining native-origin API paper_lifecycle bridge, PR comment 7717429893. PARK until C publishes bridge; then independently implement/test realistic paper API/SQLite native->registered->native same-run continuation, receipts and unknown holds + no replay of accepted work. Report exact evidence to G; don't re-audit or change C api.py. No paid calls/merge.
