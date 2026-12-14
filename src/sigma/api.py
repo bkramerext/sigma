@@ -4939,11 +4939,15 @@ async def chat_configuration_view(request: Request):
     from sigma import workspace_inference_ingress
 
     context = _provider_execution_context(request)
-    config = (
-        await workspace_inference_ingress.configuration(*context)
-        if context is not None
-        else await chat.configuration()
-    )
+    if context is None:
+        config = await chat.configuration()
+    elif (
+        context[0].managed_local_candidate
+        and callable(getattr(request.app.state, "managed_native_workspace_claim", None))
+    ):
+        config = await workspace_inference_ingress.configuration(*context, managed_chat=True)
+    else:
+        config = await workspace_inference_ingress.configuration(*context)
     return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
 
@@ -6104,12 +6108,24 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
 
 
 def _compose_local_provider_registration(application: FastAPI) -> None:
-    """Ordinary local bootstrap; configuration is not execution authority."""
-    # The registered engine does not yet admit the existing subscription
-    # transports. Keep ordinary ChatGPT execution on its established path.
-    # An explicit local diagnostic opt-in is not production provider parity.
+    """Keep the existing diagnostic opt-in separate from ordinary launch."""
     if os.environ.get("SIGMA_LOCAL_REGISTERED_EXECUTION", "") != "1":
         return
+    _compose_local_provider_candidate(application, managed=False)
+
+
+def _compose_managed_local_candidate(application: FastAPI) -> None:
+    """Explicit server-only acceptance composition; not an ordinary startup switch.
+
+    Registered domains use their bounded authority. Native direct subscription
+    chat uses its original allowance/claim and result journal. Other native
+    domains remain unavailable until their independent claim paths are proven.
+    """
+    _compose_local_provider_candidate(application, managed=True)
+
+
+def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) -> None:
+    """Share actual local bootstrap validation and storage for both candidates."""
     cfg = cloud_auth.config()
     if (
         not cfg.local
@@ -6146,7 +6162,11 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         return
 
     def registration_factory(directory: Path) -> ProviderRegistration:
-        registration = ProviderRegistration(directory, bounded_vertex_admission=True)
+        registration = ProviderRegistration(
+            directory,
+            bounded_vertex_admission=True,
+            managed_local_candidate=managed,
+        )
         if not registration.store.explicit_only:
             raise RuntimeError("Explicit provider selection is not available.")
         return registration
@@ -6172,6 +6192,10 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
     application.state.personal_staging_available = True
     # Public UX capability only; never a session or an execution grant.
     application.state.provider_ui_version = 2
+    if managed:
+        from sigma.provider_native_claims import reserve_native_workspace
+
+        application.state.managed_native_workspace_claim = reserve_native_workspace
 
 
 app.include_router(cloud_auth.router)
