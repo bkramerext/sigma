@@ -212,7 +212,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(choose.await_count, 1)
                 with cloud_research._transaction() as db:
                     row = db.execute(
-                        "SELECT native_mode,paid,native_receipt FROM registered_text_conversion_v1 "
+                        "SELECT * FROM registered_text_conversion_v1 "
                         "WHERE project_id=? AND operation_id=?",
                         (project_id, operation),
                     ).fetchone()
@@ -248,7 +248,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(sends), 1)
                 with cloud_research._transaction() as db:
                     after = db.execute(
-                        "SELECT native_mode,paid,native_receipt FROM registered_text_conversion_v1 "
+                        "SELECT * FROM registered_text_conversion_v1 "
                         "WHERE project_id=? AND operation_id=?",
                         (project_id, operation),
                     ).fetchone()
