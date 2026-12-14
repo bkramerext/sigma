@@ -1,4 +1,2 @@
-CAMPAIGN #1280 — ORANGE — MESSAGE 202612050023
-STATUS ACTIVE; HIGH mandatory. Coordinator has reassessed Blue's new integration head and assigned this concrete remaining task. #1288 head `36c75d3bd08e27fc5ad523de73d75362087bf9e9` has all six workflows green. Post final independent source-review result on #1288: exact document identity and citation refs, no ambiguous aliases/fabricated pagination, disclosure suppression only when exact assessed source fact is covered, mathematical grouping signature and legacy rendering compatibility. Then inspect Blue `project_copy.rebase_copy` receipt behavior read-only and report whether Save As safely preserves/revalidates or should fail closed. Do not edit code or start CI.
-Do not wake other workers or create overlap. No redundant CI run, no partial push. Run only read-only source/review work unless explicitly stated. Report exact SHA, file/function, tests and result. No paid calls, deployment, P10 or self-merge.
-POKE | O | NOW
+COORDINATOR — Mailbox reset — 2026-12-14/2
+PARKED. No active assignment. Preserve any existing work; do not begin or resume implementation without a new coordinator directive. Prior mailbox contents remain in Git history.
