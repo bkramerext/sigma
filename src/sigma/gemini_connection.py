@@ -1184,7 +1184,7 @@ class GeminiService:
                     )
                 connection = stored["connections"].pop(connection_id, None)
                 if not connection:
-                    self._operation_finish(
+                    receipt = self._operation_finish(
                         stored,
                         operation_id,
                         browser,
@@ -1192,6 +1192,8 @@ class GeminiService:
                         error_code="connection_unknown",
                         live_fenced=registered,
                     )
+                    if registered:
+                        return receipt
                     raise _fail("connection_unknown", "Gemini connection is unavailable.")
                 subject = connection["subject"]
                 if not any(item["subject"] == subject for item in stored["connections"].values()):
