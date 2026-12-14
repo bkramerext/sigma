@@ -263,7 +263,9 @@ class OriginalRunProof:
         return (
             self.job_status in ("terminal", "paused", "interrupted")
             and bool(self.attempts)
-            and all(item.state == "settled" and item.settlement is not None for item in self.attempts)
+            and all(
+                item.state == "settled" and item.settlement is not None for item in self.attempts
+            )
         )
 
 
@@ -349,12 +351,15 @@ def _read_original_run(
         "provider_job_input_caps_v1",
         "provider_job_input_policy_v1",
     ):
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-        ).fetchone() and db.execute(
-            f"SELECT 1 FROM {table} WHERE job_id=? AND workspace_id IS NOT ? LIMIT 1",
-            (session_id, workspace_id),
-        ).fetchone():
+        if (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            and db.execute(
+                f"SELECT 1 FROM {table} WHERE job_id=? AND workspace_id IS NOT ? LIMIT 1",
+                (session_id, workspace_id),
+            ).fetchone()
+        ):
             return None
     saved_cap = db.execute(
         "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
@@ -469,9 +474,7 @@ def _read_original_run(
         )
     if not _original_envelope_allows(cap, input_limit, len(ids), settled):
         return None
-    return OriginalRunProof(
-        marker["status"], tuple(attempts), input_limit, input_policy_present
-    )
+    return OriginalRunProof(marker["status"], tuple(attempts), input_limit, input_policy_present)
 
 
 OriginalJobPresence = Literal["present", "absent", "unavailable"]
@@ -480,9 +483,7 @@ OriginalJobPresence = Literal["present", "absent", "unavailable"]
 def _original_job_presence(db: sqlite3.Connection, session_id: str) -> OriginalJobPresence:
     # A local legacy job or orphaned record is still local evidence. Never
     # filter on the current owner/project or the potentially rekeyed copy.
-    tables = {
-        row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"jobs", "calls"} <= tables:
         return "unavailable"
     queries = (
@@ -496,9 +497,10 @@ def _original_job_presence(db: sqlite3.Connection, session_id: str) -> OriginalJ
         ("admitted_research_auxiliary_intents_v1", "session_id=?", (session_id,)),
     )
     for table, predicate, params in queries:
-        if table in tables and db.execute(
-            f"SELECT 1 FROM {table} WHERE {predicate} LIMIT 1", params
-        ).fetchone():
+        if (
+            table in tables
+            and db.execute(f"SELECT 1 FROM {table} WHERE {predicate} LIMIT 1", params).fetchone()
+        ):
             return "present"
     return "absent"
 

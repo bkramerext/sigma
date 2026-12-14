@@ -121,7 +121,9 @@ def _saved_input_cap(db, workspace_id: str, job_id: str) -> int | None:
     try:
         return _read_frozen_input_policy(db, workspace_id, job_id)[1]
     except cloud_research.CloudResearchUnavailable as exc:
-        raise projects.ProjectError("Original cumulative input cap requires reconciliation.") from exc
+        raise projects.ProjectError(
+            "Original cumulative input cap requires reconciliation."
+        ) from exc
 
 
 def _existing_research(db, browser, workspace_id, identity, limits):

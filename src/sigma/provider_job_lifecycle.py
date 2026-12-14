@@ -17,8 +17,8 @@ from sigma import (
     research_role_ingress,
 )
 from sigma.provider_accounting import covers_requested_cost
-from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_admission import _freeze_input_cap, _read_frozen_input_policy, _units
+from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import (
     ExecutionIdentity,
@@ -43,8 +43,7 @@ def require_cumulative_input_limit(expected: int | None, requested: object) -> N
     if (
         (expected is not None and (type(expected) is not int or not 0 < expected <= 2**63 - 1))
         or (
-            requested is not None
-            and (type(requested) is not int or not 0 < requested <= 2**63 - 1)
+            requested is not None and (type(requested) is not int or not 0 < requested <= 2**63 - 1)
         )
         or requested != expected
     ):

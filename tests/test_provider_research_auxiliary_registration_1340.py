@@ -340,7 +340,8 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             lease = await route.authority.resolve(binding)
             await route.authority.before_dispatch(self.wire(binding), lease, "original")
             await route.authority.finish(
-                binding, AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
                 "original",
             )
         args = {
@@ -355,10 +356,12 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), active)
         jobs.finish(self.view.path, record)
         before = self._ledger_snapshot()
-        with projects.project_write_lock(self.view.path, advance_revision=False):
-            with patch.object(cloud_auth, "current_principal", return_value=None):
-                proof = read_original_run_attempts(**args)
-                self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), proof)
+        with (
+            projects.project_write_lock(self.view.path, advance_revision=False),
+            patch.object(cloud_auth, "current_principal", return_value=None),
+        ):
+            proof = read_original_run_attempts(**args)
+            self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), proof)
         assert proof is not None
         self.assertTrue(proof.clean)
         self.assertFalse(hasattr(proof, "idempotency_key"))
@@ -441,7 +444,8 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             lease = await route.authority.resolve(binding)
             await route.authority.before_dispatch(self.wire(binding), lease, "root")
             await route.authority.finish(
-                binding, AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
                 "root",
             )
         jobs.finish(self.view.path, record)
@@ -464,9 +468,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(read_original_rekeyed_run_attempts(**args), proof)
         with cloud_research._transaction() as db:
-            db.execute(
-                "DELETE FROM admitted_research_jobs_v1 WHERE session_id=?", (self.run_id,)
-            )
+            db.execute("DELETE FROM admitted_research_jobs_v1 WHERE session_id=?", (self.run_id,))
         before = self._ledger_snapshot()
         self.assertIsNone(read_original_rekeyed_run_attempts(**args))
         self.assertEqual(self._ledger_snapshot(), before)
@@ -475,7 +477,11 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         # Uses the integrated registration path so the cap must be propagated
         # to the funded lifecycle and both physical claim factories.
         budget = ExecutionBudget(
-            4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50),
+            4,
+            100000,
+            Decimal("0.25"),
+            "metered",
+            Limits(10, 4096, 4096, 50),
             cumulative_input_limit=50000,
         )
         _, jobs, record = await self._prepare(budget)
@@ -486,7 +492,8 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                 lease = await route.authority.resolve(binding)
                 await route.authority.before_dispatch(self.wire(binding), lease, f"claim-{index}")
                 await route.authority.finish(
-                    binding, AttemptReceipt("terminal", UsageObservation(8000, 50, 0, 0), 200),
+                    binding,
+                    AttemptReceipt("terminal", UsageObservation(8000, 50, 0, 0), 200),
                     f"claim-{index}",
                 )
         jobs.finish(self.view.path, record)
@@ -517,9 +524,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(single_tokens, 16100)
         charges = [attempt.settlement for attempt in proof.attempts]
         assert all(item is not None for item in charges)
-        total_charge = sum(
-            item.charged_units or 0 for item in charges if item is not None
-        )
+        total_charge = sum(item.charged_units or 0 for item in charges if item is not None)
         self.assertLess(single_charge, total_charge)
 
         def snapshot():
