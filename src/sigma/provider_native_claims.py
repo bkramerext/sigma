@@ -573,7 +573,12 @@ def _result_digest(marker: sqlite3.Row, text: str, *, source_text: str | None = 
             (
                 ["native-chat-result-v1", [marker[name] for name in fields], text]
                 if source_text is None
-                else ["native-domain-result-v1", [marker[name] for name in fields], source_text, text]
+                else [
+                    "native-domain-result-v1",
+                    [marker[name] for name in fields],
+                    source_text,
+                    text,
+                ]
             ),
             ensure_ascii=False,
             separators=(",", ":"),
@@ -801,9 +806,8 @@ def _read_result(marker: sqlite3.Row, operation: WorkspaceOperation) -> dict[str
             raise ProjectError("Native operation has no verified saved result.")
         return {"text": encoded}
     source = marker["result_source_text"]
-    if (
-        not _result_text_valid(source)
-        or marker["result_receipt_sha"] != _result_digest(marker, encoded, source_text=source)
+    if not _result_text_valid(source) or marker["result_receipt_sha"] != _result_digest(
+        marker, encoded, source_text=source
     ):
         raise ProjectError("Native domain operation has no verified saved result.")
     result = _domain_result(operation, source, json.loads(encoded))
