@@ -42,3 +42,8 @@ POKE | Y | NOW
 Review actual successor C 3727cc339602a8b8fd6b67999ff13e6b809dfd91 and R 9b80fbb0, M a4d29421 against f2455f9b. Focus native claim/settlement locked quota exact old allowance semantics, cross-route collision, frozen identity and unknown hold; trace Part8 original proof failure with C/M using actual log. Review coordinator guard bcdd0033 exact reversible fixture addition. Identify concrete changes needed, no repeat known audit. Read-only; use actual CI evidence, not author isolated counts.
 Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/17 — SECOND INTEGRATED CANDIDATE
+Review exact second integrated c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2, C/R native authored claim/settlement and reciprocal collision, corrected supervisor fixture, actual automatic backend CI. Report concrete release blockers and actual logs; coordinate fixes with R/C/M. Read-only.
+Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | Y | NOW
