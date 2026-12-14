@@ -427,6 +427,7 @@ class DualPMTSettingsTests(unittest.TestCase):
             "applied",
         )
         current = self.store.selection("owner")
+        self.assertNotEqual(current.revision, initial.revision)
         with (
             self.assertRaises(ValueError),
             self.store.dispatch_fence(
@@ -491,6 +492,46 @@ class DualPMTSettingsTests(unittest.TestCase):
         self.assertEqual(self.select("clear-secondary", None, "secondary")["status"], "applied")
         self.assertIsNone(self.store.selection("owner", slot="secondary").requested)
         self.assertEqual(self.store.preference("owner", "s", slot="secondary").model_id, "sol")
+
+    def test_staged_secondary_receipt_and_master_guard(self):
+        self.select("first", "p")
+        initial = self.store.selection("owner")
+        args = {
+            "action": "select",
+            "expected_revision": initial.revision,
+            "connection_id": "g",
+            "verified_connections": self.connections,
+            "staged_binding": "server-computed-secondary-binding",
+            "slot": "secondary",
+        }
+        accepted = self.store.mutate("owner", "session", "staged", **args)
+        self.assertEqual(accepted["status"], "applied")
+        self.assertEqual(accepted["connection_id"], "g")
+        self.assertEqual(self.store.selection("owner").requested, "p")
+        self.assertEqual(self.store.selection("owner", slot="secondary").requested, "g")
+        self.assertEqual(
+            self.store.staged_status(
+                "owner", "session", "staged", "server-computed-secondary-binding"
+            ),
+            accepted,
+        )
+        with self.assertRaises(ValueError):
+            self.store.mutate("owner", "session", "staged", **{**args, "slot": "primary"})
+        self.assertEqual(self.select("pause", None, enabled=False)["status"], "applied")
+        rejected = self.store.mutate(
+            "owner",
+            "session",
+            "paused-staged",
+            **{
+                **args,
+                "expected_revision": self.store.selection("owner").revision,
+                "connection_id": "p",
+                "staged_binding": "another-binding",
+            },
+        )
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertNotIn("connection_id", rejected)
+        self.assertEqual(self.store.selection("owner", slot="secondary").requested, "g")
 
     def test_v5_migration_preserves_existing_prefs_identity_and_receipts(self):
         for index, kind in enumerate(("chatgpt", "chatgpt_sponsored", "gemini")):

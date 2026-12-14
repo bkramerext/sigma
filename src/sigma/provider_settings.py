@@ -656,8 +656,8 @@ class ProviderSettings:
             elif (
                 not primary.model_selection_enabled
                 or primary.unresolved_legacy is not None
-                or primary_kind is None
-                or secondary_kind is None
+                or primary_kind not in ("chatgpt", "chatgpt_sponsored", "gemini")
+                or secondary_kind not in ("chatgpt", "chatgpt_sponsored", "gemini")
                 or first.model_id is None
                 or first.thinking_id is None
                 or second.model_id is None
@@ -681,6 +681,7 @@ class ProviderSettings:
                     first.thinking_id,
                     "secondary",
                 )
+                assert primary_kind is not None and secondary_kind is not None
                 primary_last = dict(primary.last_selected)
                 secondary_last = dict(secondary.last_selected)
                 primary_last[secondary_kind] = secondary_connection_id
