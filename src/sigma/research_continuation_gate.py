@@ -11,6 +11,25 @@ from sigma.projects import ProjectError
 _ERROR = "Continuation requires a clean saved research checkpoint."
 
 
+def _valid_usage(usage: Any, *, observed: bool) -> bool:
+    if not isinstance(usage, dict):
+        return False
+    if observed and usage.get("invalid") is not False:
+        return False
+    for parent, children in (
+        ("input_tokens", ("cached_input_tokens",)),
+        ("output_tokens", ("reasoning_output_tokens", "reasoning_tokens")),
+    ):
+        total = usage.get(parent)
+        if type(total) is not int or total < 0:
+            return False
+        for field in children:
+            count = usage.get(field)
+            if count is not None and (type(count) is not int or not 0 <= count <= total):
+                return False
+    return True
+
+
 def _clean_attempt(row: Any) -> bool:
     if not isinstance(row, dict):
         return False
@@ -32,19 +51,17 @@ def _clean_attempt(row: Any) -> bool:
         return False
     if row.get("usage_status") not in (None, "known", "rejected", "not_dispatched"):
         return False
+    if row.get("token_usage_status") not in (None, "reported", "known"):
+        return False
+    if row.get("token_usage") is not None and not _valid_usage(
+        row["token_usage"], observed=False
+    ):
+        return False
     observation = row.get("inference_observation")
     if observation is not None:
         if not isinstance(observation, dict) or observation.get("receipt_state") != "terminal":
             return False
-        usage = observation.get("usage")
-        if (
-            not isinstance(usage, dict)
-            or usage.get("invalid") is not False
-            or type(usage.get("input_tokens")) is not int
-            or usage["input_tokens"] < 0
-            or type(usage.get("output_tokens")) is not int
-            or usage["output_tokens"] < 0
-        ):
+        if not _valid_usage(observation.get("usage"), observed=True):
             return False
     return True
 
@@ -116,12 +133,17 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
 
     # Reconcile the domain's original observations with the verified physical
     # settlement, not just the existence of an attempt with the same ID.
-    physical = {attempt.attempt_id: attempt.settlement for attempt in proof.attempts}
+    physical = {attempt.attempt_id: attempt for attempt in proof.attempts}
     if len(physical) != len(proof.attempts):
         raise ProjectError(_ERROR)
     required_ids: set[str] = set()
 
-    def require_attempt(row: dict[str, Any], field: str) -> None:
+    def require_attempt(
+        row: dict[str, Any],
+        field: str,
+        *,
+        auxiliary: tuple[str, str, str] | None = None,
+    ) -> None:
         observation = row.get("inference_observation")
         identifier = row.get(field)
         if row.get("attempt_status") == "not_dispatched":
@@ -133,9 +155,17 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             return
         if not isinstance(identifier, str) or not identifier or identifier in required_ids:
             raise ProjectError(_ERROR)
-        settlement = physical.get(identifier)
-        if settlement is None:
+        attempt = physical.get(identifier)
+        if attempt is None or attempt.settlement is None:
             raise ProjectError("Continuation source is missing original provider attempt evidence.")
+        settlement = attempt.settlement
+        expected_slot = auxiliary if auxiliary is not None else (None, None, None)
+        if (
+            attempt.auxiliary_purpose,
+            attempt.auxiliary_task_id,
+            attempt.auxiliary_context_sha256,
+        ) != expected_slot:
+            raise ProjectError("Continuation source disagrees with original auxiliary identity.")
         if not isinstance(observation, dict):
             raise ProjectError(_ERROR)
         wire = observation.get("wire_sha256", observation.get("request_sha256"))
@@ -153,16 +183,41 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             raise ProjectError("Continuation source disagrees with original provider evidence.")
         required_ids.add(identifier)
 
-    for rows, field in ((steps, "id"), (reviews, "id"), (curation, "admitted_attempt_id")):
-        for row in rows:
-            require_attempt(row, field)
+    for row in steps + reviews:
+        require_attempt(row, "id")
+    for row in curation:
+        if row.get("attempt_status") == "not_dispatched":
+            require_attempt(row, "admitted_attempt_id")
+            continue
+        from sigma.research_admitted_curation import _intent
+
+        intent = _intent(source, row)
+        require_attempt(
+            row,
+            "admitted_attempt_id",
+            auxiliary=(intent.purpose, intent.task_id, intent.context_sha256),
+        )
     if isinstance(compiler, dict):
-        for row in compiler.get("attempts", []):
-            require_attempt(row, "attempt_id")
+        entries = compiler.get("attempts", [])
         identifier = compiler.get("admitted_attempt_id")
-        if identifier is not None and (
-            not isinstance(identifier, str) or identifier not in required_ids
-        ):
-            raise ProjectError(_ERROR)
+        if entries or identifier is not None or compiler.get("status") == "completed":
+            from sigma.research_admitted_compiler import _semantic
+
+            task_id = compiler.get("admitted_task_id")
+            context = compiler.get("admitted_context_sha256")
+            if (
+                len(entries) != 1
+                or not isinstance(identifier, str)
+                or entries[0].get("attempt_id") != identifier
+                or not isinstance(task_id, str)
+                or not isinstance(context, str)
+                or _semantic(source)[1] != context
+            ):
+                raise ProjectError(_ERROR)
+            require_attempt(
+                entries[0],
+                "attempt_id",
+                auxiliary=("reference_compiler", task_id, context),
+            )
     if required_ids != set(physical):
         raise ProjectError("Continuation source is missing original provider attempt evidence.")
