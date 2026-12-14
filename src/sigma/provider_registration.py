@@ -259,6 +259,7 @@ class ProviderRegistration:
                     budget.cost_scope,
                     ExecutionIdentity("session", identity.session_id),
                     identity.attempt_id,
+                    cumulative_input_limit=budget.cumulative_input_limit,
                 ),
                 require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
                     identity, binding
@@ -305,6 +306,7 @@ class ProviderRegistration:
                     budget.cost_scope,
                     ExecutionIdentity("session", intent.session_id),
                     intent.attempt_id,
+                    cumulative_input_limit=budget.cumulative_input_limit,
                 ),
                 require_intent=lambda binding: verify_checkpoint(),
                 research_auxiliary=intent,
