@@ -284,14 +284,15 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
     }).format(date);
   };
   const entryName = (entry: TranscriptEntry): string =>
-    transcriptRoleLabel(entry.role, entry.brainstormMode === true) || entry.title;
+    transcriptRoleLabel(entry.role, entry.brainstormMode === true, entry.brainstormMessageVersion) || entry.title;
   const entryMetadata = (entry: TranscriptEntry): string => {
     const parts: string[] = [];
+    if (entry.pmtLabel) parts.push(entry.pmtLabel);
     const raw = entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ')
       || entry.title === 'Response not retained';
     if (entry.pending) parts.push('Awaiting response…');
-    else if (transcriptRoleLabel(entry.role, entry.brainstormMode === true)
-      && (entry.reconstructed || raw || entry.title === 'Accepted response')) parts.push(entry.title);
+    else if (transcriptRoleLabel(entry.role, entry.brainstormMode === true, entry.brainstormMessageVersion)
+      && (entry.reconstructed || raw || (entry.title === 'Accepted response' && entry.brainstormMessageVersion !== 1))) parts.push(entry.title);
     if (entry.correlationUnknown) parts.push('Uncertain attribution');
     if (entry.reconstructed && !entry.timestamp) parts.push('Time unavailable');
     if (!entry.reconstructed && (entry.correlationUnknown || raw)) {
