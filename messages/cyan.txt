@@ -94,3 +94,8 @@ POKE | C | NOW
 FINAL CLOSURE ONLY on 18f9f4f03076233f7bdfd07e9e7154bf4c53003f. Complete original native session accounting: explicit selected payer for existing billing_enabled/prepare_job, same existing job/reserved-call owner/epoch/quota, require_native_session_reservation(live,selected,session_id,call_id) at actual dispatch. No new ledger, native hard bound, or new domain. Fix actual CI. Return exact ready head or precise blocker, then STOP.
 No discretionary CI, paid calls, main merge, or new feature work. Exact evidence on #1535. Branch from exact sixth candidate; preserve old branches.
 POKE | C | NOW
+
+## Directive 2026-12-14/28 — ACTUAL LAUNCH AND EXECUTABLE ACCEPTANCE
+From 8708e8ac18b020b6fa6eed4e530c5c270994e8da, own concrete actual native-session accounting verification at ordinary launch, coordinate R port installation and M task settlement. Check seventh automatic admission results and fix specific accounting/test failures only. Apply actual Ruff 151970389393 provider_native_claims.py:1213 exact hunk on fix/1532-cyan-activation. No new architecture.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | C | NOW
