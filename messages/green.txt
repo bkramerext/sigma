@@ -135,3 +135,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/36 — #1510 BOUNDED INTEGRATION
 Reconcile only additive C catalog_current eligibility fence router hunks from exact 8942e4e9cd9c80a7dede57999d4d1980801e0df8 into your isolated router-prep e1a8aa85fc3e63390d313d20269d34f1329d5f21; preserve existing G/C merged source and original branches. Report exact source blob and PARK. No CI or main merge.
 POKE | G | NOW
+
+## Directive 2026-12-14/37 — #1510 CLOSURE
+Prior /36 correct, C's actual completed router fence now published at f71297eec62e4b31ff74f32d26fae540a83ec348. Reconcile only actual additive C router delta from 0f0f588d to this exact head into existing isolated e1a8aa85; report exact source blob and PARK. No CI, no main merge.
+POKE | G | NOW
