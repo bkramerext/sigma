@@ -113,3 +113,93 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaisesRegex(ProjectError, "credential changed"),
         ):
             await papers._paper_connection_at_dispatch(self.credential, {}, "/project")
+
+    def test_orphan_history_read_does_not_consult_ambient_ledger(self):
+        record = {
+            "id": "orphan",
+            "status": "queued",
+            "project_id": "project",
+            "project_path": "/project",
+            "managed_native_execution": True,
+        }
+        with (
+            patch.object(
+                rs.cloud_research,
+                "billing_enabled",
+                side_effect=AssertionError("ambient billing consulted"),
+            ),
+            patch.object(rs, "_save") as save,
+        ):
+            self.assertIs(rs._recover(record), record)
+        save.assert_not_called()
+
+    async def test_reconnect_never_relaunches_marked_orphan(self):
+        record = {
+            "id": "orphan",
+            "status": "queued",
+            "project_id": "project",
+            "project_path": "/project",
+            "managed_native_execution": True,
+        }
+        with (
+            patch.object(rs.cloud_research, "billing_enabled", return_value=True),
+            patch.object(rs, "_all", return_value=[record]),
+            patch.object(rs.cloud_research, "reconcile_orphaned_jobs") as reconcile,
+            patch.object(rs, "_worker", new_callable=AsyncMock) as worker,
+        ):
+            await rs.ensure_queued_workers("/project")
+        reconcile.assert_not_called()
+        worker.assert_not_awaited()
+
+    async def test_resume_without_scope_denied_before_accounting_or_worker(self):
+        record = {
+            "id": "orphan",
+            "status": "paused",
+            "project_id": "project",
+            "project_path": "/project",
+            "managed_native_execution": True,
+        }
+        with (
+            patch("sigma.memory_guard.require_capacity"),
+            patch.object(rs, "_read", return_value=record),
+            patch.object(rs.cloud_research, "billing_enabled") as billing,
+            patch.object(rs, "_worker", new_callable=AsyncMock) as worker,
+            self.assertRaisesRegex(ProjectError, "explicit managed native"),
+        ):
+            await rs.control_session("/project", "orphan", "resume")
+        billing.assert_not_called()
+        worker.assert_not_awaited()
+
+    async def test_role_send_rejects_changed_model_before_wire_or_transport(self):
+        record = {
+            "id": "run",
+            "mode": "chatgpt",
+            "project_path": "/project",
+            "project_id": "project",
+            "identity_hash": rs._digest(self.credential["identity"]),
+            "model": "wrong-model",
+            "reasoning_effort": "medium",
+            "managed_native_execution": True,
+        }
+        with (
+            use_native_selection(self.authority),
+            patch.object(rs, "_require_current_local_backend"),
+            patch.object(rs.rq_bounded_admission, "validate_execution_record", return_value=None),
+            patch.object(rs, "auth_context", new_callable=AsyncMock, return_value=self.credential),
+            patch.object(rs, "_role_schema_model") as wire,
+            self.assertRaisesRegex(ProjectError, "dispatch identity changed"),
+        ):
+            await rs._call_provider(record, "investigator", {})
+        wire.assert_not_called()
+
+    async def test_paper_native_scope_cannot_mix_registered_route(self):
+        with (
+            use_native_selection(self.authority),
+            patch.object(
+                papers.paper_inference, "route_for", new_callable=AsyncMock, return_value=object()
+            ),
+            patch.object(papers.paper_inference, "dispatch", new_callable=AsyncMock) as dispatch,
+            self.assertRaisesRegex(ProjectError, "cannot mix registered"),
+        ):
+            await papers._provider({}, self.credential, {}, "project", "/project")
+        dispatch.assert_not_awaited()
