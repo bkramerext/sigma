@@ -192,6 +192,8 @@ async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
 # explicit connector opt-in after checking real identity, configuration and
 # server-owned funding. Unsupported transports still fail at admission.
 _PROVIDER_RELEASE_READY = False
+# Source-owned release gate: enable only after integrated existing-feature acceptance.
+_MANAGED_LOCAL_RELEASE_READY = False
 
 
 def _prepare_provider_registration(
@@ -6356,19 +6358,17 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
 
 
 def _compose_local_provider_registration(application: FastAPI) -> None:
-    """Keep the existing diagnostic opt-in separate from ordinary launch."""
+    """Use approved managed composition on normal launch, not a user flag."""
+    if _MANAGED_LOCAL_RELEASE_READY:
+        _compose_local_provider_candidate(application, managed=True)
+        return
     if os.environ.get("SIGMA_LOCAL_REGISTERED_EXECUTION", "") != "1":
         return
     _compose_local_provider_candidate(application, managed=False)
 
 
 def _compose_managed_local_candidate(application: FastAPI) -> None:
-    """Explicit server-only acceptance composition; not an ordinary startup switch.
-
-    Registered domains use their bounded authority. Native direct subscription
-    chat uses its original allowance/claim and result journal. Other native
-    domains remain unavailable until their independent claim paths are proven.
-    """
+    """Server-only acceptance composition, independent of the release gate."""
     _compose_local_provider_candidate(application, managed=True)
 
 
@@ -6409,6 +6409,23 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         )
         return
 
+    if managed:
+        from sigma.provider_native_claims import (
+            require_native_session_reservation,
+            reserve_legacy_project_attempt,
+            reserve_native_workspace,
+        )
+
+        if not all(
+            callable(port)
+            for port in (
+                reserve_native_workspace,
+                reserve_legacy_project_attempt,
+                require_native_session_reservation,
+            )
+        ):
+            raise RuntimeError("Managed native execution authority is incomplete.")
+
     def registration_factory(directory: Path) -> ProviderRegistration:
         registration = ProviderRegistration(
             directory,
@@ -6441,9 +6458,9 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
     # Public UX capability only; never a session or an execution grant.
     application.state.provider_ui_version = 2
     if managed:
-        from sigma.provider_native_claims import reserve_native_workspace
-
         application.state.managed_native_workspace_claim = reserve_native_workspace
+        application.state.managed_legacy_project_claim = reserve_legacy_project_attempt
+        application.state.managed_native_session_reservation = require_native_session_reservation
 
 
 app.include_router(cloud_auth.router)
