@@ -118,10 +118,18 @@ def usage_cost(
 # Reviewed 2026-12-13, Vertex context caching limits and UsageMetadata:
 # https://docs.cloud.google.com/gemini/platform/models/capabilities/context-caching
 # https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1beta1/GenerateContentResponse
-# The prompt total includes cached input. Gemini 3.7 Flash requires at least
-# 6,144 tokens for caching. Keep this model-specific rule stable for historical
-# proof reconstruction; do not generalize it to other models or missing totals.
-_GEMINI_37_CACHE_MINIMUM = 6144
+# Keep exact reviewed model IDs and limits stable for historical proof.
+# Do not guess from model-name prefixes or apply a default to new models.
+_VERTEX_CACHE_MINIMUM = {
+    "gemini-3.5-flash": 4096,
+    "gemini-3.6-flash": 4096,
+    "gemini-3.7-flash": 6144,
+    "gemini-3.8-flash": 6144,
+    "gemini-4-argon": 4096,
+    "gemini-4-carbon": 4096,
+    "gemini-4-neon": 4096,
+    "gemini-4-hydrogen": 4096,
+}
 
 
 def settlement_cache_tokens(binding: InferenceBinding, receipt: AttemptReceipt) -> int | None:
@@ -131,17 +139,19 @@ def settlement_cache_tokens(binding: InferenceBinding, receipt: AttemptReceipt) 
     Raw observations and their digests must retain the original absent count.
     """
     usage = receipt.usage
+    minimum = _VERTEX_CACHE_MINIMUM.get(binding.model)
     if (
         usage.cached_input_tokens is None
         and binding.family == "vertex"
-        and binding.model == "gemini-3.7-flash"
+        and binding.location == "global"
+        and minimum is not None
         and receipt.state == "terminal"
         and receipt.http_status == 200
         and not usage.invalid
         and _tokens(usage.input_tokens)
         and _tokens(usage.output_tokens)
         and usage.input_tokens is not None
-        and usage.input_tokens < _GEMINI_37_CACHE_MINIMUM
+        and usage.input_tokens < minimum
     ):
         return 0
     return usage.cached_input_tokens

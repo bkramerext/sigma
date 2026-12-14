@@ -94,6 +94,29 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(usage.cached_input_tokens)
         self.assertTrue(usage.invalid)
 
+    def test_vertex_cache_breakdown_and_traffic_must_match_reviewed_tariff(self):
+        metadata = {
+            "promptTokenCount": 10000,
+            "candidatesTokenCount": 30,
+            "thoughtsTokenCount": 0,
+            "totalTokenCount": 10030,
+            "cachedContentTokenCount": 7000,
+            "cacheTokensDetails": [{"modality": "TEXT", "tokenCount": 7000}],
+            "trafficType": "ON_DEMAND",
+        }
+        self.assertFalse(vertex_usage({"usageMetadata": metadata}).invalid)
+        for extra in (
+            {"cachedContentTokenCount": 0},
+            {"cacheTokensDetails": [{"modality": "TEXT", "tokenCount": 6000}]},
+            {"cacheTokensDetails": [{"modality": "TEXT", "tokenCount": None}]},
+            {"cacheTokensDetails": None},
+            {"trafficType": "PROVISIONED_THROUGHPUT"},
+            {"trafficType": "ON_DEMAND_PRIORITY"},
+            {"trafficType": "ON_DEMAND_FLEX"},
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(vertex_usage({"usageMetadata": {**metadata, **extra}}).invalid)
+
     def test_vertex_inclusive_output_from_complete_tool_free_total(self):
         metadata = {
             "promptTokenCount": 119,

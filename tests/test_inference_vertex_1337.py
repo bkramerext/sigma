@@ -564,6 +564,17 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt.state, "terminal")
         self.assertIsNone(receipt.usage.cached_input_tokens)
         self.assertFalse(receipt.usage.invalid)
+        # A duplicate aggregate must invalidate the terminal proof rather than
+        # accepting whichever value the JSON parser happens to retain.
+        ambiguous = json.dumps(final_event).replace(
+            '"promptTokenCount": 100', '"promptTokenCount": 9999, "promptTokenCount": 100'
+        )
+        capture.body = bytearray(
+            b"data: " + json.dumps(first_event).encode()
+            + b"\n\ndata: " + ambiguous.encode() + b"\n\n"
+        )
+        receipt, _, _ = capture.observed()
+        self.assertEqual(receipt.state, "unknown")
         first_event["usageMetadata"] = {
             "promptTokenCount": 100,
             "candidatesTokenCount": 1,

@@ -245,6 +245,26 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(settlement_cache_tokens(binding, explicit), 5)
         self.assertEqual(receipt_usage_cost(self.tariff, binding, explicit), Decimal("0.000533"))
 
+    def test_reviewed_vertex_cache_minima_are_model_and_region_specific(self):
+        for model, minimum in (
+            ("gemini-3.5-flash", 4096),
+            ("gemini-3.6-flash", 4096),
+            ("gemini-3.7-flash", 6144),
+            ("gemini-3.8-flash", 6144),
+            ("gemini-4-argon", 4096),
+            ("gemini-4-carbon", 4096),
+            ("gemini-4-neon", 4096),
+            ("gemini-4-hydrogen", 4096),
+        ):
+            with self.subTest(model=model):
+                binding = replace(self.binding, model=model)
+                short = AttemptReceipt("terminal", UsageObservation(minimum - 1, 30, None, 0), 200)
+                at_limit = replace(short, usage=UsageObservation(minimum, 30, None, 0))
+                self.assertEqual(settlement_cache_tokens(binding, short), 0)
+                self.assertIsNone(settlement_cache_tokens(binding, at_limit))
+                regional = replace(binding, location="us-central1")
+                self.assertIsNone(settlement_cache_tokens(regional, short))
+
     def test_short_gemini_conflicting_cache_receipts_hold(self):
         binding = replace(self.binding, model="gemini-3.7-flash")
         reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))

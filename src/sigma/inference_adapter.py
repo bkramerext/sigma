@@ -183,6 +183,20 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
     tool_tokens = _count(usage, "toolUsePromptTokenCount")
     tool_details = usage.get("toolUsePromptTokensDetails", [])
     cache_details = usage.get("cacheTokensDetails", [])
+    # If a breakdown is provided, it must agree with the aggregate. Positive
+    # details without an aggregate are insufficient for an exact cache count.
+    cache_detail_counts = (
+        [
+            _count(detail, "tokenCount") if isinstance(detail, Mapping) else None
+            for detail in cache_details
+        ]
+        if isinstance(cache_details, list)
+        else [None]
+    )
+    invalid_cache_details = any(count is None for count in cache_detail_counts)
+    if cache_detail_counts and not invalid_cache_details:
+        detail_total = sum(count for count in cache_detail_counts if count is not None)
+        invalid_cache_details = detail_total != (cached if cached is not None else 0)
     # Vertex's documented total includes prompt, candidate, thought and
     # tool-result input tokens. Our reviewed wire admits no tools. A complete
     # total can establish inclusive output even when one output child is
@@ -218,15 +232,11 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
         or (total is not None and incoming is not None and total < incoming)
         or (candidates is not None and outgoing is not None and candidates > outgoing)
         or (reasoning is not None and outgoing is not None and reasoning > outgoing)
+        or invalid_cache_details
+        # The reviewed tariff covers ordinary on-demand requests only.
         or (
-            cached is None
-            and (
-                not isinstance(cache_details, list)
-                or any(
-                    not isinstance(detail, Mapping) or _count(detail, "tokenCount") != 0
-                    for detail in cache_details
-                )
-            )
+            "trafficType" in usage
+            and usage["trafficType"] not in ("ON_DEMAND", "TRAFFIC_TYPE_UNSPECIFIED")
         )
     )
     if (
