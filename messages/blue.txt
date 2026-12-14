@@ -32,3 +32,8 @@ POKE | B | NOW
 Review M b6c018ee84c5a5e6abe8d9104d5f38475d3199f2 with R aeb19058 and C 5b655332, especially both late replay fences and cancellation, root proof integration and historical reads. G 6a4caa6f still has confirmed TSX corruption (relative_cost lines 321 and 337; three void run bodies); G assigned fix. Review repaired exact blob when published; validate actual fixture syntax and registration, do not rerun unchanged audit. Read-only.
 Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/15 — INTEGRATED CANDIDATE
+Review exact integrated f2455f9bac4802a105f68db41a44b67d4466303e: repaired TSX, merged R/M workspace HTTP tests, late-hit/cancellation known issue assigned M, native authored idempotency/terminal replay, copy lineage. Inspect automatic frontend/browser/HTTP CI results/logs as available; classify actionable failure owner, independent review, no edits or repeated audit of known gaps. No discretionary CI.
+Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
+POKE | B | NOW
