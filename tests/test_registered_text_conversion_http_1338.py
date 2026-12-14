@@ -6,7 +6,7 @@ import json
 import unittest
 from dataclasses import replace
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -30,10 +30,197 @@ from sigma import (
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_managed_legacy import NativeLegacySelection, current_native_selection
+from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_router import SelectedProvider
 
 
 class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_native_personal_conversion_and_historical_replay(self):
+        fixture = make_gemini_fixture()
+        await fixture.asyncSetUp()
+        self.addCleanup(fixture.doCleanups)
+        self.addCleanup(fixture.google.tmp.cleanup)
+        self.addAsyncCleanup(fixture.google.client.aclose)
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        root = workspace.path / uuid4().hex
+        root.mkdir(mode=0o700)
+        workspace = replace(workspace, path=root)
+        token = cloud_workspaces.bind_workspace(workspace)
+        self.addCleanup(cloud_workspaces.reset, token)
+        view = projects.initialize_project(
+            root / "native-conversion.sigma", "Native conversion", "Question"
+        )
+        project_collaboration.register_owner(view)
+        path, project_id = view.path, view.project.id
+        selected = Mock(spec=SelectedProvider)
+        selected.kind = "chatgpt"
+        selected.family = "openai"
+        selected.connection_id = "fixture-native-personal"
+        selected.model = "gpt-6.1-sol"
+        selected.effort = "high"
+        operation = uuid4().hex
+        source = text_views.inspect_text(path, "project")
+        body = {
+            "path": path,
+            "scope": "project",
+            "target": "markdown",
+            "expected_project_id": project_id,
+            "expected_binding": selected.connection_id,
+            "expected_digest": source["source_digest"],
+            "request_id": operation,
+        }
+        app = FastAPI()
+        app.exception_handlers.update(api.app.exception_handlers)
+        app.router.routes.extend(api.app.router.routes)
+        app.state.provider_registration_enabled = True
+        app.middleware("http")(cloud_auth.middleware)
+        registration = Mock(managed_local_candidate=True)
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "identity": "fixture-native-identity",
+            "token": "fixture-native-token",
+        }
+        claims, sends = [], []
+
+        def claim_port(live, selection, candidate_project, candidate_path, wire, estimate):
+            self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            self.assertIs(selection, selected)
+            self.assertEqual(estimate, 8000)
+            self.assertTrue(wire["stream"])
+            self.assertNotIn("max_output_tokens", wire)
+            pending = text_conversion_requests.read(project_id, operation)
+            assert pending is not None
+            self.assertEqual(
+                pending["input_sha256"],
+                hashlib.sha256(wire["input"][0]["content"].encode()).hexdigest(),
+            )
+            claims.append(wire)
+            # Personal has no Sponsored claim.
+
+        authority = NativeLegacySelection(
+            registration,
+            fixture.browser,
+            selected,
+            project_id,
+            path,
+            execution=ExecutionIdentity("text_conversion", operation),
+            claim_port=claim_port,
+        )
+
+        async def claim(scoped, binding, candidate_project, candidate_path, wire, estimate):
+            self.assertEqual(binding, credential)
+            self.assertEqual(scoped.execution, authority.execution)
+            assert scoped.claim_port is not None
+            with projects.project_read_lock(path):
+                return scoped.claim_port(
+                    Mock(), selected, candidate_project, candidate_path, wire, estimate
+                )
+
+        async def handler(request):
+            self.assertIs(current_native_selection(), authority)
+            self.assertEqual(len(claims), 1)
+            wire = json.loads(request.content)
+            self.assertEqual(wire, claims[0])
+            sends.append(request)
+            authored = json.loads(wire["input"][0]["content"])
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": selected.model,
+                    "usage": {
+                        "input_tokens": 120,
+                        "output_tokens": 80,
+                        "input_tokens_details": {"cached_tokens": 20},
+                    },
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": json.dumps(
+                                        {"body": "**" + authored["text"] + "**", "warnings": []}
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        client_class = httpx.AsyncClient
+        async with client_class(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost:9999",
+            cookies={"sigma_session": fixture.raw},
+            headers={"Origin": "http://localhost:9999"},
+        ) as client:
+            with (
+                patch.object(cloud_auth, "current_principal", fixture.real_principal),
+                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                patch.object(
+                    api, "_provider_execution_context", return_value=(registration, fixture.browser)
+                ),
+                patch.object(
+                    api, "_managed_native_project_authority", return_value=authority
+                ) as choose,
+                patch.object(NativeLegacySelection, "resolve", return_value=credential),
+                patch.object(
+                    NativeLegacySelection, "claim_project_attempt", autospec=True, side_effect=claim
+                ),
+                patch.object(
+                    text_conversion.httpx,
+                    "AsyncClient",
+                    side_effect=lambda **kwargs: client_class(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    text_conversion.model_dispatch,
+                    "private_response_if_selected",
+                    side_effect=AssertionError("Ambient worker fallback"),
+                ),
+                patch.object(
+                    cloud_research,
+                    "start_provider_attempt",
+                    side_effect=AssertionError("Ambient billing fallback"),
+                ),
+            ):
+                endpoint = "/api/projects/text/convert"
+                accepted = await client.post(endpoint, json=body)
+                self.assertEqual(accepted.status_code, 200, accepted.text)
+                self.assertEqual(
+                    accepted.json()["markdown"]["provenance"],
+                    {
+                        "provider": "openai",
+                        "model": selected.model,
+                        "reasoning_effort": selected.effort,
+                    },
+                )
+                choose.side_effect = AssertionError("Historical replay consulted current selection")
+                replay = await client.post(
+                    endpoint, json={**body, "expected_binding": "another-provider"}
+                )
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json(), accepted.json())
+                self.assertEqual(choose.await_count, 1)
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT native_mode,paid,native_receipt FROM registered_text_conversion_v1 "
+                        "WHERE project_id=? AND operation_id=?",
+                        (project_id, operation),
+                    ).fetchone()
+                    self.assertEqual((row["native_mode"], row["paid"]), (1, 0))
+                    self.assertEqual(json.loads(row["native_receipt"])["funding"], "personal")
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                self.assertEqual(len(claims), 1)
+                self.assertEqual(len(sends), 1)
+
     async def test_registered_conversion_two_providers_source_and_replay(self):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
