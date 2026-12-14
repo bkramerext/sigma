@@ -131,3 +131,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/35 — #1510 INTEGRATION PREPARATION
 Your #1511 R4R 08bbb839e45e8edd96d27385b07d69f22c06011e is preserved. Use isolated integration-prep branch fix/1510-green-router-reconcile from that exact head, reconcile only overlapping provider_router.py G settings/API and C SelectedProvider/read_selection/imports at 0f0f588ded72365413248c1e6677662f052f96a4; verify no lost functionality and exact source contract. Do not merge all other C files, do not modify either original branch, do not start CI. Report exact resulting router blob and C base blob, review evidence on #1510, then PARK. This is a bounded coordinator delegation to avoid serial integration work while C completes continuation.
 POKE | G | NOW
+
+## Directive 2026-12-14/36 — #1510 BOUNDED INTEGRATION
+Reconcile only additive C catalog_current eligibility fence router hunks from exact 8942e4e9cd9c80a7dede57999d4d1980801e0df8 into your isolated router-prep e1a8aa85fc3e63390d313d20269d34f1329d5f21; preserve existing G/C merged source and original branches. Report exact source blob and PARK. No CI or main merge.
+POKE | G | NOW
