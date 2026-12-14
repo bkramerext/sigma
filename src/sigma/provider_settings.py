@@ -28,6 +28,10 @@ _MAX_OWNER_RECEIPTS = 4096
 PMTSlot = Literal["primary", "secondary"]
 
 
+class SecondaryUnconfiguredError(ValueError):
+    """A new swap cannot be attempted without a configured Secondary."""
+
+
 @dataclass(frozen=True)
 class SavedSelection:
     revision: str
@@ -183,9 +187,7 @@ class ProviderSettings:
             db.close()
 
     @staticmethod
-    def _selection(
-        db: sqlite3.Connection, owner: str, slot: PMTSlot = "primary"
-    ) -> SavedSelection:
+    def _selection(db: sqlite3.Connection, owner: str, slot: PMTSlot = "primary") -> SavedSelection:
         if slot == "primary":
             columns = "requested,unresolved_legacy,last_selected"
         elif slot == "secondary":
@@ -233,8 +235,7 @@ class ProviderSettings:
     ) -> SavedPreference:
         table = cls._preference_table(slot)
         row = db.execute(
-            f"SELECT revision,model_id,thinking_id FROM {table} "
-            "WHERE owner=? AND connection_id=?",
+            f"SELECT revision,model_id,thinking_id FROM {table} WHERE owner=? AND connection_id=?",
             (owner, connection_id),
         ).fetchone()
         if row is None:
@@ -629,6 +630,10 @@ class ProviderSettings:
                 if previous[:2] != (session_generation, digest):
                     raise ValueError("Conflicting operation identity")
                 return self._public_receipt(operation_id, previous)
+            primary = self._selection(db, owner, "primary")
+            secondary = self._selection(db, owner, "secondary")
+            if secondary.requested is None:
+                raise SecondaryUnconfiguredError("Secondary is unconfigured.")
             if (
                 db.execute(
                     "SELECT COUNT(*) FROM provider_mutations WHERE owner=?", (owner,)
@@ -636,8 +641,6 @@ class ProviderSettings:
                 >= _MAX_OWNER_RECEIPTS
             ):
                 raise RuntimeError("Provider operation receipt capacity reached.")
-            primary = self._selection(db, owner, "primary")
-            secondary = self._selection(db, owner, "secondary")
             first = self._preference(db, owner, primary_connection_id, "primary")
             second = self._preference(db, owner, secondary_connection_id, "secondary")
             error = None
