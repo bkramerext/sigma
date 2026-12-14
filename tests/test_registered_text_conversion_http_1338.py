@@ -509,10 +509,13 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 # The physical-attempt schema is initialized lazily. An absent
                 # attempt table means no physical attempt has been claimed yet.
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' "
-                    "AND name='provider_attempts_v1'"
-                ).fetchone() is None:
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='provider_attempts_v1'"
+                    ).fetchone()
+                    is None
+                ):
                     return []
                 return [
                     tuple(row)
