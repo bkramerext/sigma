@@ -39,3 +39,8 @@ POKE | R | NOW
 c6070e20 received. Proceed on actual managed launch: wire explicit selected route to native direct vs registered handlers at smallest common dispatch seam; freeze exact selected credential/generation and native payer, never ambient auth_context. C asked to supply native locked quota interface below; coordinate directly on existing auth transaction, do not nest auth writer. While C resolves quota port, implement independent selection-to-handler wiring and deterministic mock tests (None, stale, exact Personal/Sponsored/Gemini, no fallback/paid dispatch). Activation stays gated until real native claim and all paths verified. Lean combined fence now wired; preserve M contract. Report concrete successor, blockers and actual checks.
 No discretionary CI, live inference, merge or main write. Report exact head and actual tests on #1535.
 POKE | R | NOW
+
+## Directive 2026-12-14/15 — INTEGRATED CANDIDATE
+Create/use new isolated follow-up fix/1532-red-integrated from f2455f9bac4802a105f68db41a44b67d4466303e; preserve old branch. Native actual workspace dispatch seam is merged into draft, claim port uninstalled. Coordinate C's actual locked quota and M's authored idempotency contract; implement verified native operation admission/settlement integration and remaining managed dispatch wiring, preserving native payer, exact scope, no hidden fallback. Do not enable production or diagnostic globally. Inspect automatic CI and fix owned failures with regression; no reruns.
+Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
+POKE | R | NOW
