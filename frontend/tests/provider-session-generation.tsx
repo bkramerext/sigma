@@ -318,37 +318,9 @@ async function run() {
 
   render(d, 'model');
   const models: Catalog['models'] = [
-    { id: 'fixture-a', label: 'Fixture A', availability: 'available', relative_cost: '
-}
-void run().then(() => {
-  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect, legacy/unknown receipt reconciliation, dialog lifecycle and Minimal';
-  result.dataset.status = 'pass';
-}).catch(error => {
-  result.textContent = 'FAIL: ' + String(error);
-  result.dataset.status = 'fail';
-}).finally(() => {
-  root.unmount();
-  window.fetch = originalFetch;
-  window.open = originalOpen;
-  for (const generation of generations) sessionStorage.removeItem(journalKey(generation));
-});
-,
+    { id: 'fixture-a', label: 'Fixture A', availability: 'available', relative_cost: '$',
       efforts: [{ id: 'high', label: 'High' }, { id: 'minimal', label: 'Minimal' }] },
-    { id: 'fixture-b', label: 'Fixture B', availability: 'available', relative_cost: '
-}
-void run().then(() => {
-  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect, rejected/unknown receipts, dialog lifecycle, Minimal and legacy setup isolation';
-  result.dataset.status = 'pass';
-}).catch(error => {
-  result.textContent = 'FAIL: ' + String(error);
-  result.dataset.status = 'fail';
-}).finally(() => {
-  root.unmount();
-  window.fetch = originalFetch;
-  window.open = originalOpen;
-  for (const generation of generations) sessionStorage.removeItem(journalKey(generation));
-});
-,
+    { id: 'fixture-b', label: 'Fixture B', availability: 'available', relative_cost: '$',
       efforts: [{ id: 'minimal', label: 'Minimal' }, { id: 'high', label: 'High' }] },
   ];
   const catalog: Catalog = { connection_id: 'same-connection', revision: 'pref-r1', models,
@@ -392,7 +364,7 @@ void run().then(() => {
   assert(requests.length === 0 && mounts === 1, 'Unexpected request or application remount');
 }
 void run().then(() => {
-  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect and legacy receipt reconciliation';
+  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect, rejected/unknown receipts, dialog lifecycle, Minimal and legacy setup isolation';
   result.dataset.status = 'pass';
 }).catch(error => {
   result.textContent = 'FAIL: ' + String(error);
