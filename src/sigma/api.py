@@ -308,6 +308,11 @@ async def _registered_research_selection(
     *,
     task: str | None = None,
 ) -> "SelectedProvider":
+    selected = (
+        await registration.research_selection(browser, project_id, path)
+        if task is None
+        else await registration._resolver(browser).selection(project_id, path, task=task)
+    )
     resolver = registration._resolver(browser)
     selected = (
         await resolver.selection(project_id, path, task=task)
@@ -3244,14 +3249,21 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 raise ProjectError("Select an AI connection before starting research.")
             from sigma.provider_managed_legacy import use_native_selection
 
-            native = await _managed_native_project_authority(
-                request,
-                registered,
-                path=body.path,
-                project_id=body.expected_project_id,
-                expected_binding=body.expected_binding,
-                kind="session",
-                run_id=body.idempotency_key,
+            use_registered_mixed = await registration.prefer_registered_research_start(
+                browser, body.expected_project_id, body.path, body.expected_binding
+            )
+            native = (
+                None
+                if use_registered_mixed
+                else await _managed_native_project_authority(
+                    request,
+                    registered,
+                    path=body.path,
+                    project_id=body.expected_project_id,
+                    expected_binding=body.expected_binding,
+                    kind="session",
+                    run_id=body.idempotency_key,
+                )
             )
             if native is not None:
                 if body.continuation_source_session_id is not None:
