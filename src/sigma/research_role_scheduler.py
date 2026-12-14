@@ -466,6 +466,89 @@ async def _launch_owned_worker(
         return rs._public(record)
 
 
+def replay_admitted_terminal_start(
+    path: str,
+    strategy_id: str,
+    idempotency_key: str,
+    expected_project_id: str,
+    *,
+    browser: BrowserAuthority,
+    strategy_ids: list[str] | None = None,
+    browser_presence_required: bool = False,
+    session_settings: dict[str, Any] | None = None,
+    continuation_source_session_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Read a terminal Start receipt before current selection/funding preflight.
+
+    The caller runs this synchronous read in a thread. Never launch a worker,
+    recover a job, register a project, or substitute a current payer here.
+    """
+    from sigma import project_collaboration
+    from sigma.projects import project_read_lock
+    from sigma.provider_lifecycle import role_fence
+    from sigma.provider_workspace_operations import verified_workspace
+
+    workspace = verified_workspace(browser)
+    with project_read_lock(path) as canonical:
+        view = inspect_project(canonical)
+        if view.project.id != expected_project_id:
+            raise ProjectError("Project identity changed during research replay.")
+        records = [
+            row for row in rs._all(view.path) if row.get("idempotency_key") == idempotency_key
+        ]
+        if not records:
+            return None
+        if len(records) != 1:
+            raise ProjectError("Research admission identity is ambiguous.")
+        record = records[0]
+        if record.get("status") not in TERMINAL:
+            return None
+        if (
+            record.get("project_id") != expected_project_id
+            or record.get("continuation_source_session_id") != continuation_source_session_id
+            or record.get("strategy_id") != strategy_id
+            or record.get("strategy_ids", [record.get("strategy_id")])
+            != list(dict.fromkeys(strategy_ids or [strategy_id]))
+            or record.get("browser_presence_required", False) != browser_presence_required
+            or not rs._same_admission_settings(
+                record, rs._requested_session_configuration(session_settings)
+            )
+            or record.get("inference_admission_version") != ingress.VERSION
+        ):
+            raise ProjectError("Idempotency key is already bound to a different research request.")
+        # Membership can change independently of the file mutex. Hold the
+        # collaboration transaction across the live role check, without
+        # modifying project revision or the original reservation.
+        with project_collaboration._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                shared = db.execute(
+                    "SELECT 1 FROM shared_projects WHERE path=?", (view.path,)
+                ).fetchone()
+                if shared is not None:
+                    row, _actor = project_collaboration._membership(db, view.path)
+                    reservation = db.execute(
+                        "SELECT creator_hash FROM shared_run_reservations "
+                        "WHERE path=? AND kind='session' AND run_id=?",
+                        (view.path, record["id"]),
+                    ).fetchone()
+                    if (
+                        row["project_id"] != expected_project_id
+                        or reservation is None
+                        or reservation["creator_hash"] != workspace.subject_hash
+                    ):
+                        raise ProjectError("Only the original execution creator can replay Start.")
+                else:
+                    # The existing path authorization is mandatory even for
+                    # an unregistered private project.
+                    inspect_project(view.path)
+                with role_fence(browser):
+                    pass
+            finally:
+                db.rollback()
+    return rs._public(record)
+
+
 async def start_admitted_session(
     path: str,
     strategy_id: str,
