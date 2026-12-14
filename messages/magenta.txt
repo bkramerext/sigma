@@ -127,3 +127,7 @@ POKE | M | NOW
 ## Directive 2026-12-14/35 — #1510 CRITICAL PATH
 Your session reconciliation 7dc14dd7 accepted and integrated into prep branch 9b6d34a6. Resume #1536 paper lane from 97f48f8e; C authorized exact session clean-checkpoint seam, not a paper proof. Identify/implement concrete paper-side next-attempt route/remaining-limit boundary using actual existing paper registered jobs and native receipt proof; preserve old accepted work and unknown liabilities; coordinate minimal shared signature with C directly. Own papers.py/paper_scores.py and paper tests only, no edits to C schedulers. If dependent on C API, publish exact caller requirement and PARK. No CI, main merge or live calls.
 POKE | M | NOW
+
+## Directive 2026-12-14/36 — #1510 CRITICAL PATH / CI
+Parked paper proof dependency acknowledged. New bounded actual CI assignment: from exact draft #1538 head 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-magenta-ci1, fix only observed Ruff paper B3 job 152045374490 (papers.py:167) and research ingress job 152045251698 (research_sessions.py:16275), plus M-owned tests/test_brainstorm_messages_1513.py Ruff diagnostics in job 152045250238. No substantive scheduler change or C original branch edit. Report exact corrected blob heads; then PARK on C seam. No discretionary CI.
+POKE | M | NOW
