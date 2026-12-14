@@ -495,6 +495,7 @@ async def respond(
     session_supervision: bool = False,
     process_guidance_codes: bool = False,
     external_session_billing: bool = False,
+    native_session_id: str | None = None,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
@@ -520,6 +521,7 @@ async def respond(
     session_supervision: bool = False,
     process_guidance_codes: bool = False,
     external_session_billing: bool = False,
+    native_session_id: str | None = None,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
@@ -544,6 +546,7 @@ async def respond(
     session_supervision: bool = False,
     process_guidance_codes: bool = False,
     external_session_billing: bool = False,
+    native_session_id: str | None = None,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
@@ -621,6 +624,22 @@ async def respond(
         )
         return await _respond_admitted(admitted_route, conversation_id, payload)
 
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native_session = current_native_selection()
+    if native_session is not None:
+        if (
+            not native_session_id
+            or not external_session_billing
+            or native_launch is not None
+            or admitted_route is not None
+            or reserved_wire is not None
+            or model != native_session.selected.model
+            or reasoning_effort != native_session.selected.effort
+        ):
+            raise ProjectError("Managed native Session supervisor authority changed.")
+    elif native_session_id is not None:
+        raise ProjectError("Managed native Session supervisor authority is unavailable.")
     if native_launch is not None and (
         session_supervision
         or external_session_billing
@@ -665,6 +684,7 @@ async def respond(
             raise ProjectError("The selected model is unavailable to this AI account.")
     if (
         native_launch is None
+        and native_session is None
         and cloud_workspaces.enabled()
         and not is_personal
         and not cloud_credential(credential)
@@ -686,7 +706,7 @@ async def respond(
         output_cap=reserved_wire.output_cap if reserved_wire is not None else MAX_OUTPUT_TOKENS,
     )
     exact_body: bytes | None = None
-    if native_launch is not None:
+    if native_launch is not None or native_session is not None:
         exact_body = response_body(payload)
     if reserved_wire is not None:
         exact_body = response_body(payload)
@@ -740,6 +760,11 @@ async def respond(
             from sigma.login_activity import require_execution_access
 
             require_execution_access()
+            if native_session is not None:
+                assert native_session_id is not None
+                await native_session.require_session_reservation(
+                    credential, native_session_id, conversation_id
+                )
             if native_launch is not None:
                 # Claim immediately before direct transport. A native estimate
                 # is not a hard wire bound. Never invoke the ambient worker path.
