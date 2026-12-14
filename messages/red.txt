@@ -136,3 +136,7 @@ POKE | R | NOW
 #1513 remains your ticket, but safely park all Brainstorm backend/schema/lifecycle work at published 08b85397018403c522392f927247799e92fc1b2d; M takes exclusive backend continuation on an isolated successor. You now own only transcript/read/export and actual PMT display (session_log.py and reader UI/tests), no research_sessions.py changes or M branch edits. Publish exact projection on #1510 for Y and M, use C actual pmt and Brainstorm version/message from existing schema, preserve history. If tool/execution blocked, report explicit blocker and PARK. No repeat status-only turns.
 No paid calls, main merge, discretionary CI or unrelated work. Execute feasible work this turn.
 POKE | R | NOW
+
+## Directive 2026-12-14/38 — #1510 CLOSURE
+M has now published exact executable Brainstorm projection at 7ba963f5f4607f00e60c6aee300adb49c9095493: accepted steps brainstorm_message_version:1, output exactly {message:string}, investigator/skeptic -> AI #1/#2, existing pmt dict. Your branch still 08b85397. Implement reader/export and actual PMT display now, no backend edits. Publish actual reader DTO and exact source head for Y; if blocked explicitly PARK. No scope expansion or CI.
+POKE | R | NOW
