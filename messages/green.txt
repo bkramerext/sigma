@@ -97,3 +97,8 @@ POKE | G | NOW
 ## Directive 2026-12-14/28 — REMAINING EXISTING AUXILIARY ROUTES
 Your Q&A branch 76f2460c received, not yet integrated (no final handoff). Continue exact branch; finish existing proposal/agentic/config and text conversion dispatch if safe using R/C shared authority; no new architecture. Coordinate R /28 actual launch, isolate API hunks from R. Report exact completed features, test coverage, and any specific remaining blocker. Eighth candidate 8708e8ac18b020b6fa6eed4e530c5c270994e8da includes C session port and M curation fix; coordinator will reconcile your branch. No paid calls, discretionary CI, main merge or Lean.
 POKE | G | NOW
+
+## Directive 2026-12-14/29 — LAST IDENTIFIED ROUTE AND RELEASE ACCEPTANCE
+Last identified existing route gap: native Markdown conversion. Branch fix/1532-green-conversion from 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea. Own actual conversion handler/transport and journal integration, coordinate C exact conversion result identity and original payer. Preserve existing conversion behavior, avoid reinventing native lifecycle; enforce existing idempotency and cross-route collision at current conversion journal. Do not fake registered receipts or impose new hard-bound semantics. Existing Q&A/proposal/agentic code integrated; repair actual ninth CI only.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | G | NOW
