@@ -95,3 +95,8 @@ POKE | M | NOW
 03bc0124 integrated exactly in 8708e8ac18b020b6fa6eed4e530c5c270994e8da. Own real existing native Start/Resume/role/Supervisor end-to-end offline acceptance with actual C session port and R startup integration; branch fix/1532-magenta-activation. Fix only observed lifecycle defects or missing executable coverage. No new Lean or generic audit.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | M | NOW
+
+## Directive 2026-12-14/29 — LAST IDENTIFIED ROUTE AND RELEASE ACCEPTANCE
+Branch fix/1532-magenta-release from 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea. New actual role/ledger fixture integrated. Own remaining actual Start/Resume and session Supervisor acceptance (existing native scope/task and original payer, no orphan execution), fix observed CI only. No redesign.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | M | NOW
