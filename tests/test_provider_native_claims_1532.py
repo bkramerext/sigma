@@ -19,6 +19,7 @@ from sigma.provider_native_claims import (
     complete_native_workspace,
     finish_native_workspace,
     replay_native_workspace,
+    require_native_session_reservation,
     reserve_legacy_project_attempt,
     reserve_native_workspace,
     settle_native_workspace,
@@ -678,3 +679,78 @@ class NativeClaimsTests(unittest.TestCase):
             )
         with self.assertRaises(cloud_research.CloudResearchUnavailable):
             cloud_research.finish_provider_attempt(attempt)
+
+    def test_native_session_uses_existing_job_and_reserved_call_only(self):
+        proof, _payload = self._project_claim_fixture()
+        session_id, call_id, key = str(uuid4()), uuid4().hex, str(uuid4())
+        proof = replace(proof, execution=ExecutionIdentity("session", session_id))
+        Path(proof.path).mkdir()
+        authority = Mock()
+        authority.browser = BrowserAuthority("owner", "generation", "fixture")
+        authority.selected = self.selected
+        authority.project_id = proof.project_id
+        authority.path = proof.path
+        authority.execution = ExecutionIdentity("session", key)
+        authority.registration.store.dispatch_fence.return_value = nullcontext()
+        record = {
+            "id": session_id,
+            "project_id": proof.project_id,
+            "project_path": proof.path,
+            "idempotency_key": key,
+            "mode": "chatgpt",
+            "funding_source": "sponsored_chatgpt",
+            "managed_native_execution": True,
+            "cost_status": "available",
+            "call_limit": 2,
+            "maximum_estimated_cost_usd": 0.25,
+            "duration_limit_minutes": 1,
+        }
+        with (
+            patch(
+                "sigma.provider_managed_legacy.current_native_selection",
+                return_value=authority,
+            ),
+            patch.object(cloud_workspaces, "current", return_value=self.quota.workspace),
+            patch.object(cloud_research, "_workspace_id", return_value="workspace"),
+            patch("sigma.provider_lifecycle.role_fence", return_value=nullcontext(self.live)),
+            patch("sigma.provider_lifecycle.locked_job_quota", return_value=self.quota),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
+            patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
+            patch(
+                "sigma.cloud_sponsor.inference_provider",
+                side_effect=AssertionError("ambient provider"),
+            ),
+            patch.object(
+                cloud_research,
+                "_spend_ceiling_decimal",
+                side_effect=AssertionError("ambient allowance"),
+            ),
+        ):
+            self.assertTrue(cloud_research.billing_enabled())
+            cloud_research.prepare_job(record)
+            self.assertTrue(cloud_research.claim_job(session_id))
+            cloud_research.reserve_call(session_id, call_id, 0.1, 100)
+            before = self.path.read_bytes()
+            require_native_session_reservation(self.live, self.selected, session_id, call_id)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(self.calls(), [("reserved", 0.1, 100)])
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                require_native_session_reservation(self.live, self.selected, session_id, "other")
+            with (
+                patch(
+                    "sigma.provider_native_claims.locked_job_quota",
+                    return_value=replace(self.quota, user_cap_units=1),
+                ),
+                self.assertRaises(cloud_research.CloudResearchUnavailable),
+            ):
+                require_native_session_reservation(self.live, self.selected, session_id, call_id)
+            personal = replace(self.selected, kind="chatgpt")
+            authority.selected = personal
+            self.assertFalse(cloud_research.billing_enabled())
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                require_native_session_reservation(self.live, personal, session_id, call_id)
+            cloud_research.mark_call_unknown(session_id, call_id)
+            before = self.path.read_bytes()
+            require_native_session_reservation(self.live, personal, session_id, uuid4().hex)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(self.calls(), [("unknown", 0.1, 100)])
