@@ -6892,6 +6892,16 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         # The new authority owns all attempt reconciliation. Viewing saved
         # history must not access the old sponsor ledger or replay its calls.
         return record
+    if record.get("managed_native_execution") is True:
+        from sigma.provider_managed_legacy import current_native_selection
+
+        # A GET/reconnect without an explicit execution scope is history-only.
+        # Do not inspect or reconcile the original job using ambient funding.
+        if current_native_selection() is None:
+            return record
+        _native_session_authority(
+            record.get("project_path"), record.get("project_id"), required=True
+        )
     if cloud_research.billing_enabled():
         try:
             foreign = cloud_research.job_is_foreign(record["id"])
@@ -6949,9 +6959,19 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
             unsettled = cloud_research.has_reserved_calls(record["id"])
         except cloud_research.CloudResearchUnavailable as exc:
             raise ProjectError(str(exc)) from exc
-        if queue_status == "queued" and not in_flight_step and not unsettled:
+        if (
+            queue_status == "queued"
+            and not in_flight_step
+            and not unsettled
+            and record.get("managed_native_execution") is not True
+        ):
             return record
-        if queue_status in {"running", "stopping"} or in_flight_step or unsettled:
+        if (
+            queue_status in {"running", "stopping"}
+            or in_flight_step
+            or unsettled
+            or (queue_status == "queued" and record.get("managed_native_execution") is True)
+        ):
             # A queued record with an unfinished provider step is not
             # necessarily pre-dispatch; it must be fenced and interrupted.
             # A queued record whose ledger already owns a running slot is
@@ -7645,6 +7665,7 @@ async def ensure_queued_workers(path: str) -> None:
         if not record.get("simulated")
         and record.get("status") == "queued"
         and "inference_admission_version" not in record
+        and record.get("managed_native_execution") is not True
     ]
     if not queued:
         return
@@ -21716,6 +21737,15 @@ async def _portfolio_supervisor_call(
         )
         async with state_lock:
             record = _read(path, session_id)
+            native = _native_session_authority(
+                path,
+                record.get("project_id"),
+                required=record.get("managed_native_execution") is True,
+            )
+            if native is not None and (record["model"], record["reasoning_effort"]) != (
+                native.selected.model, native.selected.effort
+            ):
+                raise ProjectError("Managed native Supervisor selection changed.")
             if rq_bounded_admission.validate_execution_record(record, path) != arm_marker:
                 raise ProjectError("Bounded arm changed before Supervisor reservation")
             settings = record.get("session_settings")
@@ -21977,6 +22007,8 @@ async def _portfolio_supervisor_call(
             nonlocal failure_stage, transport_fenced
             failure_stage = "dispatch_fence"
             login_activity.require_execution_access(path)
+            if native is not None:
+                await native.verify_context(binding if binding is not None else credential)
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -23749,7 +23781,14 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             _event(record, "references.compilation.skipped", compilation["reason"])
             _save(path, record)
             return True
-        if not isinstance(credential, Mapping) or credential.get("mode") != record["mode"]:
+        if (
+            not isinstance(credential, Mapping)
+            or credential.get("mode") != record["mode"]
+            or (
+                native is not None
+                and _digest(credential.get("identity", "")) != record.get("identity_hash")
+            )
+        ):
             record["status"] = "paused"
             record["current_action"] = "Paused · provider transport changed"
             record["message"] = (
