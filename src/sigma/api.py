@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_managed_legacy import (
         NativeLegacySelection,
+        NativeAuxiliaryClaim,
         NativeProjectClaim,
         NativeSessionReservation,
     )
