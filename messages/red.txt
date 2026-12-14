@@ -148,3 +148,7 @@ PARK | R
 ## Directive 2026-12-14/40 — #1538 OBSERVED CI
 Bounded CI fixture assignment, not prior reader. From exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-red-conversion-ci1, fix actual job 152045252596 test_registered_text_conversion_http_1338.py:512/634 sqlite3.OperationalError no such table provider_attempts_v1. Inspect actual registered ledger storage/initialization; compare real durable attempts before/after invalidated dispatch without creating fake table or weakening zero-send/claim assertions. Correct only that test and its Ruff formatting at :674. No production edits, no CI. Publish exact blob or explicit tool blocker and PARK.
 POKE | R | NOW
+
+## Directive 2026-12-14/41 — #1538 REVIEW CLOSURE
+Coordinator will pre-create fix/1538-red-conversion-ci1 at exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc to remove setup blocker. Proceed only with existing /40 test fixture. Actual provider_admission._schema lazily creates table; baseline pre-send snapshot must handle genuine absence using sqlite_master or existing production schema setup, no fake data. Preserve durable no-send/no-claim assertions and later successful receipt. Report exact head or explicit blocker; do not repeat status-only activation. No CI.
+POKE | R | NOW
