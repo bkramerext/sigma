@@ -2121,16 +2121,41 @@ def paper_delete_view(paper_id: str, path: str):
 @app.post("/api/projects/papers", dependencies=[Depends(_legacy_model_admission)])
 async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     from sigma import paper_inference
+    from sigma.provider_managed_legacy import use_native_selection
 
     admission_started = perf_counter()
     memory_guard.require_capacity()
 
     registered = _provider_execution_context(request)
+    shared = cloud_workspaces.current() is not None
+    run_id = (body.run_id or uuid4().hex) if shared else None
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="paper",
+        run_id=run_id or "",
+    )
     verified_view = None
     registered_config = None
     registered_funding = None
     registered_selection: SelectedProvider | None = None
-    if registered is None:
+    if native is not None:
+        if run_id is None:
+            raise ProjectError("Managed native paper reservation unavailable.")
+        credential = await native.resolve()
+        body = body.model_copy(
+            update={"path": native.path, "expected_binding": credential["identity"]}
+        )
+        view = await run_in_threadpool(inspect_project, native.path)
+        with use_native_selection(native):
+            registered_config = await papers.configuration(view=view, context=credential)
+        if not registered_config["available"]:
+            raise ProjectError(registered_config["message"])
+        registered = None
+    elif registered is None:
         verified_view = await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -2176,9 +2201,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
 
     # Reserve a distinct Paper and number *before* scheduling provider work.
     # Local single-user projects keep their existing checkpoint selection.
-    shared = cloud_workspaces.current() is not None
     reservation: dict[str, Any] | None = None
-    run_id = (body.run_id or uuid4().hex) if shared else None
     # Check the selected run's dependencies before allocating a run/number or
     # creating a task. The generation entry point also rechecks direct callers.
     with papers.paper_run_scope(run_id) if run_id is not None else nullcontext():
@@ -2236,6 +2259,12 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
         continue_funded_paper = resume_stopped
+        if native is not None and existing is not None:
+            # A bounded registered run cannot be reopened as an unbounded
+            # subscription run. Existing artifacts remain readable.
+            from sigma.provider_managed_legacy import require_unfunded_native_paper
+
+            await run_in_threadpool(require_unfunded_native_paper, native, run_id)
         if registered is not None and existing is not None and resume_stopped:
             from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
             from sigma.provider_project_fence import execution_locator
@@ -2300,6 +2329,9 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     )
 
     async def generate_registered(*args, **kwargs):
+        if native is not None:
+            with use_native_selection(native):
+                return await papers.generate(*args, **kwargs)
         if registered is None:
             return await papers.generate(*args, **kwargs)
         registration, browser = registered
