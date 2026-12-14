@@ -762,9 +762,8 @@ class ProviderRegistration:
             raise projects.ProjectError("Published scoring requires funded continuation.")
         execution = ExecutionIdentity("paper", run_id, published)
         locator = execution_locator(browser, project_path)
-        funding = self.funding_for(
-            await self._resolver(browser).selection(project_id, project_path)
-        )
+        selected = await self.research_selection(browser, project_id, project_path)
+        funding = self.funding_for(selected)
         with project_admission_fence(browser, project_id, project_path, execution, locator):
             job = start_auxiliary(
                 browser,
@@ -779,7 +778,7 @@ class ProviderRegistration:
                 require_new_paper=require_new_paper,
             )
         try:
-            yield self.paper_resolver(
+            resolver = self.paper_resolver(
                 browser,
                 project_id=project_id,
                 project_path=project_path,
@@ -788,6 +787,11 @@ class ProviderRegistration:
                 budget=budget,
                 auxiliary_job=job,
             )
+            # Native paper dispatch must claim against this exact job and budget;
+            # expose them on the callable resolver without changing its call API.
+            resolver.auxiliary_job = job
+            resolver.execution_budget = budget
+            yield resolver
         finally:
             finish_auxiliary(job)
 

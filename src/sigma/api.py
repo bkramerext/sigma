@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_managed_legacy import (
         NativeLegacySelection,
+        NativeAuxiliaryClaim,
         NativeProjectClaim,
         NativeSessionReservation,
     )
@@ -345,8 +346,14 @@ async def _managed_native_project_authority(
         return None
     claim = getattr(request.app.state, "managed_legacy_project_claim", None)
     session_port = getattr(request.app.state, "managed_native_session_reservation", None)
+    auxiliary_port = getattr(request.app.state, "managed_native_auxiliary_claim", None)
+    port_available = (
+        callable(session_port) if kind == "session"
+        else callable(auxiliary_port) if kind == "paper"
+        else callable(claim)
+    )
     if (
-        not callable(session_port if kind == "session" else claim)
+        not port_available
         or getattr(request.app.state, "local_provider_connector", False) is not True
         or not cloud_auth.config().local
     ):
@@ -364,6 +371,9 @@ async def _managed_native_project_authority(
         claim_port=cast("NativeProjectClaim", claim) if kind != "session" else None,
         session_reservation_port=(
             cast("NativeSessionReservation", session_port) if kind == "session" else None
+        ),
+        auxiliary_claim_port=(
+            cast("NativeAuxiliaryClaim", auxiliary_port) if kind == "paper" else None
         ),
     )
 
@@ -6606,19 +6616,21 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         return
 
     native_ports: (
-        tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation] | None
+        tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation, NativeAuxiliaryClaim] | None
     ) = None
     if managed:
         from sigma.provider_native_claims import (
             require_native_session_reservation,
             reserve_legacy_project_attempt,
             reserve_native_workspace,
+            reserve_native_auxiliary_attempt,
         )
 
         native_ports = (
             reserve_native_workspace,
             reserve_legacy_project_attempt,
             require_native_session_reservation,
+            reserve_native_auxiliary_attempt,
         )
         if not all(callable(port) for port in native_ports):
             raise RuntimeError("Managed native execution authority is incomplete.")
@@ -6659,6 +6671,7 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
             application.state.managed_native_workspace_claim,
             application.state.managed_legacy_project_claim,
             application.state.managed_native_session_reservation,
+            application.state.managed_native_auxiliary_claim,
         ) = native_ports
 
 

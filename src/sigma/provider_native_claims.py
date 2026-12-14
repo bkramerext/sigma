@@ -14,7 +14,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from sigma import cloud_research as ledger
@@ -32,6 +32,10 @@ from sigma.provider_workspace_operations import (
 )
 
 _ERROR = ledger.CloudResearchUnavailable
+
+if TYPE_CHECKING:
+    from sigma.provider_auxiliary_jobs import AuxiliaryJob
+    from sigma.provider_registration import ExecutionBudget
 
 
 def _schema(db: sqlite3.Connection) -> None:
@@ -297,6 +301,256 @@ def _project_schema(db: sqlite3.Connection) -> None:
             usage_json TEXT
         )
     """)
+
+
+
+
+def _native_auxiliary_schema(db: sqlite3.Connection) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS native_auxiliary_claims_v1 (
+            call_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+            owner TEXT NOT NULL, project_id TEXT NOT NULL, locator TEXT NOT NULL,
+            operation_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind='paper'),
+            fingerprint TEXT NOT NULL, wire_sha TEXT NOT NULL, model TEXT NOT NULL,
+            funding TEXT NOT NULL CHECK(funding IN ('personal','sponsored')),
+            reserved_units INTEGER, reserved_tokens INTEGER NOT NULL,
+            global_cap_exempt INTEGER NOT NULL, state TEXT NOT NULL,
+            receipt_sha TEXT, usage_json TEXT
+        )
+    """)
+
+
+def reserve_native_auxiliary_attempt(
+    live: FencedRole,
+    selected: SelectedProvider,
+    job: AuxiliaryJob,
+    budget: ExecutionBudget,
+    payload: dict[str, Any],
+    output_tokens: int,
+) -> ledger.ProviderAttempt:
+    """Claim native Primary on the exact, already registered paper job."""
+    proof = current_project_admission()
+    owner = live.principal.subject
+    if (
+        proof is None or proof.owner != owner or proof.project_id != job.project_id
+        or proof.locator != job.locator or proof.execution.kind != "paper"
+        or proof.execution.run_id != job.operation_id
+        or not live.database.in_transaction or job.owner != owner or job.kind != "paper"
+        or selected.scope.owner != owner or selected.scope.connection_id != selected.connection_id
+        or selected.family != "openai" or selected.scope.family != "openai"
+        or selected.transport_mode != "chatgpt"
+        or selected.kind not in ("chatgpt", "chatgpt_sponsored")
+        or selected.slot != "primary"
+        or not selected.scope.authorization_generation
+        or payload.get("model") != selected.model
+        or payload.get("reasoning") != {"effort": selected.effort}
+        or payload.get("stream") is not True or "max_output_tokens" in payload
+        or type(output_tokens) is not int or output_tokens <= 0
+    ):
+        raise ProjectError("Verified native paper auxiliary claim changed.")
+    funding = "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
+    if budget.cost_limit is None or budget.cost_scope not in ("metered", "all_provider"):
+        raise ProjectError("Original paper budget is unavailable.")
+    if funding == "personal" and budget.cost_scope == "all_provider":
+        raise ProjectError("Paper all-provider dollar cap cannot bound subscription liability.")
+    quota = locked_job_quota(live, owner, funding)
+    if quota.workspace.workspace_id != job.workspace_id or proof.workspace_id != job.workspace_id:
+        raise ProjectError("Native paper auxiliary workspace changed.")
+    input_bytes = ledger.provider_request_input_bytes(payload)
+    if funding == "sponsored":
+        amount, tokens = ledger.standalone_call_reservation(selected.model, input_bytes, output_tokens)
+        liability, max_tokens = ledger.standalone_call_reservation(selected.model, input_bytes, output_tokens)
+    else:
+        amount = liability = 0.0
+        tokens = max_tokens = input_bytes + output_tokens
+    call_id = uuid4().hex
+    authored = json.dumps(
+        [job.job_id, job.owner, job.workspace_id, job.project_id, job.locator,
+         job.operation_id, job.kind, budget.call_limit, budget.token_limit,
+         budget.cost_scope, str(budget.cost_limit)],
+        sort_keys=True, separators=(",", ":")
+    )
+    fingerprint = _fingerprint(selected, payload, output_tokens, authored)
+    wire_sha = hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    try:
+        with ledger._transaction() as db:
+            from sigma.provider_admission import _schema as admission_schema
+            admission_schema(db)
+            _native_auxiliary_schema(db)
+            marker = db.execute(
+                "SELECT a.owner,a.workspace_id,a.project_id,a.locator,a.operation_id,a.kind,"
+                "a.reservation_owner,j.status,j.process_epoch,j.job_kind,j.session_slot,"
+                "b.call_limit,b.token_limit,b.cost_scope,b.cost_limit_units "
+                "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON j.session_id=a.job_id "
+                "JOIN admitted_auxiliary_budget_v1 b ON b.job_id=a.job_id WHERE a.job_id=?",
+                (job.job_id,),
+            ).fetchone()
+            expected = (
+                owner, job.workspace_id, job.project_id, job.locator, job.operation_id, "paper",
+                job.reservation_owner, "running", ledger._PROCESS_EPOCH, "auxiliary", 0,
+                budget.call_limit, budget.token_limit, budget.cost_scope,
+                ledger._ceiling_units(budget.cost_limit),
+            )
+            if marker is None or tuple(marker) != expected:
+                raise ProjectError("Original admitted paper job or budget changed.")
+            prior = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(token_reservation),0) FROM calls "
+                "WHERE session_id=? AND workspace_id=?",
+                (job.job_id, job.workspace_id),
+            ).fetchone()
+            used_rows = db.execute(
+                "SELECT status,amount_usd,maximum_liability_usd FROM calls "
+                "WHERE session_id=? AND workspace_id=?",
+                (job.job_id, job.workspace_id),
+            ).fetchall()
+            used_units = sum(
+                ledger._usd_units(
+                    row["maximum_liability_usd"]
+                    if row["status"] in ("reserved", "unknown")
+                    else row["amount_usd"]
+                )
+                for row in used_rows
+            )
+            registered_bad = db.execute(
+                "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
+                "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id AND c.session_id=p.job_id "
+                "WHERE p.job_id=? AND (c.call_id IS NULL OR p.state!='settled' "
+                "OR p.conflict!=0 OR c.status!='usage_estimated')",
+                (job.job_id,),
+            ).fetchone() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
+            ).fetchone() else None
+            native_bad = db.execute(
+                "SELECT 1 FROM native_auxiliary_claims_v1 n LEFT JOIN calls c "
+                "ON c.call_id=n.call_id AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
+                "WHERE n.job_id=? AND (c.call_id IS NULL "
+                "OR n.state NOT IN ('intent','unknown','settled','not_dispatched') "
+                "OR (n.state='intent' AND c.status!='reserved') "
+                "OR (n.state='unknown' AND c.status!='unknown') "
+                "OR (n.state='settled' AND c.status!='usage_estimated') "
+                "OR (n.state='not_dispatched' AND c.status!='not_dispatched'))",
+                (job.job_id,),
+            ).fetchone()
+            covered = db.execute(
+                "SELECT COUNT(*) FROM calls WHERE session_id=? AND workspace_id=? "
+                "AND call_id NOT IN (SELECT attempt_id FROM provider_attempts_v1 "
+                "WHERE job_id=? AND workspace_id=?) "
+                "AND call_id NOT IN (SELECT call_id FROM native_auxiliary_claims_v1 WHERE job_id=?)",
+                (job.job_id, job.workspace_id, job.job_id, job.workspace_id, job.job_id),
+            ).fetchone()[0]
+            if registered_bad or native_bad or covered:
+                raise ProjectError("Original paper attempt history requires reconciliation.")
+            if prior[0] + 1 > budget.call_limit or prior[1] + max_tokens > budget.token_limit:
+                raise ProjectError("Original paper attempt allowance exhausted.")
+            if (
+                used_units + ledger._usd_units(liability)
+                > ledger._ceiling_units(budget.cost_limit)
+            ):
+                raise ProjectError("Original paper all-provider cost ceiling exhausted.")
+            if funding == "sponsored":
+                _reserve_allowance(db, quota, liability, max_tokens)
+            elif not quota.unlimited_admin and (
+                ledger._user_call_tokens(db, job.workspace_id) + max_tokens
+                > quota.user_token_budget
+            ):
+                raise _ERROR("Native Personal user token allowance exhausted.")
+            now = ledger._now()
+            db.execute(
+                "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,status,"
+                "token_reservation,input_tokens,output_tokens,created_at,updated_at,"
+                "maximum_liability_usd,global_cap_exempt) "
+                "VALUES(?,?,?,?,'reserved',?,NULL,NULL,?,?,?,?)",
+                (call_id, job.job_id, job.workspace_id, amount, max_tokens, now, now,
+                 liability, int(quota.global_cap_exempt)),
+            )
+            db.execute(
+                "INSERT INTO native_auxiliary_claims_v1 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
+                (call_id, job.job_id, job.workspace_id, owner, job.project_id, job.locator,
+                 job.operation_id, "paper", fingerprint, wire_sha, selected.model, funding,
+                 ledger._usd_units(liability) if funding == "sponsored" else None,
+                 max_tokens, int(quota.global_cap_exempt), "intent"),
+            )
+        return ledger.ProviderAttempt(
+            job.job_id, call_id, selected.model, native_funding=funding,
+            native_auxiliary_claim=(job.workspace_id, job.job_id, owner, fingerprint),
+        )
+    except sqlite3.Error as exc:
+        raise _ERROR("Native paper auxiliary claim failed; no provider call was made.") from exc
+
+
+def settle_native_auxiliary_attempt(
+    attempt: ledger.ProviderAttempt, *, input_tokens: int | None, output_tokens: int | None,
+    estimated_cost_usd: float | None, cached_input_tokens: int | None = None,
+) -> None:
+    claim = attempt.native_auxiliary_claim
+    if claim is None:
+        raise _ERROR("Native paper auxiliary receipt identity unavailable.")
+    usage = {"input_tokens": input_tokens, "output_tokens": output_tokens,
+             "cached_input_tokens": cached_input_tokens}
+    valid = (type(input_tokens) is int and input_tokens >= 0
+             and type(output_tokens) is int and output_tokens >= 0
+             and (cached_input_tokens is None or 0 <= cached_input_tokens <= input_tokens))
+    with ledger._transaction() as db:
+        _native_auxiliary_schema(db)
+        row = db.execute(
+            "SELECT * FROM native_auxiliary_claims_v1 WHERE call_id=?", (attempt.call_id,)
+        ).fetchone()
+        if row is None or tuple(row[k] for k in ("workspace_id","job_id","owner","fingerprint")) != claim:
+            raise _ERROR("Native paper auxiliary claim changed.")
+        digest = hashlib.sha256(json.dumps(usage, sort_keys=True).encode()).hexdigest()
+        if row["state"] == "settled":
+            if row["receipt_sha"] != digest:
+                db.execute("UPDATE native_auxiliary_claims_v1 SET state='conflict' WHERE call_id=?",
+                           (attempt.call_id,))
+                db.execute("UPDATE calls SET status='unknown' WHERE call_id=?", (attempt.call_id,))
+            return
+        if row["state"] != "intent" or not valid or (
+            row["funding"] == "sponsored" and estimated_cost_usd is None
+        ):
+            db.execute("UPDATE native_auxiliary_claims_v1 SET state='unknown' WHERE call_id=?",
+                       (attempt.call_id,))
+            db.execute("UPDATE calls SET status='unknown' WHERE call_id=?", (attempt.call_id,))
+            return
+        amount = estimated_cost_usd if row["funding"] == "sponsored" else 0.0
+        db.execute(
+            "UPDATE calls SET status='usage_estimated',amount_usd=?,token_reservation=?,"
+            "input_tokens=?,output_tokens=?,updated_at=? WHERE call_id=?",
+            (amount, input_tokens + output_tokens, input_tokens, output_tokens,
+             ledger._now(), attempt.call_id),
+        )
+        db.execute(
+            "UPDATE native_auxiliary_claims_v1 SET state='settled',receipt_sha=?,usage_json=? WHERE call_id=?",
+            (digest, json.dumps(usage, sort_keys=True), attempt.call_id),
+        )
+    attempt.settled = True
+
+
+def finish_native_auxiliary_attempt(attempt: ledger.ProviderAttempt) -> None:
+    if attempt.native_auxiliary_claim is None or attempt.settled:
+        return
+    with ledger._transaction() as db:
+        _native_auxiliary_schema(db)
+        if attempt.dispatched:
+            db.execute(
+                "UPDATE native_auxiliary_claims_v1 SET state='unknown' WHERE call_id=? AND state='intent'",
+                (attempt.call_id,),
+            )
+            db.execute(
+                "UPDATE calls SET status='unknown',updated_at=? WHERE call_id=? AND status='reserved'",
+                (ledger._now(), attempt.call_id),
+            )
+        else:
+            db.execute(
+                "UPDATE native_auxiliary_claims_v1 SET state='not_dispatched' WHERE call_id=? AND state='intent'",
+                (attempt.call_id,),
+            )
+            db.execute(
+                "UPDATE calls SET status='not_dispatched',amount_usd=0,maximum_liability_usd=0,"
+                "token_reservation=0,updated_at=? WHERE call_id=? AND status='reserved'",
+                (ledger._now(), attempt.call_id),
+            )
 
 
 def reserve_legacy_project_attempt(

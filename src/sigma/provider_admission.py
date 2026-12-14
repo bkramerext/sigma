@@ -509,6 +509,29 @@ def reserve_intent(
             from sigma.provider_auxiliary_jobs import check_auxiliary_binding
 
             check_auxiliary_binding(db, policy.auxiliary_job, policy, binding)
+            if policy.auxiliary_job.kind == "paper" and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_auxiliary_claims_v1'"
+            ).fetchone():
+                native = db.execute(
+                    "SELECT n.state,c.status,c.workspace_id,c.session_id,n.owner,n.project_id,n.funding,"
+                    "n.locator,n.operation_id,n.kind FROM native_auxiliary_claims_v1 n "
+                    "LEFT JOIN calls c ON c.call_id=n.call_id "
+                    "AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
+                    "WHERE n.job_id=? AND n.workspace_id=?",
+                    (policy.job_id, policy.workspace_id),
+                ).fetchall()
+                if any(
+                    row["status"] != "usage_estimated"
+                    or row["state"] != "settled"
+                    or row["owner"] != binding.owner
+                    or row["project_id"] != binding.project
+                    or (policy.cost_scope == "all_provider" and row["funding"] == "personal")
+                    or row["locator"] != policy.project_relpath
+                    or row["operation_id"] != binding.operation_id
+                    or row["kind"] != "paper"
+                    for row in native
+                ):
+                    raise _ERROR("Native paper auxiliary history requires reconciliation.")
         elif (
             db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' "

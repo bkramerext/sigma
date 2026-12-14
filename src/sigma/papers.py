@@ -12146,6 +12146,7 @@ async def _provider(
     guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
     native_attempt_id: str | None = None
+    native_auxiliary_attempt = False
     try:
         from sigma import model_dispatch
 
@@ -12166,12 +12167,57 @@ async def _provider(
             if binding["mode"] == "chatgpt":
                 headers["Accept"] = "text/event-stream"
             if native is not None:
-                attempt = await native.claim_project_attempt(
-                    binding, project_id, project_path_value, payload, 12000
+                # A bounded paper continuation must reserve against the exact
+                # canonical AuxiliaryJob and immutable ExecutionBudget. The
+                # HTTP admission layer may attach both to the scoped authority;
+                # never synthesize either from current preferences here.
+                auxiliary_job = getattr(native, "auxiliary_job", None)
+                execution_budget = getattr(native, "execution_budget", None)
+                if auxiliary_job is not None or execution_budget is not None:
+                    if auxiliary_job is None or execution_budget is None:
+                        raise ProjectError(
+                            "Managed native paper auxiliary authority is incomplete."
+                        )
+                    from sigma.paper_native_attempt import (
+                        claim_native_paper_attempt,
+                    )
+
+                    attempt = await claim_native_paper_attempt(
+                        native,
+                        binding,
+                        auxiliary_job,
+                        execution_budget,
+                        payload,
+                        12000,
+                    )
+                    native_auxiliary_attempt = True
+                else:
+                    # First-generation legacy native papers may proceed only
+                    # after proving that no bounded auxiliary job already
+                    # exists. A prior native/registered attempt must use its
+                    # original job and receipt authority, never a detached
+                    # project claim or a second payer.
+                    from sigma.provider_managed_legacy import (
+                        require_unfunded_native_paper,
+                    )
+
+                    run_id = _paper_run_id.get()
+                    if run_id is None:
+                        raise ProjectError(
+                            "Managed native paper execution identity is unavailable."
+                        )
+                    require_unfunded_native_paper(native, run_id)
+                    attempt = await native.claim_project_attempt(
+                        binding, project_id, project_path_value, payload, 12000
+                    )
+                native_claim_proof = (
+                    getattr(attempt, "native_auxiliary_claim", None)
+                    if native_auxiliary_attempt
+                    else getattr(attempt, "native_project_claim", None)
                 )
                 if native.selected.kind == "chatgpt_sponsored" and (
                     attempt is None
-                    or attempt.native_project_claim is None
+                    or native_claim_proof is None
                     or attempt.native_funding != "sponsored"
                     or attempt.native_claim is not None
                 ):
