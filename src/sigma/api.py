@@ -313,12 +313,6 @@ async def _registered_research_selection(
         if task is None
         else await registration._resolver(browser).selection(project_id, path, task=task)
     )
-    resolver = registration._resolver(browser)
-    selected = (
-        await resolver.selection(project_id, path, task=task)
-        if task is not None
-        else await resolver.selection(project_id, path)
-    )
     registration.funding_for(selected)
     return selected
 
