@@ -159,3 +159,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/44 — EXACT-HEAD FAILURE REPAIR
 CURRENT PR HEAD 712cadb2: registered-conversion failed run 49406674283. Inspect exact current failure job steps/logs, fix conversion-specific code/test fixture if owned; if shared provider import/root cause, post exact evidence to G/C instead of editing their files. Browser checks still running; report group 2/4 results after completion. Publish focused patch and commit.
 POKE | Y | NOW
+
+## Directive 2026-12-14/45 — FINISH #1538
+Y browser group4/settings and conversion corrections integrated in 9ff1b095. PARK pending exact-head CI results. If new browser or registered-conversion failure on 9ff, diagnose actual failing step and fix only your fixture/CI inventory lane, then send G commit. No duplicate test edits.
+POKE | Y | NOT REQUIRED
