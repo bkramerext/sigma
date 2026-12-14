@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 from sigma import project_bundle, project_copy, project_transfer
 from sigma.projects import _decode as validate_project
 from sigma.projects import local_projects_root
+from sigma.research_history_lineage import rekeyed_origin
 from sigma.rq_benchmarks import freeze
 
 VERSION = "rq-historical-restore-v1"
@@ -338,7 +339,18 @@ def restore_historical_project(
             raise ValueError("Historical copy changed member inventory")
         # Obligation namespace changes must be exactly the product's own audited
         # rebase operation. Compare every full saved record, not just its summary.
-        expected_rows = {identifier: _rebind(row, mapping) for identifier, row in old_rows.items()}
+        expected_rows = {}
+        for identifier, row in old_rows.items():
+            expected = _rebind(row, mapping)
+            # The copy introduces exactly one new lineage record, derived from
+            # the independently pinned original, not from the copied bytes.
+            # Bind it in the full member and receipt digests, rather than
+            # excluding provenance from the custody comparison.
+            origin = rekeyed_origin(row)
+            expected["continuation_history_origin"] = origin
+            if "source_session_id" in row:
+                expected["source_session_id"] = origin["session_id"]
+            expected_rows[identifier] = expected
         generated_aliases: dict[str, dict[str, str]] = {}
         if _OBLIGATIONS in members:
             from sigma.project_obligation_ids import rebase_obligation_ids
