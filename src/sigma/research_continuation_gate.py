@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any
 
 from sigma.projects import ProjectError
-from sigma.research_history_lineage import history_origins
+from sigma.research_history_lineage import history_origins, root_project_id
 
 _ERROR = "Continuation requires a clean saved research checkpoint."
 
@@ -117,38 +117,52 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             raise ProjectError(_ERROR)
 
     # History may supply findings, never the original execution authority.
-    # Check both the current and every preserved ancestor ID before treating
-    # a legacy or rekeyed record as external history. An unreadable ledger
+    # Check current and intermediate identities separately from the root.
+    # A local root must prove its own settled attempts; an unreadable ledger
     # is not evidence of absence.
     from sigma.provider_settlement_proof import (
         read_original_job_presence,
+        read_original_rekeyed_run_attempts,
         read_original_run_attempts,
     )
-
-    origins = history_origins(source)
-    if origins or "inference_admission_version" not in source:
-        for identifier in (source["id"], *origins):
-            if read_original_job_presence(session_id=identifier) != "absent":
-                raise ProjectError(
-                    "Continuation source has unresolved original provider evidence."
-                )
-        return
     from sigma.research_role_ingress import VERSION
 
-    session_id = source.get("id")
+    origins = history_origins(source)
+    session_id = source["id"]
     project_id = source.get("project_id")
     key = source.get("idempotency_key")
-    if (
-        source.get("inference_admission_version") != VERSION
-        or not isinstance(session_id, str)
-        or not isinstance(project_id, str)
-        or not isinstance(key, str)
-        or not key
-    ):
-        raise ProjectError(_ERROR)
-    proof = read_original_run_attempts(
-        project_id=project_id, session_id=session_id, idempotency_key=key
-    )
+    if origins:
+        root = origins[0]
+        for identifier in (session_id, *origins[1:]):
+            if read_original_job_presence(session_id=identifier) != "absent":
+                raise ProjectError("Continuation source has unresolved original provider evidence.")
+        presence = read_original_job_presence(session_id=root)
+        if presence == "absent":
+            return
+        root_project = root_project_id(source)
+        if (
+            presence != "present"
+            or source.get("inference_admission_version") != VERSION
+            or root_project is None
+        ):
+            raise ProjectError("Continuation source has unresolved original provider evidence.")
+        proof = read_original_rekeyed_run_attempts(session_id=root, project_id=root_project)
+    elif "inference_admission_version" not in source:
+        if read_original_job_presence(session_id=session_id) != "absent":
+            raise ProjectError("Continuation source has unresolved original provider evidence.")
+        return
+    else:
+        if (
+            source.get("inference_admission_version") != VERSION
+            or not isinstance(session_id, str)
+            or not isinstance(project_id, str)
+            or not isinstance(key, str)
+            or not key
+        ):
+            raise ProjectError(_ERROR)
+        proof = read_original_run_attempts(
+            project_id=project_id, session_id=session_id, idempotency_key=key
+        )
     if proof is None or not proof.clean:
         raise ProjectError("Continuation source has unresolved original provider evidence.")
     from sigma.provider_job_lifecycle import require_cumulative_input_limit
