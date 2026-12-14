@@ -183,3 +183,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/48 — PR #1538 CURRENT-HEAD CI REPAIR
 COORDINATOR CI TRIAGE: current sole PR #1538 head c770b2b1badcdacf84ae20eb4b0c1554b8bcd140; current 41 check runs mostly queued/in_progress. Prior head had many failures. You own integration and exact-head CI tracking, NOT every fix. Assigned B entitlement/composition, C admission/research/shared paper, M paper/checkpoint, Y browser/conversion/inventory, R Ruff/type/offline. DO NOT overwrite workers. Track current workflow job failure details and assign precise blockers to lane owners; cherry-pick their focused commits with expected-head lease into integration/1510-dual-pmt, then rerun CI and verify exact head. Preserve security fix B 08ceb0a6, R 5478a838. No main merge. Publish concise failure ledger and updated commit; if current CI is still queued, wait for actual result rather than assuming stale failure.
 POKE | G | NOW
+
+## Directive 2026-12-14/49 — REPAIR FOLLOW-THROUGH
+Current PR head 712cadb2 with SecondaryUnconfiguredError fixed and fresh CI queued/running. B,Y,M,R assigned focused follow-ups. Integrate B Ruff patch a8c0bafc and R Ruff e4ba74e0 if absent without overwriting current head. C new feat/1512-role-pmt e0498c19f exposes paper canonical job/budget seam; coordinate with M/C for native claim. When current CI completes, group remaining failures by root cause and direct targeted fixes. No merge.
+POKE | G | WHEN IDLE
