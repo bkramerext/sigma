@@ -9,7 +9,7 @@ from typing import Literal
 from sigma import cloud_workspaces, projects
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_admission import FencedQuota, ProviderLimitError
-from sigma.provider_job_lifecycle import FundedResearchJobs
+from sigma.provider_job_lifecycle import FundedResearchJobs, require_cumulative_input_limit
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_ordinary_budget import _fresh_budget, _limits, _restore_cap
 
@@ -100,6 +100,28 @@ class OrdinaryBudgetTests(unittest.TestCase):
             db.execute("DELETE FROM provider_job_input_caps_v1 WHERE job_id='run'")
             with self.assertRaises(projects.ProjectError):
                 legacy._check_budget(db, "workspace", "run")
+
+    def test_effective_input_cap_contract(self):
+        for expected, requested in ((None, None), (150, 150), (2**63 - 1, 2**63 - 1)):
+            require_cumulative_input_limit(expected, requested)
+        for expected, requested in (
+            (None, 150), (150, None), (150, 151), (1, True), (150, 150.0),
+            (None, False), (0, 0), (2**63, 2**63),
+        ):
+            with self.subTest(expected=expected, requested=requested):
+                with self.assertRaises(projects.ProjectError):
+                    require_cumulative_input_limit(expected, requested)
+        browser = BrowserAuthority("owner", "generation", "fixture")
+        jobs = FundedResearchJobs(
+            browser, (10, 1000, "metered", Decimal("0.25")), cumulative_input_limit=150
+        )
+        self.assertEqual(jobs.cumulative_input_limit, 150)
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE calls (session_id TEXT)")
+            jobs._check_budget(db, "workspace", "run", creating=True)
+            db.execute("DELETE FROM provider_job_input_policy_v1")
+            with self.assertRaises(projects.ProjectError):
+                jobs._check_budget(db, "workspace", "run")
 
     def test_restore_original_scope_and_cap(self):
         budget = _restore_cap((4, 10000, "metered", 123456789), _limits("research"))

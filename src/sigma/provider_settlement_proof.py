@@ -17,7 +17,13 @@ from typing import Literal
 from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.provider_accounting import maximum_liability, receipt_usage_cost
-from sigma.provider_admission import _binding_json, _digest, _read_input_cap, _read_tariff, _units
+from sigma.provider_admission import (
+    _binding_json,
+    _digest,
+    _read_frozen_input_policy,
+    _read_tariff,
+    _units,
+)
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
@@ -250,6 +256,7 @@ class OriginalRunProof:
     job_status: str
     attempts: tuple[OriginalRunAttempt, ...]
     cumulative_input_limit: int | None = None
+    input_policy_present: bool = False
 
     @property
     def clean(self) -> bool:
@@ -352,21 +359,7 @@ def _read_original_run(
     ):
         return None
     cap = (scope, units, calls, tokens)
-    input_limit = _read_input_cap(db, workspace_id, session_id)
-    # New positive ceilings require both pieces of durable evidence. Legacy
-    # jobs may have no input policy at all; their caller must not infer a cap.
-    if input_limit is not None and (
-        not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='provider_job_input_policy_v1'"
-        ).fetchone()
-        or not db.execute(
-            "SELECT 1 FROM provider_job_input_policy_v1 "
-            "WHERE workspace_id=? AND job_id=? AND input_limit=?",
-            (workspace_id, session_id, input_limit),
-        ).fetchone()
-    ):
-        return None
+    input_policy_present, input_limit = _read_frozen_input_policy(db, workspace_id, session_id)
     # Include both ledger projections and every auxiliary slot, even if one
     # projection is missing. A missing/zero-send slot cannot prove clean history.
     ids = {
@@ -460,7 +453,55 @@ def _read_original_run(
         )
     if not _original_envelope_allows(cap, input_limit, len(ids), settled):
         return None
-    return OriginalRunProof(marker["status"], tuple(attempts), input_limit)
+    return OriginalRunProof(
+        marker["status"], tuple(attempts), input_limit, input_policy_present
+    )
+
+
+OriginalJobPresence = Literal["present", "absent", "unavailable"]
+
+
+def _original_job_presence(db: sqlite3.Connection, session_id: str) -> OriginalJobPresence:
+    # A local legacy job or orphaned record is still local evidence. Never
+    # filter on the current owner/project or the potentially rekeyed copy.
+    tables = {
+        row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if not {"jobs", "calls"} <= tables:
+        return "unavailable"
+    queries = (
+        ("jobs", "session_id=?", (session_id,)),
+        ("calls", "session_id=?", (session_id,)),
+        ("admitted_research_jobs_v1", "session_id=?", (session_id,)),
+        ("provider_attempts_v1", "job_id=? OR operation_id=?", (session_id, session_id)),
+        ("provider_job_caps_v1", "job_id=?", (session_id,)),
+        ("provider_job_input_caps_v1", "job_id=?", (session_id,)),
+        ("provider_job_input_policy_v1", "job_id=?", (session_id,)),
+        ("admitted_research_auxiliary_intents_v1", "session_id=?", (session_id,)),
+    )
+    for table, predicate, params in queries:
+        if table in tables and db.execute(
+            f"SELECT 1 FROM {table} WHERE {predicate} LIMIT 1", params
+        ).fetchone():
+            return "present"
+    return "absent"
+
+
+def read_original_job_presence(*, session_id: str) -> OriginalJobPresence:
+    """Internal lineage check after source authorization, not an existence API.
+
+    Absent means no matching evidence in the readable initialized ledger,
+    not proof of a clean original run. Missing/corrupt ledger is unavailable.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        return "unavailable"
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute("BEGIN")
+            return _original_job_presence(db, session_id)
+    except (sqlite3.Error, cloud_research.CloudResearchUnavailable, OSError, ValueError):
+        return "unavailable"
 
 
 def read_original_run_attempts(

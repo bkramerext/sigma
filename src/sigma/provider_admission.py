@@ -170,6 +170,24 @@ def _read_input_cap(db: sqlite3.Connection, workspace_id: str, job_id: str) -> i
     return limit
 
 
+def _read_frozen_input_policy(
+    db: sqlite3.Connection, workspace_id: str, job_id: str
+) -> tuple[bool, int | None]:
+    """Return explicit policy presence and cap; absent legacy is never a positive cap."""
+    limit = _read_input_cap(db, workspace_id, job_id)
+    marker = None
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_job_input_policy_v1'"
+    ).fetchone():
+        marker = db.execute(
+            "SELECT input_limit FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+            (workspace_id, job_id),
+        ).fetchone()
+    if marker is None and limit is not None:
+        raise _ERROR("Original cumulative input cap lacks freeze evidence.")
+    return marker is not None, limit
+
+
 def _freeze_input_cap(
     db: sqlite3.Connection,
     workspace_id: str,
@@ -198,8 +216,10 @@ def _freeze_input_cap(
                 "INSERT INTO provider_job_input_caps_v1 VALUES (?, ?, ?)",
                 (workspace_id, job_id, limit),
             )
-    elif saved != limit:
-        raise _ERROR("Existing cumulative input cap requires explicit reconciliation.")
+    else:
+        _, original = _read_frozen_input_policy(db, workspace_id, job_id)
+        if original != limit:
+            raise _ERROR("Existing cumulative input cap requires explicit reconciliation.")
 
 
 def _verified_settled_input(db: sqlite3.Connection, row: sqlite3.Row) -> int:
@@ -258,7 +278,16 @@ def _check_cumulative_input(
 ) -> None:
     _input_cap_schema(db)
     identity = (policy.workspace_id, policy.job_id)
-    stored = _read_input_cap(db, *identity)
+    registered = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_research_jobs_v1'"
+    ).fetchone() and db.execute(
+        "SELECT 1 FROM admitted_research_jobs_v1 WHERE session_id=?", (policy.job_id,)
+    ).fetchone()
+    stored = (
+        _read_frozen_input_policy(db, *identity)[1]
+        if registered
+        else _read_input_cap(db, *identity)
+    )
     limit = policy.cumulative_input_limit
     if stored is not None and stored != limit:
         raise _ERROR("Existing cumulative input cap requires explicit reconciliation.")
@@ -268,11 +297,6 @@ def _check_cumulative_input(
         raise _ERROR("Invalid cumulative input cap.")
     if stored is None:
         # Registered research caps are frozen at job preparation, not first send.
-        registered = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_research_jobs_v1'"
-        ).fetchone() and db.execute(
-            "SELECT 1 FROM admitted_research_jobs_v1 WHERE session_id=?", (policy.job_id,)
-        ).fetchone()
         if count or registered:
             raise _ERROR("Historical job has no verified cumulative input cap.")
         _freeze_input_cap(db, *identity, limit, creating=True)

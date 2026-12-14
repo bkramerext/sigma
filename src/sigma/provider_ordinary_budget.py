@@ -22,8 +22,8 @@ from sigma import (
     research_sessions,
 )
 from sigma.inference_adapter import Limits
-from sigma.provider_admission import FencedQuota, ProviderLimitError, _read_input_cap
-from sigma.provider_job_lifecycle import FundedResearchJobs
+from sigma.provider_admission import FencedQuota, ProviderLimitError, _read_frozen_input_policy
+from sigma.provider_job_lifecycle import FundedResearchJobs, require_cumulative_input_limit
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import execution_locator
@@ -119,7 +119,7 @@ def _table(db, name: str) -> bool:
 
 def _saved_input_cap(db, workspace_id: str, job_id: str) -> int | None:
     try:
-        return _read_input_cap(db, workspace_id, job_id)
+        return _read_frozen_input_policy(db, workspace_id, job_id)[1]
     except cloud_research.CloudResearchUnavailable as exc:
         raise projects.ProjectError("Original cumulative input cap requires reconciliation.") from exc
 
@@ -274,12 +274,10 @@ class OrdinaryExecutionBudgetPolicy:
                 _check_allowance(db, quota, selected)
                 if identity is not None:
                     budget = _existing_research(db, browser, workspace_id, identity, limits)
-                    saved_input = record.get("maximum_input_tokens_per_session")
-                    if (
-                        (saved_input is not None and type(saved_input) is not int)
-                        or saved_input != budget.cumulative_input_limit
-                    ):
-                        raise projects.ProjectError("Original research input cap changed.")
+                    require_cumulative_input_limit(
+                        budget.cumulative_input_limit,
+                        record.get("maximum_input_tokens_per_session"),
+                    )
                     return budget
                 if kind == "paper":
                     previous = _existing_paper(
