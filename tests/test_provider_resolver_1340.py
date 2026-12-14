@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_registration import ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, binding_for
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
@@ -76,6 +77,39 @@ class ResolverTests(unittest.TestCase):
         )
         with self.assertRaises(ProjectError):
             binding_for(browser, selected, request)
+
+    def test_managed_launch_route_never_substitutes_payer(self):
+        scope = CatalogScope("owner", "connection", "openai", "a", None, None, "g", "v")
+        personal = SelectedProvider(
+            "connection", "chatgpt", "openai", "m", "high", scope, transport_mode="chatgpt"
+        )
+        sponsor = replace(personal, kind="chatgpt_sponsored")
+        vertex = replace(
+            personal,
+            kind="gemini",
+            family="vertex",
+            scope=replace(scope, family="vertex", billing_project="p", location="global"),
+            transport_mode="gemini",
+        )
+        for selected, route, funding in (
+            (personal, "native_personal", "personal"),
+            (sponsor, "native_sponsored", "sponsored"),
+            (replace(sponsor, transport_mode="api_key"), "registered", "sponsored"),
+            (vertex, "registered", "google_project"),
+        ):
+            with self.subTest(route=route, mode=selected.transport_mode):
+                self.assertEqual(ProviderRegistration.managed_launch_route(selected), route)
+                self.assertEqual(ProviderRegistration.funding_for(selected), funding)
+        for invalid in (
+            replace(personal, transport_mode=None),
+            replace(personal, transport_mode="api_key"),
+            replace(sponsor, transport_mode=None),
+            replace(sponsor, transport_mode="gemini"),
+            replace(vertex, transport_mode="chatgpt"),
+            replace(vertex, transport_mode=None),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ProjectError):
+                ProviderRegistration.managed_launch_route(invalid)
 
     def test_foreign_scope_rejected(self):
         browser = BrowserAuthority("owner", "epoch", "proof")
