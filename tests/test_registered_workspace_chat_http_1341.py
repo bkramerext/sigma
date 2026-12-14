@@ -6,8 +6,9 @@ import hmac
 import json
 import os
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -25,12 +26,14 @@ from sigma import (
     cloud_workspaces,
     lean_explorer,
     login_sessions,
+    workspace_inference_ingress,
 )
 from sigma.cloud_auth import current_principal as real_current_principal
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_release_policy import (
     OrdinaryExecutionBudgetPolicy,
@@ -38,10 +41,65 @@ from sigma.provider_release_policy import (
     VerifiedVertexGrantSource,
     VertexGrantObservation,
 )
-from sigma.provider_workspace_operations import WorkspaceOperation, workspace_scope_key
+from sigma.provider_workspace_operations import (
+    WorkspaceOperation,
+    _same_operation,
+    workspace_scope_key,
+)
 
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_intent_requires_the_original_full_digest(self):
+        legacy = WorkspaceOperation("workspace", "chat_turn", str(uuid4()), str(uuid4()), "a" * 64)
+        marker = asdict(legacy)
+        del marker["semantic_v2_sha256"]
+        versioned = replace(legacy, semantic_v2_sha256="b" * 64)
+        self.assertTrue(_same_operation(marker, versioned))
+        self.assertFalse(_same_operation(marker, replace(versioned, input_sha256="c" * 64)))
+
+    def test_lean_intent_keeps_packet_and_objective_when_switching_provider(self):
+        browser = BrowserAuthority("fixture-owner", "fixture-generation", "fixture-proof")
+        operation_id = str(uuid4())
+        request = {
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "high",
+            "expected_binding": "sponsored",
+            "objective": "Explain the proof",
+        }
+
+        def intent(body, packet="fixture-packet-digest"):
+            return workspace_inference_ingress.operation_intent(
+                browser,
+                kind="lean_analysis",
+                operation_id=operation_id,
+                resource_id="fixture-dossier",
+                semantic_input={"request": body, "packet_sha256": packet},
+            )
+
+        with patch.object(
+            workspace_inference_ingress,
+            "verified_workspace",
+            return_value=SimpleNamespace(workspace_id="workspace"),
+        ):
+            original = intent(request)
+            switched = intent(
+                {
+                    **request,
+                    "model": "gemini-3.7-flash",
+                    "reasoning_effort": "low",
+                    "expected_binding": None,
+                }
+            )
+            self.assertNotEqual(original.input_sha256, switched.input_sha256)
+            self.assertEqual(original.semantic_v2_sha256, switched.semantic_v2_sha256)
+            self.assertNotEqual(
+                original.semantic_v2_sha256, intent(request, "other-packet").semantic_v2_sha256
+            )
+            self.assertNotEqual(
+                original.semantic_v2_sha256,
+                intent({**request, "objective": "Different objective"}).semantic_v2_sha256,
+            )
+
     def test_minimal_thinking_can_reach_provider_specific_validation(self):
         common = {
             "model": "gemini-3.5-flash",

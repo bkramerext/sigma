@@ -466,6 +466,7 @@ async def start_admitted_session(
     continue_using_saved_type_settings: bool = False,
     browser_presence_required: bool = False,
     session_settings: dict[str, Any] | None = None,
+    continuation_source_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Trusted server admission plus exactly one owned asynchronous worker.
 
@@ -502,6 +503,7 @@ async def start_admitted_session(
         browser_presence_required,
         session_settings,
         _admitted_selection=selection,
+        _continuation_source_id=continuation_source_session_id,
     )
     canonical = inspect_project(path).path
     return await _launch_owned_worker(canonical, started["id"], resolver, lifecycle)

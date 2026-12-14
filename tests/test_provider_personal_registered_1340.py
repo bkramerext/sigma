@@ -321,6 +321,7 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
             "chat_turn",
             str(uuid4()),
             str(uuid4()),
+            semantic_digest({"text": "Fixture", "model": workspace_selected.model}),
             semantic_digest({"text": "Fixture"}),
         )
         workspace_budget = replace(budget, call_limit=1)
@@ -381,8 +382,17 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         finally:
             finish_workspace(job)
         self.assertEqual(replay_workspace(self.browser, operation), published)
+        self.assertEqual(
+            replay_workspace(
+                self.browser,
+                replace(
+                    operation, input_sha256=semantic_digest({"text": "Fixture", "model": "new"})
+                ),
+            ),
+            published,
+        )
         with self.assertRaisesRegex(projects.ProjectError, "different request"):
-            replay_workspace(self.browser, replace(operation, input_sha256="0" * 64))
+            replay_workspace(self.browser, replace(operation, semantic_v2_sha256="0" * 64))
         with self.assertRaisesRegex(projects.ProjectError, "identity unavailable"):
             replay_workspace(replace(self.browser, owner="another-owner"), operation)
         self.assertEqual(

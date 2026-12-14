@@ -95,6 +95,31 @@ async def selection(
     return selected
 
 
+def operation_intent(
+    browser: BrowserAuthority,
+    *,
+    kind: WorkspaceKind,
+    operation_id: str,
+    resource_id: str,
+    semantic_input: dict[str, Any],
+) -> WorkspaceOperation:
+    """Recognize the same authored operation across provider selections."""
+    workspace = verified_workspace(browser)
+    removed = {"model", "reasoning_effort", "expected_binding"}
+    request_input = semantic_input["request"] if kind == "lean_analysis" else semantic_input
+    authored = {key: value for key, value in request_input.items() if key not in removed}
+    if kind == "lean_analysis":
+        authored = {**semantic_input, "request": authored}
+    return WorkspaceOperation(
+        workspace.workspace_id,
+        kind,
+        operation_id,
+        resource_id,
+        semantic_digest(semantic_input),
+        semantic_digest(authored),
+    )
+
+
 async def execute(
     request: Request,
     registration: ProviderRegistration,
@@ -115,9 +140,12 @@ async def execute(
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
     publish: Callable[[str], dict[str, Any]],
 ) -> dict[str, Any]:
-    workspace = verified_workspace(browser)
-    operation = WorkspaceOperation(
-        workspace.workspace_id, kind, operation_id, resource_id, semantic_digest(semantic_input)
+    operation = operation_intent(
+        browser,
+        kind=kind,
+        operation_id=operation_id,
+        resource_id=resource_id,
+        semantic_input=semantic_input,
     )
     previous = replay_workspace(browser, operation, resource_fence=resource_fence)
     if previous is not None:

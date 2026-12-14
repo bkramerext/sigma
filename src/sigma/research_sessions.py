@@ -9165,6 +9165,63 @@ async def preview_bounded_arm(
     )
 
 
+def _continuation_source(
+    records: list[dict[str, Any]], source_id: str, project_id: str, strategy_ids: list[str]
+) -> dict[str, Any]:
+    sources = [record for record in records if record.get("id") == source_id]
+    if len(sources) != 1 or sources[0].get("project_id") != project_id:
+        raise ProjectError("Continuation source is unavailable in this project.")
+    source = sources[0]
+    steps = source.get("steps")
+    branches = source.get("strategy_runs", [])
+    reviews = source.get("supervisor_reviews", [])
+    artifacts = source.get("artifacts")
+    ledger = source.get("hard_budget_ledger")
+    if (
+        source.get("simulated")
+        or source.get("status") not in {"stopped", "ended", "completed"}
+        or source.get("current_step")
+        or source.get("admitted_orphan_recovery_blocked")
+        or not isinstance(steps, list)
+        or any(not isinstance(step, dict) or step.get("status") != "completed" for step in steps)
+        or not isinstance(branches, list)
+        or any(
+            not isinstance(branch, dict)
+            or branch.get("pending_investigation")
+            or branch.get("pending_skeptic")
+            for branch in branches
+        )
+        or not isinstance(reviews, list)
+        or any(
+            not isinstance(review, dict) or review.get("status") == "running" for review in reviews
+        )
+        or not isinstance(artifacts, list)
+        or (
+            ledger is not None
+            and (
+                not isinstance(ledger, dict)
+                or ledger.get("blocked_reason")
+                or not isinstance(ledger.get("calls"), list)
+                or any(
+                    not isinstance(call, dict) or call.get("status") not in {"settled", "rejected"}
+                    for call in ledger["calls"]
+                )
+            )
+        )
+    ):
+        raise ProjectError("Continuation requires a clean saved research checkpoint.")
+    findings = {
+        item.get("strategy_id")
+        for item in artifacts
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and isinstance(item.get("strategy_id"), str)
+    }
+    if not set(strategy_ids) <= findings:
+        raise ProjectError("Continuation requires saved findings for every selected strategy.")
+    return source
+
+
 async def start_session(
     path: str,
     strategy_id: str,
@@ -9179,6 +9236,7 @@ async def start_session(
     matched_arm_slot: str | None = None,
     *,
     _admitted_selection: AdmittedSelection | None = None,
+    _continuation_source_id: str | None = None,
     _bounded_preview: dict[str, Any] | None = None,
     _bounded_queued_capture: Callable[[dict[str, Any]], None] | None = None,
     _bounded_historical_restore: tuple[dict[str, Any] | None, str | None] | None = None,
@@ -9188,6 +9246,8 @@ async def start_session(
 
     preview_only = _bounded_preview is not None
     admitted = _admitted_selection is not None
+    if _continuation_source_id is not None and not admitted:
+        raise ProjectError("Continuation requires a new authorized research segment.")
     if admitted and (
         preview_only or matched_arm_slot is not None or _bounded_historical_restore is not None
     ):
@@ -9324,6 +9384,7 @@ async def start_session(
             raise ProjectError("Historical or preview idempotency key must be unused")
         if (
             existing.get("project_id") != expected_project_id
+            or existing.get("continuation_source_session_id") != _continuation_source_id
             or existing.get("strategy_id") != strategy_id
             or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
             or existing.get("browser_presence_required", False) != browser_presence_required
@@ -9488,6 +9549,7 @@ async def start_session(
             if existing:
                 if (
                     existing.get("project_id") != expected_project_id
+                    or existing.get("continuation_source_session_id") != _continuation_source_id
                     or existing.get("strategy_id") != strategy_id
                     or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
                     or existing.get("browser_presence_required", False) != browser_presence_required
@@ -9504,6 +9566,13 @@ async def start_session(
                         existing, view.path, check_deadline=False
                     )
                 return _public(_recover(existing))
+            continuation_source = (
+                _continuation_source(
+                    records, _continuation_source_id, expected_project_id, selected_ids
+                )
+                if _continuation_source_id is not None
+                else None
+            )
             if arm_marker is not None and records and _bounded_historical_restore is None:
                 raise ProjectError("Bounded arm requires an isolated single-session project")
             if (
@@ -9784,6 +9853,8 @@ async def start_session(
                 "current_action": "Queued",
                 "events": [],
             }
+            if continuation_source is not None:
+                record["continuation_source_session_id"] = continuation_source["id"]
             from sigma.continuations import approved_packets
 
             packets = approved_packets(view.path, selected_ids)
@@ -9986,14 +10057,23 @@ async def start_session(
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
                 historical_records=records if _bounded_historical_restore is not None else None,
+                continuation_session_id=_continuation_source_id,
                 query=(
                     str(record.get("problem", ""))
                     if record.get("research_context_version") == 3
                     else ""
                 ),
             )
+            if continuation_source is not None and not set(selected_ids) <= {
+                finding["strategy_id"]
+                for finding in record["prior_session_findings"]
+                if finding["session_id"] == _continuation_source_id
+            }:
+                raise ProjectError("Continuation findings exceed the available context budget.")
             followups = _saved_followup_questions(
-                records, selected_ids, record["prior_session_findings"]
+                [continuation_source] if continuation_source is not None else records,
+                selected_ids,
+                record["prior_session_findings"],
             )
             for branch in record["strategy_runs"]:
                 source = followups.get(branch["strategy_id"])
@@ -22545,6 +22625,7 @@ def _prior_session_findings_index(
     obligation_source_ids: set[str] | None = None,
     query: str = "",
     historical_records: list[dict[str, Any]] | None = None,
+    continuation_session_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
@@ -22560,6 +22641,7 @@ def _prior_session_findings_index(
         and isinstance(item.get("artifacts"), list)
     ]
     allowed_strategies = set(strategy_ids or [])
+    continuation_strategies: set[str] = set()
     for session in previous:
         for artifact in reversed(session.get("artifacts", [])):
             if not isinstance(artifact, dict):
@@ -22696,6 +22778,16 @@ def _prior_session_findings_index(
                 if _artifact_is_critical(artifact)
                 else 2
             )
+            source_strategy = finding["strategy_id"]
+            if (
+                continuation_session_id is not None
+                and session.get("id") == continuation_session_id
+                and isinstance(source_strategy, str)
+                and source_strategy not in continuation_strategies
+                and isinstance(finding["id"], str)
+            ):
+                continuation_strategies.add(source_strategy)
+                priority = -1
             candidates.append((priority, finding))
     terms = relevance_terms(query)
     candidates.sort(key=lambda item: (item[0], -history_relevance(terms, item[1])))

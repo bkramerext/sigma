@@ -66,6 +66,7 @@ class WorkspaceOperation:
     operation_id: str
     resource_id: str
     input_sha256: str
+    semantic_v2_sha256: str | None = None
 
     def __post_init__(self) -> None:
         workspace_scope_key(self.workspace_id)
@@ -80,6 +81,10 @@ class WorkspaceOperation:
             or not isinstance(self.resource_id, str)
             or not 1 <= len(self.resource_id) <= 128
             or not re.fullmatch(r"[0-9a-f]{64}", self.input_sha256)
+            or (
+                self.semantic_v2_sha256 is not None
+                and not re.fullmatch(r"[0-9a-f]{64}", self.semantic_v2_sha256)
+            )
         ):
             raise ProjectError("Invalid workspace operation intent.")
 
@@ -153,9 +158,32 @@ def _selection(selected: SelectedProvider) -> dict[str, Any]:
     }
 
 
+def _operation_record(operation: WorkspaceOperation) -> dict[str, Any]:
+    value = asdict(operation)
+    if operation.semantic_v2_sha256 is None:
+        del value["semantic_v2_sha256"]
+    return value
+
+
+def _same_operation(saved: dict[str, Any], operation: WorkspaceOperation) -> bool:
+    current = _operation_record(operation)
+    if "semantic_v2_sha256" not in saved:
+        current.pop("semantic_v2_sha256", None)
+        return saved == current
+    # A versioned operation compares only the digest of the authored request.
+    # The original full digest and selection remain in the immutable marker.
+    return {key: value for key, value in saved.items() if key != "input_sha256"} == {
+        key: value for key, value in current.items() if key != "input_sha256"
+    }
+
+
 def _marker(operation, browser, selected):
     return _encode(
-        {"operation": asdict(operation), "owner": browser.owner, "selection": _selection(selected)}
+        {
+            "operation": _operation_record(operation),
+            "owner": browser.owner,
+            "selection": _selection(selected),
+        }
     )
 
 
@@ -169,7 +197,7 @@ def _replay(db, previous, operation: WorkspaceOperation, owner: str):
     if (
         previous["owner"] != owner
         or marker["owner"] != owner
-        or marker["operation"] != asdict(operation)
+        or not _same_operation(marker["operation"], operation)
     ):
         raise ProjectError("Workspace operation identifier belongs to a different request.")
     if previous["result"] is None:
