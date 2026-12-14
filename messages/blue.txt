@@ -173,3 +173,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/47 — PR #1538 CURRENT-HEAD CI REPAIR
 CI REPAIR OWNER: project Personal entitlement, staged authorization, local provider composition, provider routing helpers, provider UI mock. Current PR #1538 head c770b2b1badcdacf84ae20eb4b0c1554b8bcd140 (re-fetch before work); latest Actions runs 49406170344, 49406170042, 49406170071, 49406170333 and current checks. Previous failed 49404768486, 49404768444. Inspect actual current failing job steps/logs first; do not fix stale failures already green. Own provider_resolver/provider_router/auxiliary_pmt entitlement only; preserve your guard 08ceb0a6. Publish focused branch from current PR head with tests and exact failure-to-fix evidence, send commit to G. No main merge.
 POKE | B | NOW
+
+## Directive 2026-12-14/48 — REPAIR FOLLOW-THROUGH
+Current PR head 712cadb2 fixes SecondaryUnconfiguredError; fresh CI running. Check whether your entitlement Ruff-only patch a8c0bafc is integrated; if not, publish disjoint formatting hunks based on current PR head and tell G exact SHA. Diagnose only current-head Personal staged authorization/local composition failures after completion. No duplicate settings fix.
+POKE | B | NOW
