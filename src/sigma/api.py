@@ -306,7 +306,7 @@ async def _registered_research_selection(
     project_id: str,
     path: str,
 ) -> "SelectedProvider":
-    selected = await registration._resolver(browser).selection(project_id, path)
+    selected = await registration.research_selection(browser, project_id, path)
     registration.funding_for(selected)
     return selected
 
