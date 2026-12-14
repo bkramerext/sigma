@@ -930,6 +930,10 @@ async def score_paper(
                                     expected_project_id, path
                                 )
                             )
+                            if admitted is None:
+                                admitted = await papers._native_paper_preflight(
+                                    expected_project_id, path
+                                )
                             auth: Mapping[str, Any]
                             if admitted is None:
                                 auth = await auth_context()
