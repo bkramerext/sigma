@@ -52,6 +52,7 @@ from sigma.provider_router import (
     SnapshotFence,
     VerifiedSession,
     make_provider_router,
+    read_selection,
 )
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
@@ -120,6 +121,55 @@ class ProviderRegistration:
             bounded_vertex_admission=self._bounded_vertex_admission,
             personal_source=self._personal_source,
         )
+
+    async def managed_launch_selection(self, browser: BrowserAuthority) -> SelectedProvider:
+        """Read the ordinary local choice without asserting native hard bounds.
+
+        A native subscription selection must use its separate legacy claim
+        path; this method is not an execution grant or a production mount.
+        """
+        from sigma import personal_browser
+
+        if (
+            not self.store.explicit_only
+            or not self._bounded_vertex_admission
+            or not cloud_auth.config().local
+            or personal_browser.enabled()
+        ):
+            raise projects.ProjectError("Managed local provider selection is unavailable.")
+        try:
+            selected = await read_selection(
+                self.store,
+                make_snapshot_fence(
+                    browser,
+                    self.cache,
+                    bounded_vertex_admission=True,
+                    legacy_native_selection=True,
+                ),
+                VerifiedSession(browser.owner, browser.generation),
+            )
+        except ValueError as exc:
+            raise projects.ProjectError("Verified provider selection is unavailable.") from exc
+        self.managed_launch_route(selected)
+        return selected
+
+    @staticmethod
+    def managed_launch_route(
+        selected: SelectedProvider,
+    ) -> Literal["registered", "native_personal", "native_sponsored"]:
+        """Do not route an unknown or contradictory transport to legacy auth."""
+        if selected.family == "vertex" and selected.kind == "gemini":
+            if selected.transport_mode == "gemini":
+                return "registered"
+        elif selected.family == "openai":
+            if selected.kind == "chatgpt" and selected.transport_mode == "chatgpt":
+                return "native_personal"
+            if selected.kind == "chatgpt_sponsored":
+                if selected.transport_mode == "chatgpt":
+                    return "native_sponsored"
+                if selected.transport_mode == "api_key":
+                    return "registered"
+        raise projects.ProjectError("Verified provider transport is unavailable.")
 
     @staticmethod
     def funding_for(selected: SelectedProvider) -> AuxiliaryFunding:
