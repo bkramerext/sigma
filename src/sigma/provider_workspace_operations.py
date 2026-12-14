@@ -212,12 +212,15 @@ def _replay(db, previous, operation: WorkspaceOperation, owner: str):
 def _require_no_native_claim(db, operation: WorkspaceOperation) -> None:
     # Same ledger transaction as registered replay/reservation. Native claims
     # perform the reciprocal check against the registered operation journal.
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"
-    ).fetchone() and db.execute(
-        "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
-        (operation.workspace_id, operation.operation_id),
-    ).fetchone():
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
+            (operation.workspace_id, operation.operation_id),
+        ).fetchone()
+    ):
         raise ProjectError("Workspace operation already belongs to native execution.")
 
 
