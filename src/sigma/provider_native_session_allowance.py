@@ -145,13 +145,16 @@ class NativeSessionAllowanceAuthority:
         owner = quota.workspace.workspace_id
         run = binding.operation_id
         amount = liability = 0.0
-        tokens = wire.body_bytes + 8192 + wire.output_limit
+        maximum_output = MODEL_OUTPUT_LIMITS.get(binding.model)
+        if type(maximum_output) is not int or maximum_output < wire.output_limit:
+            raise ProjectError("Native Session model output allowance is unavailable.")
+        tokens = wire.body_bytes + 8192 + maximum_output
         if sponsor:
-            amount, tokens = ledger.standalone_call_reservation(
+            amount, _ = ledger.standalone_call_reservation(
                 binding.model, wire.body_bytes, wire.output_limit
             )
-            liability, _ = ledger.standalone_call_reservation(
-                binding.model, wire.body_bytes, MODEL_OUTPUT_LIMITS[binding.model]
+            liability, tokens = ledger.standalone_call_reservation(
+                binding.model, wire.body_bytes, maximum_output
             )
         with ledger._transaction() as db:
             _schema(db)
