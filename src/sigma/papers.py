@@ -11965,7 +11965,12 @@ async def _provider(
     project_path_value: str | None = None,
     include_diagrams: bool = True,
 ) -> tuple[PaperDraft, str]:
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
     route = await paper_inference.route_for(project_id, project_path_value, "sigma_research_paper")
+    if native is not None and route is not None:
+        raise ProjectError("Managed native paper cannot mix registered execution authority.")
     if route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
@@ -12060,13 +12065,18 @@ async def _provider(
             headers = {"Authorization": "Bearer " + binding["token"]}
             if binding["mode"] == "chatgpt":
                 headers["Accept"] = "text/event-stream"
-            from sigma.provider_managed_legacy import current_native_selection
-
-            native = current_native_selection()
             if native is not None:
                 attempt = await native.claim_project_attempt(
                     binding, project_id, project_path_value, payload, 12000
                 )
+                if native.selected.kind == "chatgpt_sponsored" and (
+                    attempt is None
+                    or attempt.native_project_claim is None
+                    or attempt.native_funding != "sponsored"
+                    or attempt.native_claim is not None
+                ):
+                    attempt = None
+                    raise ProjectError("Managed native paper claim identity unavailable.")
             elif cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
                     raise ProjectError("Sponsored cloud inference is not configured.")
