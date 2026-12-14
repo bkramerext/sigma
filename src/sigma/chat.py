@@ -686,6 +686,8 @@ async def respond(
         output_cap=reserved_wire.output_cap if reserved_wire is not None else MAX_OUTPUT_TOKENS,
     )
     exact_body: bytes | None = None
+    if native_launch is not None:
+        exact_body = response_body(payload)
     if reserved_wire is not None:
         exact_body = response_body(payload)
         if ReservedSupervisorWire.from_payload(payload) != reserved_wire:
@@ -700,13 +702,12 @@ async def respond(
     text = ""
     response_data: Mapping[str, Any] | None = None
     try:
-        if native_launch is not None:
-            # The trusted claim rechecks the frozen credential and saved selection
-            # under their writers. Subscription estimates are not hard wire bounds.
-            attempt = await native_launch.claim(payload, MAX_OUTPUT_TOKENS)
-            if (attempt is not None) != native_launch.sponsored:
-                raise ProjectError("Managed native chat funding claim changed.")
-        elif cloud_research.billing_enabled() and not is_personal and not external_session_billing:
+        if (
+            native_launch is None
+            and cloud_research.billing_enabled()
+            and not is_personal
+            and not external_session_billing
+        ):
             workspace = cloud_research._ledger_workspace()
             if workspace is None:
                 raise ProjectError("The sponsored chat workspace is unavailable.")
@@ -739,6 +740,21 @@ async def respond(
             from sigma.login_activity import require_execution_access
 
             require_execution_access()
+            if native_launch is not None:
+                # Claim immediately before direct transport. A native estimate
+                # is not a hard wire bound. Never invoke the ambient worker path.
+                attempt = await native_launch.claim(payload, MAX_OUTPUT_TOKENS)
+                if (
+                    attempt is None
+                    or attempt.native_claim is None
+                    or attempt.model != model
+                    or attempt.dispatched
+                    or attempt.settled
+                ):
+                    # An unverified handle must not be used for settlement.
+                    attempt = None
+                    raise ProjectError("Managed native claim identity unavailable.")
+                attempt.dispatched = True
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(
