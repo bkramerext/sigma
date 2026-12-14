@@ -678,6 +678,25 @@ async def _convert_text(
                 "model": config["model"],
                 "reasoning_effort": config["reasoning_effort"],
             }
+            def verify_source():
+                latest_view = inspect_project(path)
+                latest = resolve_source()
+                if (
+                    latest_view.project.id != view.project.id
+                    or latest["source_digest"] != source["source_digest"]
+                    or latest["source_format"] != source_format
+                    or latest_view.project.title != view.project.title
+                    or latest_view.project.research_mode != view.project.research_mode
+                ):
+                    raise ProjectError(
+                        "Source changed during conversion; source text was kept."
+                    )
+
+            def verify_checkpoint():
+                verify_source()
+                if text_conversion_requests.read(view.project.id, operation_id) != marker:
+                    raise ProjectError("Conversion reservation changed.")
+
             if managed:
                 from sigma import project_collaboration
 
@@ -707,32 +726,11 @@ async def _convert_text(
                     "input_sha256": digest(context),
                 }
 
-                def verify_source():
-                    latest_view = inspect_project(path)
-                    latest = resolve_source()
-                    if (
-                        latest_view.project.id != view.project.id
-                        or latest["source_digest"] != source["source_digest"]
-                        or latest["source_format"] != source_format
-                        or latest_view.project.title != view.project.title
-                        or latest_view.project.research_mode != view.project.research_mode
-                    ):
-                        raise ProjectError(
-                            "Source changed during conversion; source text was kept."
-                        )
-
                 replay = text_conversion_requests.reserve(
                     path, operation_id, marker, verify_source, native=native is not None
                 )
                 if replay is not None:
                     return replay
-
-                def verify_checkpoint():
-                    verify_source()
-                    if (
-                        text_conversion_requests.read(view.project.id, operation_id) != marker
-                    ):
-                        raise ProjectError("Conversion reservation changed.")
 
                 cached = source.get(target_format)
                 cache_origin = (
