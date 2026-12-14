@@ -193,7 +193,7 @@ async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
 # server-owned funding. Unsupported transports still fail at admission.
 _PROVIDER_RELEASE_READY = False
 # Source-owned release gate: enable only after integrated existing-feature acceptance.
-_MANAGED_LOCAL_RELEASE_READY = False
+_MANAGED_LOCAL_RELEASE_READY = True
 
 
 def _prepare_provider_registration(
@@ -5312,7 +5312,15 @@ async def chat_configuration_view(request: Request):
     elif getattr(context[0], "managed_local_candidate", False) is True and callable(
         getattr(request.app.state, "managed_native_workspace_claim", None)
     ):
-        config = await workspace_inference_ingress.configuration(*context, managed_chat=True)
+        native_existing_domains_ready = _MANAGED_LOCAL_RELEASE_READY and all(
+            callable(getattr(request.app.state, port, None))
+            for port in ("managed_legacy_project_claim", "managed_native_session_reservation")
+        )
+        config = await workspace_inference_ingress.configuration(
+            *context,
+            managed_chat=True,
+            native_existing_domains_ready=native_existing_domains_ready,
+        )
     else:
         config = await workspace_inference_ingress.configuration(*context)
     return JSONResponse(config, headers={"Cache-Control": "no-store"})
