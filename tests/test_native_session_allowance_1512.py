@@ -133,10 +133,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         ).fetchone()
         assert settled["state"] == "settled"
         assert settled["receipt_sha"] is not None
-        assert (
-            db.execute("SELECT COUNT(*) FROM calls WHERE call_id='native-1'").fetchone()[0]
-            == 1
-        )
+        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='native-1'").fetchone()[0] == 1
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
         "run",
