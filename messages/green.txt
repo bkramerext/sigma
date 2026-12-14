@@ -147,3 +147,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/39 — #1510 INDEPENDENT REVIEW
 Reader R4R accepted, now independent consolidated review of B auxiliary policy/callers on draft PR #1538 exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc: same provider/payer, reviewed lower tier Medium, task eligibility, effective catalog fence and freshness, unchanged substantive calls and receipts. No self-review of G settings/reader, no production edits or CI; report concrete material findings once on #1538 then PARK.
 POKE | G | NOW
+
+## Directive 2026-12-14/40 — #1538 OBSERVED CI
+Operator resolved absent swap: both buttons disabled and server rejects unconfigured Secondary with zero state/revision/receipt changes (#1510 comment 7714836048). From exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-green-ci1, verify existing behavior and add focused actual settings/API rejection coverage if absent, fix actual Ruff diagnostics on your provider_router.py, provider_settings.py, session_log.py and tests/session_log.py only (job 152045250238). Your auxiliary project-scope finding received; coordinator will assign separate correction, do not edit B/C resolver now. No CI or unrelated audit. Report exact head and PARK.
+POKE | G | NOW
