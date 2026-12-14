@@ -25,7 +25,7 @@ from sigma.provider_routing import (
     catalog_dto,
     inventory_dto,
 )
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import PMTSlot, ProviderSettings
 
 _PREFIX = "/api/ai/providers"
 
@@ -36,6 +36,7 @@ class SelectBody(BaseModel):
     expected_revision: str = Field(min_length=1, max_length=128)
     connection_id: str | None = Field(min_length=1, max_length=128)
     model_selection_enabled: bool = True
+    slot: PMTSlot = "primary"
 
 
 class PreferenceBody(BaseModel):
@@ -44,6 +45,17 @@ class PreferenceBody(BaseModel):
     expected_revision: str = Field(min_length=1, max_length=128)
     model_id: str = Field(min_length=1, max_length=512)
     thinking_id: str = Field(min_length=1, max_length=128)
+    slot: PMTSlot = "primary"
+
+
+class SwapBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: str = Field(min_length=36, max_length=36)
+    expected_revision: str = Field(min_length=1, max_length=128)
+    primary_connection_id: str = Field(min_length=1, max_length=128)
+    secondary_connection_id: str = Field(min_length=1, max_length=128)
+    primary_preference_revision: str = Field(min_length=1, max_length=128)
+    secondary_preference_revision: str = Field(min_length=1, max_length=128)
 
 
 @dataclass(frozen=True)
@@ -151,8 +163,15 @@ def _authorized(snapshot: ProviderSnapshot) -> dict[str, Kind]:
     }
 
 
-def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: ProviderSnapshot):
-    saved = store.initialize(session.owner, legacy_explicit_kind=snapshot.legacy_explicit_kind)
+def _inventory(
+    store: ProviderSettings,
+    session: VerifiedSession,
+    snapshot: ProviderSnapshot,
+    *,
+    slot: PMTSlot = "primary",
+):
+    primary = store.initialize(session.owner, legacy_explicit_kind=snapshot.legacy_explicit_kind)
+    saved = primary if slot == "primary" else store.selection(session.owner, slot=slot)
     requested = saved.requested
     if saved.unresolved_legacy is not None:
         # A legacy explicit choice without a proven current connection is
@@ -184,6 +203,14 @@ def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: Prov
         result["explicit_selection"] = True
     if not saved.model_selection_enabled:
         result.update(mode="browse", effective_connection_id=None, unavailable_reason="browse_only")
+    elif slot == "secondary" and requested is None:
+        # Absence is distinct from a configured connection that is unavailable.
+        # Only the role resolver may resolve the absent slot to Primary.
+        result.update(
+            mode="explicit",
+            effective_connection_id=None,
+            unavailable_reason="secondary_unconfigured",
+        )
     elif store.explicit_only and requested is None:
         result.update(
             mode="explicit", effective_connection_id=None, unavailable_reason="selection_required"
@@ -354,6 +381,21 @@ def make_provider_router(
         async with request_snapshot(session, None) as snapshot:
             _check(session, snapshot)
             result = _inventory(store, session, snapshot)
+            secondary = _inventory(store, session, snapshot, slot="secondary")
+            # Two independently captured reads must describe the same saved
+            # selection revision; never publish a mixed pre/post-swap pair.
+            if secondary["revision"] != result["revision"]:
+                raise HTTPException(409, "Provider settings changed.")
+            result["secondary"] = {
+                key: secondary[key]
+                for key in ("requested_connection_id", "effective_connection_id")
+            }
+            result["secondary"]["configured"] = secondary["requested_connection_id"] is not None
+            result["secondary"]["unavailable_reason"] = secondary.get("unavailable_reason")
+            for connection in result["connections"]:
+                # Compatibility discriminator remains internal transport data.
+                # Sponsorship is read-only, server-derived metadata.
+                connection["sponsored"] = connection["provider"] == "chatgpt_sponsored"
             if getattr(request.app.state, "provider_registration_enabled", False) is True:
                 result["provider_ui_version"] = 1
             if store.explicit_only:
@@ -388,6 +430,69 @@ def make_provider_router(
                     connection_id=body.connection_id,
                     verified_connections=_authorized(snapshot),
                     model_selection_enabled=body.model_selection_enabled,
+                    slot=body.slot,
+                )
+            except ValueError:
+                raise HTTPException(400, "Conflicting operation identity.") from None
+            except RuntimeError:
+                raise HTTPException(503, "Provider operation capacity unavailable.") from None
+            if receipt.get("error_code") == "stale_revision":
+                response.status_code = 409
+            return receipt
+
+    @router.post(_PREFIX + "/swap")
+    async def swap(request: Request, response: Response, body: SwapBody):
+        response.headers["Cache-Control"] = "no-store"
+        session = _verified(request)
+        operation_id = _operation_id(body.operation_id)
+        request_snapshot = for_request(request, session)
+
+        def verified_pair(snapshot: ProviderSnapshot, identifier: str, slot: PMTSlot):
+            if identifier not in _authorized(snapshot) or snapshot.scope is None:
+                return False
+            _check(session, snapshot, identifier)
+            preference = store.preference(session.owner, identifier, slot=slot)
+            catalog = catalog_dto(
+                scope=snapshot.scope,
+                revision=preference.revision,
+                models=snapshot.models,
+                selected_model_id=preference.model_id,
+                selected_thinking_id=preference.thinking_id,
+                require_streaming=False,
+            )
+            return any(
+                row["id"] == preference.model_id
+                and row["availability"] == "available"
+                and any(item["id"] == preference.thinking_id for item in row["efforts"])
+                for row in catalog["models"]
+            )
+
+        # Do not nest two credential/role fences (the auth DB writer is not
+        # reentrant). Validate each saved pair, then CAS both slot revisions
+        # under the final verified role/catalog snapshot. This is intent only;
+        # subsequent dispatch revalidates the actual credential and payer.
+        async with request_snapshot(session, body.primary_connection_id) as snapshot:
+            _check(session, snapshot)
+            first = verified_pair(snapshot, body.primary_connection_id, "primary")
+        async with request_snapshot(session, body.secondary_connection_id) as snapshot:
+            _check(session, snapshot)
+            second = verified_pair(snapshot, body.secondary_connection_id, "secondary")
+            authorized = _authorized(snapshot)
+            if body.primary_connection_id == body.secondary_connection_id:
+                first = verified_pair(snapshot, body.primary_connection_id, "primary")
+            if not first or not second:
+                authorized = {}
+            try:
+                receipt = store.swap(
+                    session.owner,
+                    session.generation,
+                    operation_id,
+                    expected_revision=body.expected_revision,
+                    primary_connection_id=body.primary_connection_id,
+                    secondary_connection_id=body.secondary_connection_id,
+                    primary_preference_revision=body.primary_preference_revision,
+                    secondary_preference_revision=body.secondary_preference_revision,
+                    verified_connections=authorized,
                 )
             except ValueError:
                 raise HTTPException(400, "Conflicting operation identity.") from None
@@ -398,12 +503,14 @@ def make_provider_router(
             return receipt
 
     @router.get(_PREFIX + "/{connection_id}/models")
-    async def models(request: Request, response: Response, connection_id: str):
+    async def models(
+        request: Request, response: Response, connection_id: str, slot: PMTSlot = "primary"
+    ):
         response.headers["Cache-Control"] = "no-store"
         session = _verified(request)
         async with for_request(request, session)(session, connection_id) as snapshot:
             _check(session, snapshot, connection_id)
-            preference = store.preference(session.owner, connection_id)
+            preference = store.preference(session.owner, connection_id, slot=slot)
             assert snapshot.scope is not None
             return catalog_dto(
                 scope=snapshot.scope,
@@ -455,6 +562,7 @@ def make_provider_router(
                     current_scope=snapshot.scope,
                     capability=pair[0],
                     evidence=pair[1],
+                    slot=body.slot,
                 )
             except ValueError:
                 raise HTTPException(400, "Conflicting operation identity.") from None
