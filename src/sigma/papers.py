@@ -12174,8 +12174,12 @@ async def _provider(
                 execution_budget = getattr(native, "execution_budget", None)
                 if auxiliary_job is not None or execution_budget is not None:
                     if auxiliary_job is None or execution_budget is None:
-                        raise ProjectError("Managed native paper auxiliary authority is incomplete.")
-                    from sigma.paper_native_attempt import claim_native_paper_attempt
+                        raise ProjectError(
+                            "Managed native paper auxiliary authority is incomplete."
+                        )
+                    from sigma.paper_native_attempt import (
+                        claim_native_paper_attempt,
+                    )
 
                     attempt = await claim_native_paper_attempt(
                         native,
@@ -12191,11 +12195,15 @@ async def _provider(
                     # exists. A prior native/registered attempt must use its
                     # original job and receipt authority, never a detached
                     # project claim or a second payer.
-                    from sigma.provider_managed_legacy import require_unfunded_native_paper
+                    from sigma.provider_managed_legacy import (
+                        require_unfunded_native_paper,
+                    )
 
                     run_id = _paper_run_id.get()
                     if run_id is None:
-                        raise ProjectError("Managed native paper execution identity is unavailable.")
+                        raise ProjectError(
+                            "Managed native paper execution identity is unavailable."
+                        )
                     require_unfunded_native_paper(native, run_id)
                     attempt = await native.claim_project_attempt(
                         binding, project_id, project_path_value, payload, 12000
