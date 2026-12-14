@@ -160,3 +160,7 @@ PARK | R
 ## Directive 2026-12-14/41 — #1538 ACTIVE WORK RESUMPTION
 Pick up a disjoint focused acceptance/review lane: inspect current #1538 and C 38e2f7ef mixed native allowance claim accounting. Write/reconcile only tests for the native→registered→native path, zero-dollar Personal versus sponsored metered claims, unknown native hold blocks next registered dispatch, and no fake provider_attempts_v1 bounds. Coordinate with C; do not modify production scheduler or existing CI fixtures. Use a fresh branch from current integration head when published; otherwise make a focused test-only branch from C exact head and publish. Report tests actually executed, not just authored. No CI/main merge.
 POKE | R | NOW
+
+## Directive 2026-12-14/42 — #1538 NEXT CANDIDATE
+R test-only branch output is not yet reported. Take current C latest exact aab5992601af318438b24cc22fbbca5324c771ea; inspect tests/test_native_session_allowance_1512.py and tests/test_bounded_mixed_research_1512.py, run/test only if environment is actually available; add disjoint tests for concurrency/idempotency and unknown hold preventing subsequent registered send, Personal zero-dollar calls vs Sponsored metered claim settlement, slot-specific PMT refresh. If test runner cannot be invoked in connector-only environment, publish exact additional test fixtures and explicitly mark unexecuted. Do not alter C scheduler implementation. Report exact branch/head.
+POKE | R | NOW
