@@ -229,7 +229,7 @@ class NativeLegacySelection:
         if (
             self.execution is None or self.execution.kind != "paper"
             or self.auxiliary_claim_port is None or job.kind != "paper"
-            or job.project_id != self.project_id or job.locator != self.path
+            or job.project_id != self.project_id or job.operation_id != self.execution.run_id
             or payload.get("model") != selected.model
             or payload.get("reasoning") != {"effort": selected.effort}
             or payload.get("stream") is not True or "max_output_tokens" in payload
@@ -237,6 +237,8 @@ class NativeLegacySelection:
             raise projects.ProjectError("Managed native paper auxiliary claim unavailable.")
         fresh_context = await self.verify_context(context)
         locator = execution_locator(browser, self.path)
+        if job.locator != locator:
+            raise projects.ProjectError("Original paper project locator changed.")
         writer = (
             sponsored_plan_credential_fence(browser)
             if selected.kind == "chatgpt_sponsored" else credential_fence(browser, "chatgpt")
