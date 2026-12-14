@@ -389,7 +389,22 @@ class ContinuationGateTests(unittest.TestCase):
                 root_lookup.assert_called_once_with(
                     session_id="current-session", project_id="project"
                 )
+                require_clean_attempt_history(copied, report_workspace_id="original-workspace")
+                root_lookup.assert_called_with(
+                    session_id="current-session",
+                    project_id="project",
+                    required_workspace_id="original-workspace",
+                )
+                # Simulate the original ledger's same-snapshot scope denial,
+                # without changing the portability gate's default authority.
                 root_lookup.return_value = None
+                with self.assertRaisesRegex(ProjectError, "unresolved original"):
+                    require_clean_attempt_history(copied, report_workspace_id="foreign-workspace")
+                root_lookup.assert_called_with(
+                    session_id="current-session",
+                    project_id="project",
+                    required_workspace_id="foreign-workspace",
+                )
                 with self.assertRaisesRegex(ProjectError, "unresolved original"):
                     require_clean_attempt_history(copied)
             self.assertEqual(copied, copy_before)
