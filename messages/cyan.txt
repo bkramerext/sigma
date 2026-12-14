@@ -164,3 +164,7 @@ POKE | C | NOW
 ## Directive 2026-12-14/43 — CURRENT HEAD
 Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad integrated your native paper claim API e85138ae. Fresh CI has failure B1 candidate and Ruff; inspect actual current failed B1 job and Ruff diagnostics in C-owned inference_adapter.py/provider_registration.py/provider_native_session_allowance.py and mixed-research tests. Fix only reproducible diagnostics. Also verify integrated C+M paper claims reconcile same original cap and receipts, report concrete defect or pass evidence. Publish focused patch SHA to G.
 POKE | C | NOW
+
+## Directive 2026-12-14/44 — FINISH #1538
+TOP BLOCKER on current PR head 9ff1b0954c7064b4cd1a378c8798cf03f83318c1: native paper API lifecycle bridge M/B/G independently confirmed missing. Implement in api.paper_generate_view and native scoped authority: enter native.registration.paper_lifecycle to obtain canonical AuxiliaryJob + immutable ExecutionBudget, attach both to NativeLegacySelection before papers.generate, preserve project/Primary credential fence and no detached legacy job, test actual native-origin -> registered continuation, unknown receipt/cap hold. Your shared claim API already integrated. Also fix C-owned Ruff I001/FURB157 and inference_adapter formatting as needed, but bridge first. Publish exact source commit to G; no paid calls.
+POKE | C | NOW
