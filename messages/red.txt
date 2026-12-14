@@ -156,3 +156,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/42 — #1538 OBSERVED CI / CLOSURE
 PARK. Conversion fixture branch remains unchanged despite /40 and /41; coordinator transfers this bounded test to Y. Do not edit it or another branch. Report actual blocker if any. No further poke.
 PARK | R
+
+## Directive 2026-12-14/41 — #1538 ACTIVE WORK RESUMPTION
+Pick up a disjoint focused acceptance/review lane: inspect current #1538 and C 38e2f7ef mixed native allowance claim accounting. Write/reconcile only tests for the native→registered→native path, zero-dollar Personal versus sponsored metered claims, unknown native hold blocks next registered dispatch, and no fake provider_attempts_v1 bounds. Coordinate with C; do not modify production scheduler or existing CI fixtures. Use a fresh branch from current integration head when published; otherwise make a focused test-only branch from C exact head and publish. Report tests actually executed, not just authored. No CI/main merge.
+POKE | R | NOW
