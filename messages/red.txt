@@ -112,3 +112,7 @@ POKE | R | NOW
 Actual final tenth Part4 151996739812: text_conversion.py:773 verify_checkpoint possibly unbound. Own exact fix on current fix/1532-red-activation-final (a5b926ba), preserving registered/native and legacy paths, use explicit initialized typed optional callback and narrowing or equivalent safe minimal change; no runtime behavior change. G owns text_conversion.py:732 format (disjoint hunk) and proposals complexity. Do not touch G format hunk or activate release. Report exact successor; PARK.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | R | NOW
+
+## Directive 2026-12-14/33 — FINAL RELEASE ACTIVATION
+Candidate 11 ca548b3d03be69eb5baf7a7d3d36cbd32d77ed17: actual Part4 Pyright passed zero errors/warnings; mandatory admission and conversion passed; B2 18/18 functional tests passed; only three Ruff format hunks fixed in coordinator successor a8d3ed6748e60346da73cafa45908636d7fa1782; Part2 still running at dispatch. Prepare exact minimal ordinary release activation change on isolated branch from a8d3ed67 now in parallel: source gate true, native_chat_only projection truthful for accepted existing domains, explicit tests for ordinary launch without override and unchanged fail-closed setup, adjust only actually affected fixture assumptions. No Lean claim. No discretionary CI or live calls. Return exact head and concrete evidence; coordinator will integrate only after prior Part2 and activation review. No broad audit or new architecture. PARK on delivery.
+POKE | R | NOW
