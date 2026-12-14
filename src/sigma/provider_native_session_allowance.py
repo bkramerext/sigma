@@ -179,7 +179,7 @@ class NativeSessionAllowanceAuthority:
                     "metered", ledger._ceiling_units(budget.cost_limit),
                     budget.call_limit, budget.token_limit,
                 )
-                or _read_frozen_input_policy(db, owner, run)[1] is not None
+                or _read_frozen_input_policy(db, owner, run) != (True, None)
             ):
                 raise ProjectError("Original ordinary Session allowance is unavailable.")
             # All prior native/registered attempts remain on the same logical job.
