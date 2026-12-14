@@ -421,10 +421,14 @@ def complete(
                 or pending["result"] is not None
                 or (
                     _native_mode(pending) == 1
-                    and (paid or cache_origin is not None or marker["target"] != marker["source_format"])
+                    and (
+                        paid or cache_origin is not None or marker["target"] != marker["source_format"]
+                    )
                 )
             ):
                 raise ProjectError("Conversion request reservation changed.")
+            if _native_mode(pending) == 1:
+                _require_no_registered_claim(db, marker)
             if paid:
                 from sigma.text_views import valid_conversion_provenance
 
@@ -581,9 +585,8 @@ def _verify_saved_result(db, marker, row):
     receipt = json.loads(row["native_receipt"])
     if (
         not isinstance(receipt, dict)
-        or set(receipt) != {
-            "funding", "claim", "settlement_sha", "usage", "wire_sha256", "response_sha256"
-        }
+        or set(receipt)
+        != {"funding", "claim", "settlement_sha", "usage", "wire_sha256", "response_sha256"}
         or receipt["funding"] not in ("personal", "sponsored")
         or row["paid"] != int(receipt["funding"] == "sponsored")
         or any(
@@ -627,9 +630,17 @@ def replay_completed(path, operation_id, authored, verify_source):
                 marker = json.loads(row["marker"])
                 _marker(marker)
                 original = {
-                    key: value for key, value in marker.items()
-                    if key not in (
-                        "operation_id", "attempt_id", "status", "connection_id", "family", "model", "effort"
+                    key: value
+                    for key, value in marker.items()
+                    if key
+                    not in (
+                        "operation_id",
+                        "attempt_id",
+                        "status",
+                        "connection_id",
+                        "family",
+                        "model",
+                        "effort",
                     )
                 }
                 if marker["operation_id"] != operation_id or original != authored:
@@ -693,6 +704,34 @@ def complete_native(
         or hashlib.sha256(authored_input[0]["content"].encode()).hexdigest() != marker["input_sha256"]
     ):
         raise ProjectError("Native conversion authored input changed.")
+    # Reuse the existing conversion's schema and Markdown normalization.
+    # The receipt must describe the actual accepted body, not arbitrary text
+    # supplied by a publisher after a successful but unrelated response.
+    from sigma.text_conversion import Converted, _unwrap_redundant_numeric_math
+
+    try:
+        authored = json.loads(authored_input[0]["content"])
+        if (
+            authored["source_format"] != marker["source_format"]
+            or authored["target_format"] != marker["target"]
+            or hashlib.sha256(authored["text"].encode()).hexdigest() != marker["source_digest"]
+        ):
+            raise ProjectError("Native conversion source changed.")
+        parts = [
+            part
+            for item in raw.get("output", [])
+            if item.get("type") == "message"
+            for part in item.get("content", [])
+        ]
+        texts = [part["text"] for part in parts if part.get("type") == "output_text"]
+        if len(texts) != 1 or any(part.get("type") == "refusal" for part in parts):
+            raise ProjectError("Native conversion terminal output unavailable.")
+        converted = Converted.model_validate_json(texts[0])
+        expected_body = converted.body
+        if marker["target"] == "markdown":
+            expected_body = _unwrap_redundant_numeric_math(expected_body, authored["text"])
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        raise ProjectError("Native conversion terminal output invalid.") from exc
     funding = "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
     with project_write_lock(path), role_fence(browser):
         _check_owner(path, marker)
@@ -730,7 +769,12 @@ def complete_native(
                     payload,
                     8000,
                     json.dumps(
-                        [workspace.workspace_id, marker["project_id"], marker["locator"], asdict(native.execution)],
+                        [
+                            workspace.workspace_id,
+                            marker["project_id"],
+                            marker["locator"],
+                            asdict(native.execution),
+                        ],
                         sort_keys=True,
                         separators=(",", ":"),
                         default=str,
@@ -762,7 +806,12 @@ def complete_native(
             result = mutate()
             verify_source()
             _validate_result(marker, result, False)
-            if _provenance(marker, result) != provenance:
+            body = result["body"] if "body" in result else result[marker["target"]]["body"]
+            if (
+                _provenance(marker, result) != provenance
+                or body != expected_body
+                or ("body" in result and result["warnings"] != converted.warnings)
+            ):
                 raise ProjectError("Native conversion result attribution changed.")
             encoded = _encode(result)
             result_sha = hashlib.sha256(encoded.encode()).hexdigest()

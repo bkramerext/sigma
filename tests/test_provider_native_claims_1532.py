@@ -1,5 +1,6 @@
 """Offline native allowance and immutable settlement; no provider dispatch."""
 
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -10,7 +11,14 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from sigma import chat_supervisor, cloud_auth, cloud_research, cloud_workspaces, projects
+from sigma import (
+    chat_supervisor,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    projects,
+    text_conversion_requests,
+)
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole
@@ -758,3 +766,154 @@ class NativeClaimsTests(unittest.TestCase):
             require_native_session_reservation(self.live, personal, session_id, uuid4().hex)
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(self.calls(), [("unknown", 0.1, 100)])
+
+    def test_native_conversion_journal_original_receipt_and_replay(self):
+        proof, payload = self._project_claim_fixture()
+        context = json.dumps(
+            {"source_format": "plain", "target_format": "markdown", "text": "Fixture source"}
+        )
+        payload = {**payload, "input": [{"role": "user", "content": context}]}
+        authority = Mock()
+        authority.browser = BrowserAuthority("owner", "generation", "fixture")
+        authority.project_id = proof.project_id
+        authority.path = proof.path
+        raw = {
+            "status": "completed",
+            "model": self.selected.model,
+            "usage": {"input_tokens": 12, "output_tokens": 3},
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": json.dumps({"body": "Fixture result", "warnings": []}),
+                        }
+                    ],
+                }
+            ],
+        }
+        with (
+            patch.object(cloud_workspaces, "current", return_value=self.quota.workspace),
+            patch.object(text_conversion_requests, "project_write_lock", return_value=nullcontext()),
+            patch.object(text_conversion_requests, "_check_owner"),
+            patch("sigma.provider_lifecycle.role_fence", return_value=nullcontext(self.live)),
+            patch(
+                "sigma.provider_managed_legacy.current_native_selection", return_value=authority
+            ),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
+            patch("sigma.provider_native_claims.current_project_admission") as current,
+            patch("sigma.research_sessions._estimate_cost", return_value=0.02),
+        ):
+            for kind in ("chatgpt_sponsored", "chatgpt"):
+                with self.subTest(kind=kind):
+                    selected = replace(self.selected, kind=kind)
+                    operation_id = uuid4().hex
+                    execution = ExecutionIdentity("text_conversion", operation_id)
+                    current.return_value = replace(proof, execution=execution)
+                    authority.execution, authority.selected = execution, selected
+                    marker = {
+                        "operation_id": operation_id,
+                        "attempt_id": uuid4().hex,
+                        "status": "pending",
+                        "creator": "creator",
+                        "owner": "owner",
+                        "locator": proof.locator,
+                        "project_id": proof.project_id,
+                        "connection_id": selected.connection_id,
+                        "family": "openai",
+                        "model": selected.model,
+                        "effort": selected.effort,
+                        "scope": "session-transcript",
+                        "strategy_id": None,
+                        "session_id": "session",
+                        "field_path": "field",
+                        "qa_id": None,
+                        "target": "markdown",
+                        "source_format": "plain",
+                        "source_digest": hashlib.sha256(b"Fixture source").hexdigest(),
+                        "input_sha256": hashlib.sha256(context.encode()).hexdigest(),
+                    }
+                    authored = {
+                        key: value
+                        for key, value in marker.items()
+                        if key
+                        not in (
+                            "operation_id",
+                            "attempt_id",
+                            "status",
+                            "connection_id",
+                            "family",
+                            "model",
+                            "effort",
+                        )
+                    }
+                    verify = Mock()
+                    self.assertIsNone(
+                        text_conversion_requests.reserve(
+                            proof.path, operation_id, marker, verify, native=True
+                        )
+                    )
+                    with self.assertRaises(ProjectError):
+                        text_conversion_requests.reserve(proof.path, operation_id, marker, verify)
+                    with self.assertRaises(ProjectError):
+                        text_conversion_requests.replay_completed(
+                            proof.path, operation_id, authored, verify
+                        )
+                    attempt = reserve_legacy_project_attempt(
+                        self.live, selected, proof.project_id, proof.path, payload, 8000
+                    )
+                    if attempt is not None:
+                        attempt.dispatched = True
+                        cloud_research.settle_provider_attempt(attempt, raw)
+                        cloud_research.finish_provider_attempt(attempt)
+                    provenance = {
+                        "provider": "openai",
+                        "model": selected.model,
+                        "reasoning_effort": selected.effort,
+                    }
+                    result = {
+                        "body": "Fixture result",
+                        "warnings": [],
+                        "source_digest": marker["source_digest"],
+                        "provenance": provenance,
+                    }
+                    publish = Mock(return_value=result)
+                    self.assertEqual(
+                        text_conversion_requests.complete_native(
+                            proof.path,
+                            marker,
+                            publish,
+                            verify,
+                            attempt=attempt,
+                            raw=raw,
+                            payload=payload,
+                            provenance=provenance,
+                        ),
+                        result,
+                    )
+                    before = self.path.read_bytes()
+                    with patch.object(cloud_research, "_PROCESS_EPOCH", "historical-replay"):
+                        self.assertEqual(
+                            text_conversion_requests.replay_completed(
+                                proof.path, operation_id, authored, verify
+                            ),
+                            result,
+                        )
+                    self.assertEqual(self.path.read_bytes(), before)
+                    publish.assert_called_once_with()
+                    with self.assertRaises(ProjectError):
+                        text_conversion_requests.replay_completed(
+                            proof.path, operation_id, {**authored, "scope": "project"}, verify
+                        )
+                    with cloud_research._transaction() as db:
+                        db.execute(
+                            "UPDATE registered_text_conversion_v1 SET native_receipt_sha='bad' "
+                            "WHERE operation_id=?",
+                            (operation_id,),
+                        )
+                    with self.assertRaises(ProjectError):
+                        text_conversion_requests.replay_completed(
+                            proof.path, operation_id, authored, verify
+                        )
+            self.assertEqual(self.calls(), [("usage_estimated", 0.02, 15)])
