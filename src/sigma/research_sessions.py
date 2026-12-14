@@ -9151,10 +9151,13 @@ def _require_current_local_backend() -> None:
 
 @asynccontextmanager
 async def _native_compiler_dispatch_check(
-    native: NativeLegacySelection | None, credential: Mapping[str, Any]
+    native: NativeLegacySelection | None,
+    credential: Mapping[str, Any],
+    session_id: str,
+    attempt_id: str,
 ) -> AsyncIterator[None]:
     if native is not None:
-        await native.verify_context(credential)
+        await native.require_session_reservation(credential, session_id, attempt_id)
     yield
 
 
@@ -12022,11 +12025,15 @@ async def _call_provider(
             raise rq_bounded_admission.BoundedDispatchDenied(str(exc)) from exc
         personal_raw = None
     else:
-        personal_raw = await model_dispatch.private_response_if_selected(
-            credential,
-            payload,
-            timeout_seconds=timeout_seconds,
-            request_id=request_id.replace("-", ""),
+        personal_raw = (
+            None
+            if native is not None
+            else await model_dispatch.private_response_if_selected(
+                credential,
+                payload,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id.replace("-", ""),
+            )
         )
     if personal_raw is not None:
         raw = personal_raw
@@ -12039,6 +12046,10 @@ async def _call_provider(
         }
         if credential["mode"] == "chatgpt":
             headers["Accept"] = "text/event-stream"
+        if native is not None:
+            if not isinstance(step_id, str) or not step_id:
+                raise ProjectError("Managed native role reservation is missing.")
+            await native.require_session_reservation(credential, record["id"], step_id)
         async with (
             asyncio.timeout(timeout_seconds),
             httpx.AsyncClient(
@@ -22084,6 +22095,8 @@ async def _portfolio_supervisor_call(
                 if reserved_wire is not None
                 else {}
             )
+            if native is not None:
+                wire_kwargs["native_session_id"] = session_id
             async with asyncio.timeout(
                 _call_timeout_seconds(record) if reserved_wire is not None else None
             ):
@@ -24129,11 +24142,15 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             if native is not None:
                 await native.verify_context(credential)
             provider_started = _provider_attempt_clock()
-            personal_raw = await model_dispatch.private_response_if_selected(
-                credential,
-                payload,
-                timeout_seconds=timeout_seconds,
-                request_id=attempt_id.replace("-", ""),
+            personal_raw = (
+                None
+                if native is not None
+                else await model_dispatch.private_response_if_selected(
+                    credential,
+                    payload,
+                    timeout_seconds=timeout_seconds,
+                    request_id=attempt_id.replace("-", ""),
+                )
             )
         if personal_raw is not None:
             raw = personal_raw
@@ -24148,7 +24165,7 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                 headers["Accept"] = "text/event-stream"
             async with (
                 _portfolio_global_gate(session_id),
-                _native_compiler_dispatch_check(native, credential),
+                _native_compiler_dispatch_check(native, credential, session_id, attempt_id),
                 observed_timeout(timeout_seconds),
                 httpx.AsyncClient(
                     timeout=timeout_seconds, follow_redirects=False, trust_env=False
