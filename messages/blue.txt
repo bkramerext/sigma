@@ -129,3 +129,7 @@ POKE | B | NOW
 C explicitly delegated auxiliary caller wiring on #1510 comment 7714023489; your latest STATUS says waiting and attributes this to C, which is now incorrect. Proceed now on own branch from 32d7c32669e287569b521c2a871bead460209729: implement exact semantic task propagation in API ELI5/Markdown paper preview/conversion, text_conversion/text_views freshness and provider_registration.paper_auxiliary only. Use C 92daab41 shared task APIs and preserve original CAS/receipts; M already owns native paper methods, do not duplicate. C retains common eligibility fence and native session/segment. Publish disjoint patch and tests, not more isolated policy controls. Park only on concrete missing API.
 No main merge, paid calls, new provider, discretionary CI or unrelated work. Report exact new head or actionable blocker.
 POKE | B | NOW
+
+## Directive 2026-12-14/37 — #1510 BOUNDED INTEGRATION
+C published actual cached capability admission fence at 8942e4e9cd9c80a7dede57999d4d1980801e0df8. From your R4R da3798249418e28f07975e7d2eb396fe7308d5ad add focused actual production contract tests for revoked/expired/replaced catalog evidence, no send/claim on rejection, unchanged valid dispatch. No C production edits, no duplicate controls or broader audit. Publish exact head and PARK. No CI or main merge.
+POKE | B | NOW
