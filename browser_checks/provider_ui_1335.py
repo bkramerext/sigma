@@ -427,9 +427,10 @@ with sync_playwright() as playwright:
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     geometry = startup_dialog.evaluate(
         """d => {
-          const account = [...d.querySelectorAll('.model-provider-inline')].find(
-            row => row.firstElementChild?.textContent === 'ChatGPT account');
-          const children = [...account.children].map(x => x.getBoundingClientRect());
+          const provider = [...d.querySelectorAll('.model-provider-inline')].find(
+            row => row.firstElementChild?.textContent === 'Provider');
+          if (!provider) throw new Error('Provider row missing');
+          const children = [...provider.children].map(x => x.getBoundingClientRect());
           const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
           return {centers: children.map(r => r.top + r.height / 2),
                   dropdown: p.width, dialog: d.clientWidth};
@@ -439,8 +440,12 @@ with sync_playwright() as playwright:
     assert max(geometry["centers"]) - min(geometry["centers"]) < 5, geometry
     assert geometry["dropdown"] < geometry["dialog"] * 0.8, geometry
     bounds = startup_dialog.bounding_box()
-    assert bounds and bounds["height"] < 350, bounds
+    # Approved fixed-height centered dialog; the provider row contains
+    # the label, compact selector and account action.
+    assert bounds and abs(bounds["height"] - 460) < 5, bounds
+    assert abs(bounds["width"] - 520) < 5, bounds
     assert abs(bounds["y"] + bounds["height"] / 2 - 425) < 5, bounds
+    assert abs(bounds["x"] + bounds["width"] / 2 - 640) < 5, bounds
     startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
     # Real no-auth local backend, not an intercepted master response.
     # The isolated fixture has a synthetic API key; no upstream calls.
@@ -485,19 +490,33 @@ with sync_playwright() as playwright:
     expect(
         startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
     ).to_be_visible()
-    expect(startup_dialog.get_by_text("Google account", exact=True)).to_be_visible()
-    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_visible()
+    expect(startup_provider).to_have_attribute("data-value", "gemini")
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
-    expect(startup_dialog.get_by_text("ChatGPT account", exact=True)).to_be_visible()
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
     expect(
         startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))
     ).to_have_count(0)
     expect(startup_provider).to_be_enabled()
-    assert page.request.get(master_url).json()["enabled"] is False
+    # An unverified draft does not pause or switch the existing payer.
+    assert page.request.get(master_url).json() == restored.json()
     expect(page.get_by_role("dialog", name=re.compile("Connect to ChatGPT"))).to_have_count(0)
+    # Only explicit None pauses access. Exercise the real endpoint before
+    # the subsequent stale-admission and verified-account scenarios.
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
+        )
+    ) as paused_response:
+        startup_provider.click()
+        page.get_by_role("option", name="None", exact=True).click()
+    assert paused_response.value.ok, paused_response.value.text()
+    expect(startup_provider).to_have_attribute("data-value", "none")
+    expect(startup_provider).to_be_enabled()
+    assert page.request.get(master_url).json()["enabled"] is False
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
 
@@ -550,8 +569,8 @@ with sync_playwright() as playwright:
     page.reload()
     expect(startup_pill).to_be_visible()
     startup_pill.click()
-    # The prior unverified selection persisted a server-side pause. A new
-    # dialog must start in browse-only, not silently enable model access.
+    # Explicit None persisted a server-side pause. A new dialog must
+    # start in browse-only, not silently enable model access.
     expect(startup_provider).to_have_attribute("data-value", "none")
     expect(startup_provider).to_be_enabled()
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_have_count(0)
@@ -559,32 +578,25 @@ with sync_playwright() as playwright:
     assert paused["enabled"] is False
     # Explicitly resume selection in the UI; unverified Personal remains
     # fenced until authorization and successful server enable.
-    with page.expect_response(
-        lambda response: (
-            response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
-        )
-    ) as resumed:
-        startup_provider.click()
-        page.get_by_role("option", name="ChatGPT", exact=True).click()
-    assert resumed.value.ok, resumed.value.text()
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_provider).to_be_enabled()
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     saved_pending = page.request.get(master_url).json()
-    assert saved_pending["enabled"] is False
-    assert saved_pending["revision"] != paused["revision"]
+    assert saved_pending == paused, saved_pending
     assert not personal_calls
     # Window A has an unverified draft and a cached disabled admission
     # revision. Window B re-enables the real server setting independently.
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
-    expect(startup_dialog.get_by_text("Google account", exact=True)).to_be_visible()
+    expect(startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))).to_be_visible()
     expect(startup_provider).to_have_attribute("data-value", "gemini")
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
-    expect(startup_dialog.get_by_text("ChatGPT account", exact=True)).to_be_visible()
+    expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     paused = page.request.get(master_url).json()
     assert paused["enabled"] is False
@@ -604,7 +616,8 @@ with sync_playwright() as playwright:
                 and response.request.method == "POST"
             )
         ) as stale_pause:
-            startup_dialog.get_by_role("button", name="Connect", exact=True).click()
+            startup_provider.click()
+            page.get_by_role("option", name="None", exact=True).click()
         assert stale_pause.value.status == 409, stale_pause.value.text()
         expect(startup_dialog.get_by_role("alert")).to_contain_text(
             "Model selection could not be confirmed"
@@ -1023,10 +1036,10 @@ with sync_playwright() as playwright:
     provider.click()
     options = page.get_by_role("listbox", name="Provider", exact=True)
     assert options.get_by_role("option").all_text_contents() == [
-        "None",
-        "ChatGPT",
         "ChatGPT Sponsored",
+        "ChatGPT",
         "Gemini",
+        "None",
     ]
     options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     expect(dialog.get_by_text(re.compile("SIGMA-sponsored inference"))).to_be_visible()
@@ -1034,15 +1047,18 @@ with sync_playwright() as playwright:
     expect(provider).to_be_enabled()
     assert state["selected"] == sponsored["connection_id"]
     expect(dialog).to_be_visible()
+    saved_revision = str(state["revision"])
+    draft_select_count = count("providers/select")
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
-    expect(dialog.get_by_text("Google account", exact=True)).to_be_visible()
+    expect(provider).to_have_attribute("data-value", "gemini")
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
-    assert state["model_selection_enabled"] is False
-    assert inventory()["effective_connection_id"] is None
+    assert state["model_selection_enabled"] is True
+    assert inventory()["effective_connection_id"] == sponsored["connection_id"]
+    assert str(state["revision"]) == saved_revision
+    assert count("providers/select") == draft_select_count
     # A separate window shares the synthetic registered authority. Its
-    # successful selection must make A's cached disabled revision stale.
-    paused_revision = str(state["revision"])
+    # successful selection must make A's cached revision stale.
     old_starts = count("gemini/start")
     old_commits = count("gemini/commit-selection")
     other = page.context.new_page()
@@ -1060,13 +1076,13 @@ with sync_playwright() as playwright:
             }""",
             {
                 "operation_id": str(uuid4()),
-                "expected_revision": paused_revision,
+                "expected_revision": saved_revision,
                 "connection_id": sponsored["connection_id"],
                 "model_selection_enabled": True,
             },
         )
         assert reply["status"] == 200, reply
-        assert state["model_selection_enabled"] and str(state["revision"]) != paused_revision
+        assert state["model_selection_enabled"] and str(state["revision"]) != saved_revision
         newer_revision = state["revision"]
         with page.expect_response(
             lambda response: (
@@ -1074,7 +1090,8 @@ with sync_playwright() as playwright:
                 and response.request.method == "POST"
             )
         ) as stale_pause:
-            dialog.get_by_role("button", name="Connect", exact=True).click()
+            provider.click()
+            options.get_by_role("option", name="None", exact=True).click()
         assert stale_pause.value.status == 409, stale_pause.value.text()
         expect(dialog.get_by_role("alert")).to_have_count(1)
         expect(dialog.get_by_role("alert")).to_have_text(
@@ -1096,7 +1113,7 @@ with sync_playwright() as playwright:
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
-    assert inventory()["effective_connection_id"] is None
+    assert inventory()["effective_connection_id"] == sponsored["connection_id"]
     state["scenario"] = "multiple"
     dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(dialog.get_by_text("fixture-b@example.invalid", exact=True)).to_be_visible()
@@ -1110,7 +1127,7 @@ with sync_playwright() as playwright:
     field.fill("denied-project")
     expect(dialog.get_by_role("alert")).to_contain_text("Project access could not be verified")
     assert count("gemini/commit-selection") == 0
-    assert inventory()["effective_connection_id"] is None
+    assert inventory()["effective_connection_id"] == sponsored["connection_id"]
     before = count("providers/select")
     old_confirm = count("gemini/confirm")
     field.fill("manual-project")
@@ -1124,8 +1141,8 @@ with sync_playwright() as playwright:
     expect(dialog).to_have_count(0)
     expect(gemini_pill).to_be_visible()
     expect(model).to_contain_text("Fixture Gemini")
-    # Changing to an already authorized provider applies live. Changing the
-    # account pauses dispatch until the newly authorized grant commits.
+    # Changing to an already authorized provider applies live. Changing
+    # the account preserves the payer until the new grant commits.
     gemini_pill.click()
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
