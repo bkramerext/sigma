@@ -316,7 +316,7 @@ async def _managed_native_project_authority(
     path: str,
     project_id: str,
     expected_binding: str | None,
-    kind: Literal["session", "paper", "score", "eli5", "preview", "research_qa"],
+    kind: Literal["session", "paper", "score", "eli5", "preview", "research_qa", "proposal", "agentic"],
     run_id: str,
 ) -> "NativeLegacySelection | None":
     """Select the existing native project handler without changing legacy settings."""
@@ -4020,6 +4020,23 @@ async def _registered_proposal_preview(
 
     @asynccontextmanager
     async def lifecycle(path: str, project_id: str, operation: str, owner: str):
+        from sigma.provider_managed_legacy import use_native_selection
+
+        native = await _managed_native_project_authority(
+            request,
+            (registration, browser),
+            path=path,
+            project_id=project_id,
+            expected_binding=body.expected_binding,
+            kind="preview",
+            run_id=operation,
+        )
+        if native is not None:
+            if body.expected_mode != _registered_expected_mode(native.selected):
+                raise ProjectError("AI account or billing mode changed before admission.")
+            with use_native_selection(native):
+                yield None
+            return
         selection = await _registered_research_selection(registration, browser, project_id, path)
         if (
             selection.connection_id != body.expected_binding
@@ -4114,6 +4131,24 @@ async def strategy_inference_view(body: ProposalRequest, request: Request):
             # The domain calls this only for a new reserved logical mutation.
             # Terminal replay and accepted candidate recovery need neither a
             # current selection nor a new funded job.
+            from sigma.provider_managed_legacy import use_native_selection
+
+            native = await _managed_native_project_authority(
+                request,
+                registered,
+                path=path,
+                project_id=project_id,
+                expected_binding=body.expected_binding,
+                kind="proposal",
+                run_id=operation,
+            )
+            if native is not None:
+                if body.expected_mode != _registered_expected_mode(native.selected):
+                    raise ProjectError("AI account or billing mode changed before admission.")
+                memory_guard.require_capacity()
+                with use_native_selection(native):
+                    yield None
+                return
             selection = await _registered_research_selection(
                 registration, browser, project_id, path
             )
@@ -4267,6 +4302,32 @@ async def proposal_config(
             raise ProjectError("Registered AI configuration requires a project.")
         registration, browser = registered
         view = await run_in_threadpool(inspect_project, path)
+        if getattr(registration, "managed_local_candidate", False) is True:
+            selected = await registration.managed_launch_selection(browser)
+            if registration.managed_launch_route(selected) != "registered":
+                # Eligibility is not execution or a hard output bound. Do not
+                # expose the native credential identity to the browser.
+                available = request is not None and callable(
+                    getattr(request.app.state, "managed_legacy_project_claim", None)
+                )
+                available = available and purpose != "markdown"
+                return {
+                    "provider": selected.family,
+                    "mode": _registered_expected_mode(selected),
+                    "binding": selected.connection_id,
+                    "project_id": view.project.id,
+                    "model": selected.model,
+                    "reasoning_effort": selected.effort,
+                    "available": available,
+                    "message": (
+                        "Selected native model is eligible; execution requires its original allowance."
+                        if available
+                        else "Native execution for this purpose is not available."
+                    ),
+                    "connection": {"status": "connected", "guidance": "Verified selection."},
+                    "timeout_seconds": proposals.TIMEOUT_SECONDS,
+                    "max_context_characters": proposals.MAX_CONTEXT,
+                }
         selected = await _registered_research_selection(
             registration, browser, view.project.id, view.path
         )
@@ -4380,9 +4441,35 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
 
     from sigma.agentic import AgenticRunScope
 
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
     run_scope: AgenticRunScope | None = None
-    if registered is None:
+    native = None
+    if registered is not None:
+        if not body.expected_project_id or not body.expected_binding:
+            raise ProjectError(
+                "Strategy generation requires the current project and AI connection."
+            )
+        # This server-owned identifier is the actual agentic evidence/run ID,
+        # not a separate synthetic allowance job identity.
+        native = await _managed_native_project_authority(
+            request,
+            registered,
+            path=body.path,
+            project_id=body.expected_project_id,
+            expected_binding=body.expected_binding,
+            kind="agentic",
+            run_id=uuid4().hex,
+        )
+    if native is not None:
+        if body.expected_mode is not None and body.expected_mode != _registered_expected_mode(
+            native.selected
+        ):
+            raise ProjectError("AI account or billing mode changed before admission.")
+        memory_guard.require_capacity()
+        body = body.model_copy(update={"path": native.path})
+    elif registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -4435,19 +4522,20 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
         run_scope = funded_run
 
     async def stream():
-        events = agentic_events(
-            body.path,
-            body.seed,
-            body.expected_binding,
-            body.expected_project_id,
-            admitted_run_scope=run_scope,
-        )
-        try:
-            async for event in events:
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-        finally:
-            with CancelScope(shield=True):
-                await events.aclose()
+        with use_native_selection(native) if native is not None else nullcontext():
+            events = agentic_events(
+                body.path,
+                body.seed,
+                body.expected_binding,
+                body.expected_project_id,
+                admitted_run_scope=run_scope,
+            )
+            try:
+                async for event in events:
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            finally:
+                with CancelScope(shield=True):
+                    await events.aclose()
 
     iterator = stream()
 
