@@ -67,6 +67,7 @@ class ExecutionBudget:
     cost_limit: Decimal | None
     cost_scope: Literal["all_provider", "metered"]
     limits: Limits
+    cumulative_input_limit: int | None = None
 
     def auxiliary_budget(
         self,

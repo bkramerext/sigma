@@ -62,10 +62,14 @@ def _fresh_budget(
     tokens = calls * per_call_tokens
     if not quota.unlimited_admin:
         tokens = min(tokens, quota.user_token_budget)
-    user_input = settings.get("maximum_input_tokens_per_session")
-    if operation == "research" and user_input is not None:
-        # Combined-token ledger cannot independently enforce an input-only
-        # ceiling; bounding the combined sum by it is conservative.
+    user_input = (
+        settings.get("maximum_input_tokens_per_session") if operation == "research" else None
+    )
+    if user_input is not None:
+        if type(user_input) is not int or not 0 < user_input <= 2**63 - 1:
+            raise projects.ProjectError("Invalid ordinary cumulative input cap.")
+        # Preserve the existing combined envelope until the separate cap
+        # is verified end to end on all registered research routes.
         tokens = min(tokens, user_input)
     user_cost = settings.get("maximum_estimated_cost_usd")
     scope: Literal["metered", "all_provider"] = "metered" if user_cost is None else "all_provider"
@@ -79,10 +83,12 @@ def _fresh_budget(
         cost = Decimal(cloud_research._ceiling_units(cost)) / cloud_research.USD_UNITS
     if tokens < 1 or cost <= 0:
         raise projects.ProjectError("Ordinary execution funding is unavailable.")
-    return ExecutionBudget(calls, tokens, cost, scope, limits)
+    return ExecutionBudget(calls, tokens, cost, scope, limits, cumulative_input_limit=user_input)
 
 
-def _restore_cap(row, limits: Limits) -> ExecutionBudget:
+def _restore_cap(
+    row, limits: Limits, *, cumulative_input_limit: int | None = None
+) -> ExecutionBudget:
     if row is None:
         raise projects.ProjectError("Original registered budget is unavailable.")
     calls, tokens, scope, units = tuple(row)
@@ -99,7 +105,9 @@ def _restore_cap(row, limits: Limits) -> ExecutionBudget:
     with localcontext() as context:
         context.prec = 80
         cost = Decimal(units) / cloud_research.USD_UNITS
-    return ExecutionBudget(calls, tokens, cost, scope, limits)
+    return ExecutionBudget(
+        calls, tokens, cost, scope, limits, cumulative_input_limit=cumulative_input_limit
+    )
 
 
 def _table(db, name: str) -> bool:
@@ -107,6 +115,21 @@ def _table(db, name: str) -> bool:
         db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
         is not None
     )
+
+
+def _saved_input_cap(db, workspace_id: str, job_id: str) -> int | None:
+    if not _table(db, "provider_job_input_caps_v1"):
+        return None
+    row = db.execute(
+        "SELECT input_limit FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
+        (workspace_id, job_id),
+    ).fetchone()
+    if row is None:
+        return None
+    limit = row[0]
+    if type(limit) is not int or not 0 < limit <= 2**63 - 1:
+        raise projects.ProjectError("Original cumulative input cap requires reconciliation.")
+    return limit
 
 
 def _existing_research(db, browser, workspace_id, identity, limits):
@@ -121,6 +144,7 @@ def _existing_research(db, browser, workspace_id, identity, limits):
             (workspace_id, identity[0]),
         ).fetchone(),
         limits,
+        cumulative_input_limit=_saved_input_cap(db, workspace_id, identity[0]),
     )
 
 

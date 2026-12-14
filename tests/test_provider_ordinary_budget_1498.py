@@ -33,6 +33,7 @@ class OrdinaryBudgetTests(unittest.TestCase):
         self.assertEqual(budget.cost_scope, "all_provider")
         self.assertEqual(budget.cost_limit, Decimal("0.25"))
         self.assertEqual(budget.token_limit, 4096)
+        self.assertEqual(budget.cumulative_input_limit, 4096)
 
     def test_common_limit_is_not_provider_fallback(self):
         common = ProviderLimitError("gemini", "operation_cap", "Operation limit")

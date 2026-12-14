@@ -155,6 +155,25 @@ class AdmissionTests(unittest.TestCase):
         reserve_intent(self.wire(loser), loser.attempt_id, policy)
         self.assertEqual(self.rows(loser.attempt_id)[0]["state"], "intent")
 
+    def test_reopened_input_cap_and_conflicting_receipt(self):
+        from sigma.provider_ordinary_budget import _saved_input_cap
+
+        policy = replace(self.policy, cumulative_input_limit=180)
+        reserve_intent(self.wire(), "claim", policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        finish_intent(self.binding, receipt, "claim")
+        with self.transaction() as db:
+            saved_limit = _saved_input_cap(db, "workspace", "job")
+            self.assertIsNone(_saved_input_cap(db, "other-workspace", "job"))
+        self.assertEqual(saved_limit, 180)
+        finish_intent(self.binding, replace(receipt, usage=UsageObservation(41, 20, 0, 0)), "claim")
+        second = replace(self.binding, attempt_id="second")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "receipt conflict"):
+            reserve_intent(
+                self.wire(second), "second", replace(policy, cumulative_input_limit=saved_limit)
+            )
+        self.assertEqual(self.rows()[0]["conflict"], 1)
+
     def test_cumulative_input_rejects_retroactive_caps(self):
         reserve_intent(self.wire(), "original", self.policy)
         second = replace(self.binding, attempt_id="second")
