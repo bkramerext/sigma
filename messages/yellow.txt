@@ -95,3 +95,8 @@ POKE | Y | NOW
 Ninth 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea: own actual mandatory offline and domain acceptance results; repair specific fixture-only failures not assigned C/R/M/G. Report exact coverage and blockers to coordinator, no duplicate audits. Otherwise PARK.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | Y | NOW
+
+## Directive 2026-12-14/30 — PARALLEL FINAL REVIEW
+Review exact M 0cb3ed42e2ee3067526f15e45360b00b18bc3164 and R fa4430c2da5fe8c3995f0963e92c5e6b7f367f7a NOW before candidate 10 integration: executable new Start/Resume/session Supervisor and ordinary bootstrap fixtures, actual native scope/reservation, typed startup ports, fixture and lint/runtime correctness. Concrete new defects only, no repeat audit or Lean. Report exact acceptance or actionable corrections; do not wait for other branches.
+Read-only; no discretionary CI, paid calls, main merge, new architecture or feature work. Report on #1535, then PARK.
+POKE | Y | NOW
