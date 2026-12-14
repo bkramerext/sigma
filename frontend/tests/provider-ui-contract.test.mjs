@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -142,4 +142,10 @@ test('session fence honors caller abort and keeps prior effect activation retire
   await assert.rejects(fence.run(caller.signal, async () => { called = true; }), { name: 'AbortError' });
   assert.equal(called, false);
   assert.equal(await fence.run(undefined, async () => 'current'), 'current');
+});
+
+test('Gemini disconnect binds the confirmed inventory revision only for registered execution', () => {
+  assert.deepEqual(geminiDisconnectBody('connection', 'inventory-r1', true), { connection_id: 'connection', expected_revision: 'inventory-r1' });
+  assert.deepEqual(geminiDisconnectBody('connection', 'inventory-r1', false), { connection_id: 'connection' });
+  assert.throws(() => geminiDisconnectBody('connection', '', true), /inventory revision/);
 });

@@ -9,7 +9,7 @@ import type { Inventory } from '../src/provider-ui-contract';
 type Context = NonNullable<ReturnType<typeof useProviderUI>>;
 type Pending = {
   path: string; method: string; signal: AbortSignal | null; body: Record<string, unknown>;
-  respond: (body: unknown) => void;
+  respond: (body: unknown, status?: number) => void;
 };
 const requests: Pending[] = [];
 const originalFetch = window.fetch;
@@ -101,7 +101,7 @@ async function run() {
     // exist on the wire. The production client must independently fence it.
     return new Promise<Response>(resolve => requests.push({
       path, method: init?.method ?? 'GET', signal: init?.signal ?? null, body,
-      respond: value => resolve(new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })),
+      respond: (value, status = 200) => resolve(new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })),
     }));
   };
   render(a);
@@ -165,10 +165,60 @@ async function run() {
   assert(sessionStorage.getItem(journalKey(d)) === null, 'Confirmed replacement receipt not cleared');
   assert(JSON.parse(sessionStorage.getItem(journalKey(b)) ?? 'null')?.id === bId, 'Old B journal lost');
   assert(JSON.parse(sessionStorage.getItem(journalKey(c)) ?? 'null')?.id === cId, 'Old C journal lost');
+  // Reconnect from explicit None, then reject a stale disconnect without
+  // changing selection. The server's durable receipt, not 409 alone, settles it.
+  const reconnected = { ...inventory('D reconnected'), revision: 'inventory-r2' };
+  const disconnected = { ...reconnected, effective_connection_id: null,
+    connections: [{ ...reconnected.connections[0], availability: 'unavailable' as const }] };
+  const mutate = (action: (signal: AbortSignal) => Promise<unknown>) =>
+    context().mutate(action).then(() => 'resolved', () => 'rejected');
+  const reconnect = mutate(signal => context().transport.commitGemini!('verified-pending', 'fixture-project', 'same-revision', signal));
+  const reconnectPost = await next('/api/ai/gemini/commit-selection', 'POST');
+  const reconnectId = operationId(reconnectPost, d);
+  assert(reconnectPost.body.expected_revision === 'same-revision', 'Reconnect lost selection revision');
+  reconnectPost.respond({});
+  (await next('/api/ai/providers/operations/' + reconnectId)).respond({ operation_id: reconnectId, status: 'applied', connection_id: 'same-connection' });
+  (await next('/api/ai/providers')).respond(reconnected);
+  (await next('/api/ai/providers')).respond(reconnected);
+  assert(await reconnect === 'resolved', 'Reconnect failed');
+  await until(() => context().inventory?.revision === 'inventory-r2', 'Reconnect revision not published');
+
+  const staleDisconnect = mutate(signal => context().transport.disconnectGemini('same-connection', 'same-revision', signal));
+  const stalePost = await next('/api/ai/gemini/disconnect', 'POST');
+  const staleId = operationId(stalePost, d);
+  assert(stalePost.body.expected_revision === 'same-revision' && stalePost.body.connection_id === 'same-connection', 'Disconnect did not preserve confirmed revision');
+  stalePost.respond({ operation_id: staleId, status: 'rejected', error_code: 'stale_revision' }, 409);
+  (await next('/api/ai/gemini/operations/' + staleId)).respond({ operation_id: staleId, status: 'rejected', error_code: 'stale_revision' });
+  (await next('/api/ai/providers')).respond(reconnected);
+  assert(await staleDisconnect === 'rejected', 'Stale disconnect was accepted');
+  assert(sessionStorage.getItem(journalKey(d)) === null, 'Terminal rejected receipt did not settle journal');
+  assert(context().inventory?.effective_connection_id === 'same-connection', 'Stale disconnect changed selection');
+
+  const disconnect = mutate(signal => context().transport.disconnectGemini('same-connection', 'inventory-r2', signal));
+  const disconnectPost = await next('/api/ai/gemini/disconnect', 'POST');
+  const disconnectId = operationId(disconnectPost, d);
+  assert(disconnectPost.body.expected_revision === 'inventory-r2', 'Current inventory revision missing');
+  disconnectPost.respond({});
+  (await next('/api/ai/gemini/operations/' + disconnectId)).respond({ operation_id: disconnectId, status: 'applied', connection_id: 'same-connection' });
+  (await next('/api/ai/providers')).respond(disconnected);
+  (await next('/api/ai/providers')).respond(disconnected);
+  assert(await disconnect === 'resolved', 'Current disconnect failed');
+  await until(() => context().inventory?.effective_connection_id === null && !context().busy, 'Disconnected state not published');
+  assert(context().inventory?.requested_connection_id === 'same-connection', 'Disconnect silently selected a replacement');
+
+  // A legacy pre-upgrade journal contains only the opaque operation ID and
+  // route kind. Reconcile it by GET; never replay or upgrade its POST body.
+  const legacyOperation = '12345678-1234-4123-8123-123456789abc';
+  sessionStorage.setItem(journalKey(d), JSON.stringify({ id: legacyOperation, kind: 'gemini' }));
+  const refresh = context().refresh();
+  (await next('/api/ai/gemini/operations/' + legacyOperation)).respond({ operation_id: legacyOperation, status: 'applied' });
+  (await next('/api/ai/providers')).respond(disconnected);
+  await refresh;
+  assert(sessionStorage.getItem(journalKey(d)) === null, 'Old receipt not reconciled');
   assert(requests.length === 0 && mounts === 1, 'Unexpected request or application remount');
 }
 void run().then(() => {
-  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation and explicit None';
+  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect and legacy receipt reconciliation';
   result.dataset.status = 'pass';
 }).catch(error => {
   result.textContent = 'FAIL: ' + String(error);

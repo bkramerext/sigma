@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, type ProviderSessionFence } from './provider-session-fence';
-import { type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
+import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
@@ -132,7 +132,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   }
   return { pending, reconcile, execute };
 }
-function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence): ProviderUiTransport {
+function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean): ProviderUiTransport {
 const request = sessionRequest(fence);
 const post = (path: string, body: object, signal?: AbortSignal) => request(path, signal, 'POST', body);
 async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
@@ -228,9 +228,9 @@ return {
     const result = await post('gemini/cancel', kind === 'pending' ? { pending_id: id } : { attempt_id: id });
     if (!record(result) || result.cancelled !== true) throw new ProviderRequestError();
   },
-  async disconnectGemini(connectionId, _revision, signal) {
-    await journal.execute('gemini', 'gemini/disconnect', { connection_id: connectionId }, signal);
-    return inventory(signal);
+  async disconnectGemini(connectionId, revision, signal) {
+    await journal.execute('gemini', 'gemini/disconnect', geminiDisconnectBody(connectionId, revision, registeredDisconnect), signal);
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
   async catalog(connectionId, signal) {
     return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models', signal), connectionId);
@@ -266,13 +266,14 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
     fence: createProviderSessionFence(),
     active: null as AbortController | null,
     mutation: null as AbortController | null,
-  }), [sessionGeneration, enabled, supported]);
+  }), [sessionGeneration, enabled, supported, registrationReady, capability]);
   const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable', session.fence), [sessionGeneration, session]);
-  const transport = useMemo(() => createProviderTransport(journal, session.fence), [journal, session]);
+  const registeredDisconnect = capability === 2 && registrationReady === true;
+  const transport = useMemo(() => createProviderTransport(journal, session.fence, registeredDisconnect), [journal, session, registeredDisconnect]);
   // Independent setup receipts cannot be confused with earlier registered
   // provider selection receipts. Never journal an unverified browser.
   const geminiSetupTransport = useMemo(() => sessionGeneration
-    ? createProviderTransport(createOperationJournal(sessionGeneration + '.gemini-setup', session.fence), session.fence)
+    ? createProviderTransport(createOperationJournal(sessionGeneration + '.gemini-setup', session.fence), session.fence, false)
     : undefined, [sessionGeneration, session]);
   const legacy = capability !== 2 && (!enabled || capability === undefined);
   const initialState = useMemo(() => ({ session, inventory: null as Inventory | null, stale: true, busy: false, uncertain: false }), [session]);

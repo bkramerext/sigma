@@ -31,6 +31,12 @@ export function dialogInitialConnection(inventory: Inventory): Connection | unde
 export function isUnchangedProviderDraft(inventory: Inventory, enabled: boolean, kind: ProviderKind, next: ProviderKind, active: boolean): boolean {
   return active ? enabled && next === kind : !enabled && inventory.mode === 'browse';
 }
+/** Registered disconnects are selection-revision fenced; legacy setup is not.
+ * The operation ID is added once by the existing durable journal. */
+export function geminiDisconnectBody(connectionId: string, revision: string, registered: boolean): { connection_id: string; expected_revision?: string } {
+  if (registered && !revision) throw new Error('Current provider inventory revision is required');
+  return registered ? { connection_id: connectionId, expected_revision: revision } : { connection_id: connectionId };
+}
 export type ProjectDiscovery = {
   pending_id: string; account_label: string; projects: { project_id: string; label: string }[];
   discovery_status: 'ready' | 'empty' | 'discovery_denied' | 'truncated' | 'error';
