@@ -679,10 +679,6 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             "model": selected.model,
             "reasoning_effort": selected.effort,
         }
-        select_sources = rs.select_method_sources
-
-        def offline_sources(*args, **kwargs):
-            return select_sources(*args, **{**kwargs, "fetch_content": False})
 
         with (
             patch.dict(
@@ -697,7 +693,10 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(cloud_auth, "local_sponsored_principal", return_value=None),
             patch.object(NativeLegacySelection, "resolve", return_value=self.credential),
             patch.object(rs, "configuration", return_value=configuration),
-            patch.object(rs, "select_method_sources", side_effect=offline_sources),
+            patch(
+                "sigma.research_reference_content._read_remote",
+                side_effect=OSError("Offline fixture: reference unavailable"),
+            ),
             patch.object(rs, "_require_current_local_backend"),
             patch.object(rs, "execution_capabilities", return_value=[]),
             patch("sigma.memory_guard.require_capacity"),
