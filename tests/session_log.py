@@ -2231,8 +2231,9 @@ if __name__ == "__main__":
 def test_versioned_brainstorm_reader_export_and_recorded_pmt():
     from sigma.provider_pmt import PMT, format_pmt
 
-    pmt = PMT("openai", "gpt-6.2", "high", True)
-    expected = format_pmt(pmt)
+    pmt = PMT("openai", "gpt-6.1-sol", "high", True)
+    expected = "ChatGPT:Sol:High"
+    assert format_pmt(pmt) == expected
     message = "**Substantive idea.** Test the boundary case."
     session = {
         "steps": [
@@ -2297,8 +2298,7 @@ def test_versioned_brainstorm_reader_export_and_recorded_pmt():
     assert "### AI #2" in export
     assert export.count(message) == 1
     assert "Raw event #2" not in export
-    if expected is not None:
-        assert expected in export
+    assert expected in export
     conversion_sources: dict[int, str] = {}
     session_log.transcript_markdown_export(
         events, [], {}, "Project", rows, conversion_sources=conversion_sources
