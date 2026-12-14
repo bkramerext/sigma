@@ -71,8 +71,9 @@ class ManagedNativeQAScope(unittest.IsolatedAsyncioTestCase):
             patch.object(api, "_research_qa_tasks", {}),
             patch.object(api.memory_guard, "require_capacity"),
             patch.object(api.memory_guard, "track_task"),
-            patch.object(project_collaboration, "collaborator_identity", return_value="alice")
-            as identity,
+            patch.object(
+                project_collaboration, "collaborator_identity", return_value="alice"
+            ) as identity,
         ):
             task = asyncio.create_task(api.research_qa_answer(body, request))
             try:

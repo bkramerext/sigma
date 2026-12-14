@@ -36,8 +36,8 @@ from sigma.provider_managed_legacy import (
 )
 from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_registration import ExecutionBudget
-from sigma.provider_router import SelectedProvider
 from sigma.provider_resolver import RouteResolver
+from sigma.provider_router import SelectedProvider
 
 
 class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
@@ -155,7 +155,7 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             self.assertNotIn("max_output_tokens", wire)
             self.assertEqual(estimate, 8000)
             claims.append(wire)
-            return None  # Personal has no Sponsored reservation.
+            # Personal has no Sponsored reservation.
 
         @asynccontextmanager
         async def lifecycle(candidate_path, candidate_project, request_id, owner):
