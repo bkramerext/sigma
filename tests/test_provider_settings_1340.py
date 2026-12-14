@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import ProviderSettings, SecondaryUnconfiguredError
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):
@@ -412,6 +412,32 @@ class DualPMTSettingsTests(unittest.TestCase):
             ).revision,
             "verified_connections": self.connections,
         }
+
+    def test_absent_secondary_swap_does_not_create_receipt(self):
+        self.select("first", "g")
+        self.save("primary-model", "g", "neon", "high")
+        before = self.store.selection("owner")
+        primary = self.store.preference("owner", "g")
+        secondary = self.store.preference("owner", "g", slot="secondary")
+        with self.assertRaises(SecondaryUnconfiguredError):
+            self.store.swap(
+                "owner",
+                "session",
+                "absent-swap",
+                expected_revision=before.revision,
+                primary_connection_id="g",
+                secondary_connection_id="g",
+                primary_preference_revision=primary.revision,
+                secondary_preference_revision=secondary.revision,
+                verified_connections=self.connections,
+            )
+        self.assertEqual(self.store.selection("owner"), before)
+        self.assertIsNone(self.store.selection("owner", slot="secondary").requested)
+        self.assertEqual(self.store.preference("owner", "g"), primary)
+        self.assertEqual(self.store.preference("owner", "g", slot="secondary"), secondary)
+        self.assertEqual(
+            self.store.operation_status("owner", "session", "absent-swap")["status"], "unknown"
+        )
 
     def test_same_connection_independent_pairs_and_atomic_swap(self):
         self.assertEqual(self.select("first", "g")["status"], "applied")
