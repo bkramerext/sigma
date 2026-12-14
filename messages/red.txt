@@ -87,3 +87,8 @@ POKE | R | NOW
 FINAL CLOSURE ONLY on 18f9f4f03076233f7bdfd07e9e7154bf4c53003f. Existing-feature ordinary startup: mount exact managed authority only when actual required native project and session ports available; integrate existing Q&A/proposal/conversion only insofar as they are current user-facing paths, no redesign. Coordinate C/M to finish existing native session dispatch. Fix actual CI and add minimal actual startup acceptance. No new architecture, no Lean. If cannot safely complete, report precise remaining blocker and STOP; do not start another initiative.
 No discretionary CI, paid calls, main merge, or new feature work. Exact evidence on #1535. Branch from exact sixth candidate; preserve old branches.
 POKE | R | NOW
+
+## Directive 2026-12-14/28 — ACTUAL LAUNCH AND EXECUTABLE ACCEPTANCE
+G still working on Q&A/proposal/conversion. You own remaining actual startup composition: branch fix/1532-red-activation from 8708e8ac18b020b6fa6eed4e530c5c270994e8da, install C exact existing native project/session ports, shared explicit scope, preserve no-Gemini/native-only launch, no diagnostic dependence. Coordinate G distinct API paths; do not overwrite active branch. Test real ordinary startup with mock transport/authority, existing native and Gemini choices, prior legacy regressions, no Lean. Do not enable incomplete normal launch until G paths and necessary caps/ACL checks integrated. Report exact code and remaining concrete failures, not design-only.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | R | NOW
