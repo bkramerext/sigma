@@ -610,6 +610,10 @@ AdaptiveSkeptic = create_model(
 
 
 def _role_schema_model(role: str, context: Mapping[str, Any]) -> type[BaseModel]:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return brainstorm_messages.BrainstormMessage
     iteration = context.get("adaptive_iteration")
     if isinstance(iteration, dict) and iteration.get("version") == ADAPTIVE_POLICY_VERSION:
         return AdaptiveInvestigator if role == "investigator" else AdaptiveSkeptic
@@ -4706,6 +4710,10 @@ def _research_schema(model: type[BaseModel], *, legacy_obligations: bool = True)
 
 def _inactive_role_lists(role: str, context: dict[str, Any]) -> set[str]:
     """Omit only procedures whose entire authorized input is absent."""
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return set()
     if "current_peer_access" not in context:
         return set()
     fields = {
@@ -4734,6 +4742,10 @@ def _role_wire_schema(
     schema = _research_schema(
         _role_schema_model(role, context), legacy_obligations=legacy_obligations
     )
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return schema
     inactive = _inactive_role_lists(role, context)
     if not context.get("literature_search_available"):
         definition = schema.get("$defs", {}).get("ContextRetrievalRequest", {})
@@ -4788,6 +4800,10 @@ def _normalize_inactive_role_lists(
 
 
 def _role_instructions(role: str, context: dict[str, Any]) -> str:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return brainstorm_messages.instructions(role)
     # Keep the established wire schema and pair-slot IDs; only change agent behavior.
     # In Brainstorm mode both participants investigate and challenge their own ideas.
     session_settings = context.get("session_settings")
@@ -11665,6 +11681,18 @@ def _validate_role_domain_response(
     normalization before validation, including inactive lists and legacy
     Skeptic obligation review shapes. This is not a new dispatch boundary.
     """
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        if (
+            not brainstorm_messages.enabled(record)
+            or schema_model is not brainstorm_messages.BrainstormMessage
+        ):
+            raise ProjectError("Brainstorm message protocol changed before acceptance.")
+        try:
+            return brainstorm_messages.BrainstormMessage.model_validate(data).model_dump()
+        except ValidationError as exc:
+            raise ProjectError(_research_schema_validation_reason(exc)) from exc
     ignored_reviews = 0
     if role == "skeptic":
         ignored_reviews = _obligation_review_shapes(data)
