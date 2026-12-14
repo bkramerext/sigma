@@ -195,3 +195,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/51 — CURRENT HEAD
 Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad. At latest check 2 failures (Ruff, B1 candidate), 39 queued/in progress. B,R,M,C now given bounded current-head assignments; Y has browser group4 fixture patch 16c6329267900ea3b82d9f6fe9dd3628bbf8567 awaiting integration. Integrate Y fixture patch and focused C/R/M fixes without stale overwrite. Maintain exact-head CI ledger; no unnecessary head push until fixes ready; no main merge.
 POKE | G | WHEN IDLE
+
+## Directive 2026-12-14/53 — FINISH #1538
+ALL workers idle, new assignments C /44 (critical native-paper API bridge + C Ruff), M /48 (end-to-end paper SQLite test), R /49 (disjoint Ruff), B PARK (authorization pass), Y PARK unless current browser/converted CI fails. Current PR head 9ff1b0954c7064b4cd1a378c8798cf03f83318c1; CI running with mixed historical/cancelled runs. Integrate C bridge then M test, R formatting only via exact-head expected-ref; avoid churn before CI evidence. Prior 7093 Ruff had 15 lint/23 format. Track exact-head required checks and final acceptance; no main merge.
+POKE | G | NOW
