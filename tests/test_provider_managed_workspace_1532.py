@@ -12,7 +12,13 @@ from uuid import uuid4
 
 import httpx
 
-from sigma import chat, cloud_research, provider_openai_authority, provider_registration
+from sigma import (
+    chat,
+    cloud_research,
+    provider_native_claims,
+    provider_openai_authority,
+    provider_registration,
+)
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_router import SelectedProvider
@@ -72,6 +78,9 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             ("missing_claim", personal),
             ("foreign_claim", sponsored),
             ("wrong_funding", personal),
+            ("unsettled", personal),
+            ("receipt_denied", sponsored),
+            ("receipt_changed", personal),
         ):
             with self.subTest(route=route):
                 reads = []
@@ -109,14 +118,16 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 )
                 claim = Mock(return_value=None if route == "missing_claim" else attempt)
 
-                async def native(*, selected=selected, **kwargs):
+                async def native(*, selected=selected, route=route, **kwargs):
                     launch = kwargs["native_launch"]
                     self.assertEqual(launch.credential, credential)
                     self.assertEqual(
                         (kwargs["model"], kwargs["reasoning_effort"]), ("model", "high")
                     )
                     self.assertEqual(launch.sponsored, selected.kind == "chatgpt_sponsored")
-                    await launch.claim({"model": "model"}, 1200)
+                    handle = await launch.claim({"model": "model"}, 1200)
+                    handle.dispatched = True
+                    handle.settled = route != "unsettled"
                     return "native"
 
                 selection = AsyncMock(return_value=selected)
@@ -126,6 +137,11 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     )
                 elif route == "stale":
                     selection.return_value = replace(selected, selection_revision="2")
+                completion = Mock(return_value={"text": "native"})
+                if route == "receipt_denied":
+                    completion.side_effect = ProjectError("Native receipt proof rejected.")
+                elif route == "receipt_changed":
+                    completion.return_value = {"text": "different"}
                 role = Mock(return_value=nullcontext(live))
                 if route == "denied":
                     role.side_effect = ProjectError("Provider authorization revoked.")
@@ -154,6 +170,9 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(
                         registration.store, "dispatch_fence", side_effect=selection_writer
                     ),
+                    patch.object(
+                        provider_native_claims, "complete_native_workspace", completion
+                    ),
                     patch.object(chat, "respond", side_effect=native) as respond,
                     patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
                 ):
@@ -175,6 +194,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         registered.assert_awaited_once()
                         respond.assert_not_awaited()
                         claim.assert_not_called()
+                        completion.assert_not_called()
                         self.assertEqual(reads, [])
                     elif route.startswith("native_"):
                         self.assertEqual(await invoke(), "native")
@@ -189,14 +209,30 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                             operation=operation,
                         )
                         self.assertEqual(reads, [selected.kind, selected.kind])
+                        completion.assert_called_once_with(
+                            browser, operation, attempt, text="native"
+                        )
                     else:
                         with self.assertRaises(ProjectError):
                             await invoke()
                         registered.assert_not_awaited()
-                        if route in ("missing_claim", "foreign_claim", "wrong_funding"):
+                        if route in (
+                            "missing_claim",
+                            "foreign_claim",
+                            "wrong_funding",
+                            "unsettled",
+                            "receipt_denied",
+                            "receipt_changed",
+                        ):
                             claim.assert_called_once()
                         else:
                             claim.assert_not_called()
+                        if route in ("receipt_denied", "receipt_changed"):
+                            completion.assert_called_once_with(
+                                browser, operation, attempt, text="native"
+                            )
+                        else:
+                            completion.assert_not_called()
                         if route in ("unavailable", "stale"):
                             respond.assert_not_awaited()
                             self.assertEqual(reads, [])
@@ -249,7 +285,8 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch.object(chat.httpx, "AsyncClient", return_value=client),
                     patch.object(
-                        chat, "models",
+                        chat,
+                        "models",
                         return_value={
                             "connection": {"status": "connected"},
                             "models": [{"id": model, "availability": "available"}],
@@ -257,15 +294,15 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     patch.object(chat, "completed", return_value=raw),
                     patch.object(login_activity, "require_execution_access"),
+                    patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
                     patch.object(
-                        chat, "auth_context", side_effect=AssertionError("ambient auth")
-                    ),
-                    patch.object(
-                        chat.model_dispatch, "private_response_if_selected",
+                        chat.model_dispatch,
+                        "private_response_if_selected",
                         side_effect=AssertionError("worker fallback"),
                     ),
                     patch.object(
-                        cloud_research, "start_provider_attempt",
+                        cloud_research,
+                        "start_provider_attempt",
                         side_effect=AssertionError("legacy reserve"),
                     ),
                     patch.object(cloud_research, "settle_provider_attempt") as settle,
@@ -285,6 +322,79 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(payloads), 1)
                 settle.assert_called_once_with(attempt, raw)
                 finish.assert_called_once_with(attempt)
+
+    async def test_native_chat_history_precedes_current_selection_and_registered_replay(self):
+        from sigma import api, provider_workspace_operations, workspace_inference_ingress
+
+        browser = BrowserAuthority("owner", "generation", "proof")
+        registration = Mock()
+        conversation = str(uuid4())
+        operation_id = str(uuid4())
+        operation = WorkspaceOperation(
+            "workspace", "chat_turn", operation_id, conversation, "a" * 64, "b" * 64
+        )
+        historical = {"text": "saved native result"}
+        for binding in (None, "other-payer"):
+            body = api.ChatTurnRequest(
+                operation_id=operation_id,
+                expected_binding=binding,
+                conversation_id=conversation,
+                speaker="ai_1",
+                messages=[{"speaker": "human", "text": "fixture"}],
+                model="gemini-fixture",
+                reasoning_effort="high",
+            )
+            with (
+                patch.object(
+                    api, "_provider_execution_context", return_value=(registration, browser)
+                ),
+                patch.object(
+                    workspace_inference_ingress, "operation_intent", return_value=operation
+                ) as intent,
+                patch.object(
+                    provider_native_claims, "replay_native_workspace", return_value=historical
+                ) as native_replay,
+                patch.object(provider_workspace_operations, "replay_workspace") as registered_replay,
+                patch.object(workspace_inference_ingress, "selection", new_callable=AsyncMock) as select,
+                patch.object(chat, "respond", new_callable=AsyncMock) as respond,
+            ):
+                response = await api.chat_turn_view(body, Mock())
+                events = [
+                    json.loads(chunk.removeprefix("data: "))
+                    async for chunk in response.body_iterator
+                    if isinstance(chunk, str) and chunk.startswith("data: ")
+                ]
+                self.assertEqual(events[-1], {"type": "complete", "text": historical["text"]})
+                intent.assert_called_once_with(
+                    browser,
+                    kind="chat_turn",
+                    operation_id=operation_id,
+                    resource_id=conversation,
+                    semantic_input=body.model_dump(),
+                )
+                native_replay.assert_called_once_with(
+                    browser, operation, resource_fence=nullcontext
+                )
+                registered_replay.assert_not_called()
+                select.assert_not_awaited()
+                respond.assert_not_awaited()
+                registration.managed_launch_selection.assert_not_called()
+
+        with (
+            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(workspace_inference_ingress, "operation_intent", return_value=operation),
+            patch.object(
+                provider_native_claims,
+                "replay_native_workspace",
+                side_effect=ProjectError("Native receipt unavailable."),
+            ),
+            patch.object(provider_workspace_operations, "replay_workspace") as registered_replay,
+            patch.object(workspace_inference_ingress, "selection", new_callable=AsyncMock) as select,
+        ):
+            with self.assertRaises(ProjectError):
+                await api.chat_turn_view(body, Mock())
+            registered_replay.assert_not_called()
+            select.assert_not_awaited()
 
     async def test_terminal_start_replay_needs_no_current_provider(self):
         from sigma import api, research_role_scheduler
