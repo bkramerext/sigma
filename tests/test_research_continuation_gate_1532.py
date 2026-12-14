@@ -9,6 +9,9 @@ from unittest.mock import patch
 from sigma.inference_adapter import UsageObservation
 from sigma.projects import ProjectError
 from sigma.research_continuation_gate import require_clean_attempt_history
+from sigma.research_history_lineage import history_origins, rekeyed_origin
+from sigma.research_admitted_compiler import _result_digest
+from sigma.research_admitted_curation import _digest
 from sigma.research_role_ingress import VERSION
 
 
@@ -124,14 +127,22 @@ class ContinuationGateTests(unittest.TestCase):
                 "session_id": "original-session",
             },
         }
-        with patch(
-            "sigma.provider_settlement_proof.read_original_run_attempts", create=True
-        ) as lookup:
+        with (
+            patch(
+                "sigma.provider_settlement_proof.read_original_run_attempts", create=True
+            ) as lookup,
+            patch(
+                "sigma.provider_settlement_proof.read_original_job_presence",
+                create=True,
+                return_value="absent",
+            ) as presence,
+        ):
             for record in (source, imported, copied):
                 before = deepcopy(record)
                 require_clean_attempt_history(record)
                 self.assertEqual(before, record)
             lookup.assert_not_called()
+            presence.assert_any_call(session_id="original-session")
         with self.assertRaisesRegex(ProjectError, "clean saved"):
             require_clean_attempt_history(
                 {
@@ -140,9 +151,43 @@ class ContinuationGateTests(unittest.TestCase):
                 }
             )
 
+    def test_repeated_rekey_keeps_root_and_checks_every_known_identity(self):
+        original = {**_source(), "id": "root"}
+        first = {
+            **original,
+            "id": "first",
+            "continuation_history_origin": rekeyed_origin(original),
+        }
+        second = {
+            **first,
+            "id": "second",
+            "continuation_history_origin": rekeyed_origin(first),
+        }
+        self.assertEqual(history_origins(second), ("root", "first"))
+        self.assertEqual(second["continuation_history_origin"]["session_id"], "root")
+        for blocked in ("root", "first", "second"):
+            for state in ("present", "unavailable"):
+                with self.subTest(blocked=blocked, state=state):
+                    with patch(
+                        "sigma.provider_settlement_proof.read_original_job_presence",
+                        create=True,
+                        side_effect=lambda *, session_id: (
+                            state if session_id == blocked else "absent"
+                        ),
+                    ):
+                        with self.assertRaisesRegex(ProjectError, "unresolved original"):
+                            require_clean_attempt_history(second)
+
     def test_local_registered_source_uses_original_identity_and_all_attempts(self):
         usage = UsageObservation(20, 10, 5, None)
         ids = ("role", "review", "compiler", "curation")
+        projection = {
+            "input_tokens": 20,
+            "output_tokens": 10,
+            "cached_input_tokens": 5,
+            "reasoning_tokens": None,
+        }
+        guidance = {"guidance_sha256": "fixture"}
 
         def observation(identifier, *, auxiliary=False):
             return {
@@ -165,6 +210,7 @@ class ContinuationGateTests(unittest.TestCase):
                     "id": "role",
                     "status": "completed",
                     "inference_observation": observation("role"),
+                    "token_usage": dict(projection),
                 }
             ],
             "supervisor_reviews": [
@@ -173,9 +219,12 @@ class ContinuationGateTests(unittest.TestCase):
                     "status": "completed",
                     "attempt_status": "settled",
                     "inference_observation": observation("review"),
+                    "token_usage": dict(projection),
                 }
             ],
+            "research_method_sources": {"sources": []},
             "reference_compilation": {
+                **guidance,
                 "status": "completed",
                 "admitted_attempt_id": "compiler",
                 "admitted_task_id": "compiler-task",
@@ -183,8 +232,11 @@ class ContinuationGateTests(unittest.TestCase):
                 "attempts": [
                     {
                         "attempt_id": "compiler",
+                        "status": "completed",
                         "usage_status": "known",
+                        "result_sha256": _result_digest(guidance),
                         "inference_observation": observation("compiler", auxiliary=True),
+                        "token_usage": dict(projection),
                     }
                 ],
             },
@@ -194,6 +246,10 @@ class ContinuationGateTests(unittest.TestCase):
                     "status": "completed",
                     "attempt_status": "settled",
                     "inference_observation": observation("curation", auxiliary=True),
+                    "token_usage": dict(projection),
+                    "response": {"fixture": True},
+                    "delta": [],
+                    "result_sha256": _digest([{"fixture": True}, []]),
                 }
             ],
         }
@@ -231,6 +287,10 @@ class ContinuationGateTests(unittest.TestCase):
                 "sigma.provider_settlement_proof.read_original_run_attempts", create=True
             ) as lookup,
             patch(
+                "sigma.research_reference_compiler.validate_result",
+                return_value=guidance,
+            ),
+            patch(
                 "sigma.research_admitted_compiler._semantic",
                 return_value=("fixture", "compiler-context"),
             ),
@@ -256,7 +316,7 @@ class ContinuationGateTests(unittest.TestCase):
                 clean=True, attempts=attempts, cumulative_input_limit=None
             )
             require_clean_attempt_history(source)
-            with self.assertRaisesRegex(ProjectError, "original cumulative input limit"):
+            with self.assertRaisesRegex(ProjectError, "input cap changed"):
                 require_clean_attempt_history(
                     {**source, "maximum_input_tokens_per_session": 100}
                 )
@@ -273,7 +333,7 @@ class ContinuationGateTests(unittest.TestCase):
                 with self.subTest(field=field):
                     tampered = deepcopy(source)
                     tampered["steps"][0]["inference_observation"][field] = changed
-                    with self.assertRaisesRegex(ProjectError, "disagrees"):
+                    with self.assertRaises(ProjectError):
                         require_clean_attempt_history(tampered)
             for field in ("auxiliary_purpose", "auxiliary_task_id", "auxiliary_context_sha256"):
                 with self.subTest(field=field):
@@ -287,6 +347,18 @@ class ContinuationGateTests(unittest.TestCase):
             lookup.return_value = SimpleNamespace(
                 clean=True, attempts=attempts, cumulative_input_limit=None
             )
+            tampered = deepcopy(source)
+            tampered["steps"][0]["token_usage"]["input_tokens"] = 21
+            with self.assertRaises(ProjectError):
+                require_clean_attempt_history(tampered)
+            tampered = deepcopy(source)
+            tampered["reference_compilation"]["attempts"][0]["result_sha256"] = "changed"
+            with self.assertRaisesRegex(ProjectError, "compilation result"):
+                require_clean_attempt_history(tampered)
+            tampered = deepcopy(source)
+            tampered["obligation_curation_attempts"][0]["delta"] = ["changed"]
+            with self.assertRaisesRegex(ProjectError, "curation result"):
+                require_clean_attempt_history(tampered)
             tampered = deepcopy(source)
             tampered["reference_compilation"]["attempts"] = []
             with self.assertRaises(ProjectError):
@@ -309,6 +381,6 @@ class ContinuationGateTests(unittest.TestCase):
             create=True,
             return_value=None,
         ) as lookup:
-            with self.assertRaisesRegex(ProjectError, "unresolved original"):
+            with self.assertRaisesRegex(ProjectError, "lineage"):
                 require_clean_attempt_history(source)
-            lookup.assert_called_once()
+            lookup.assert_not_called()
