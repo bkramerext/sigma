@@ -530,17 +530,35 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(observation["model"], "gemini-3.5-flash")
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
-                    denied = await client.post(endpoint + "/start", json=payload)
-                    self.assertEqual(denied.status_code, 400, denied.text)
-                    self.assertEqual(ledger(), after)
-                    self.assertEqual(cap(run_id), original_cap)
-                    replay = await client.post(
-                        endpoint + "/start", json={**payload, "expected_binding": sponsored}
+                    # A terminal receipt belongs to the original authored Start,
+                    # not whichever provider happens to be selected today.
+                    for binding in (payload["expected_binding"], sponsored, None):
+                        replay = await client.post(
+                            endpoint + "/start", json={**payload, "expected_binding": binding}
+                        )
+                        self.assertEqual(replay.status_code, 200, replay.text)
+                        self.assertEqual(replay.json()["id"], run_id)
+                        self.assertEqual(ledger(), after)
+                        self.assertEqual(cap(run_id), original_cap)
+                        self.assertEqual(len(sends), 7)
+                    changed = await client.post(
+                        endpoint + "/start",
+                        json={**payload, "browser_presence_required": True},
                     )
-                    self.assertEqual(replay.status_code, 200, replay.text)
-                    self.assertEqual(replay.json()["id"], run_id)
+                    self.assertEqual(changed.status_code, 400, changed.text)
+                    for binding in (payload["expected_binding"], None):
+                        fresh = await client.post(
+                            endpoint + "/start",
+                            json={
+                                **payload,
+                                "idempotency_key": str(uuid4()),
+                                "expected_binding": binding,
+                            },
+                        )
+                        self.assertEqual(fresh.status_code, 400, fresh.text)
                     self.assertEqual(ledger(), after)
                     self.assertEqual(cap(run_id), original_cap)
+                    self.assertEqual(len(sends), 7)
                 finally:
                     if task is not None and not task.done():
                         task.cancel()
