@@ -3,7 +3,8 @@
 import unittest
 from dataclasses import replace
 
-from sigma.auxiliary_pmt import choose_auxiliary_pair
+from sigma.auxiliary_pmt import choose_auxiliary_pair, derive_auxiliary_pmt
+from sigma.provider_pmt import PMT, format_pmt
 from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability
 from sigma.provider_vertex_models import VERTEX_MODELS
 from sigma.research_sessions import TOKEN_PRICES_PER_MILLION
@@ -151,3 +152,48 @@ class AuxiliaryPMTTests(unittest.TestCase):
         self.assertEqual(
             self.choose(current, "gpt-6-luna", rows, effort="low"), ("gpt-6-luna", "low")
         )
+
+    def test_actual_pmt_preserves_provider_and_sponsorship(self):
+        current = scope()
+        rows = tuple(row(current, model) for model in TOKEN_PRICES_PER_MILLION)
+        for sponsored in (False, True):
+            primary = PMT("openai", "gpt-6.1-sol", "high", sponsored)
+            actual = derive_auxiliary_pmt(
+                primary,
+                "paper_eli5",
+                scope=current,
+                models=rows,
+                require_streaming=True,
+            )
+            self.assertEqual(actual, PMT("openai", "gpt-6-luna", "medium", sponsored))
+            self.assertEqual(format_pmt(actual), "ChatGPT:Luna:Medium")
+            self.assertEqual(format_pmt(primary), "ChatGPT:Sol:High")
+            self.assertEqual(primary.model, "gpt-6.1-sol")
+            self.assertEqual(primary.thinking, "high")
+            unchanged = derive_auxiliary_pmt(
+                primary,
+                "supervisor",
+                scope=current,
+                models=rows,
+                require_streaming=True,
+            )
+            self.assertIs(unchanged, primary)
+
+    def test_actual_vertex_pmt_format_and_no_scope_escape(self):
+        current = scope("vertex")
+        primary = PMT("vertex", "gemini-4-argon", "high")
+        rows = (
+            row(current, primary.model),
+            row(current, "gemini-4-neon"),
+            row(replace(current, billing_project="foreign"), "gemini-3.5-flash"),
+        )
+        actual = derive_auxiliary_pmt(
+            primary,
+            "text_conversion",
+            scope=current,
+            models=rows,
+            require_streaming=False,
+        )
+        self.assertEqual(actual, PMT("vertex", "gemini-4-neon", "medium"))
+        self.assertEqual(format_pmt(actual), "Gemini:Neon:Medium")
+        self.assertIsNone(format_pmt(PMT("vertex", "unknown", "high")))
