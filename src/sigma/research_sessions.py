@@ -18,7 +18,7 @@ import time
 import weakref
 import zlib
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
@@ -252,6 +252,7 @@ restrict_obligation_citations_to_supplied_context = (
 
 if TYPE_CHECKING:
     from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_managed_legacy import NativeLegacySelection
     from sigma.research_role_scheduler import AdmittedSelection
 
 
@@ -9128,15 +9129,17 @@ def _require_current_local_backend() -> None:
 
 
 @asynccontextmanager
-async def _native_compiler_dispatch_check(native, credential):
+async def _native_compiler_dispatch_check(
+    native: NativeLegacySelection | None, credential: Mapping[str, Any]
+) -> AsyncIterator[None]:
     if native is not None:
         await native.verify_context(credential)
     yield
 
 
 def _native_session_authority(
-    path: str, project_id: str, *, required: bool = False
-):
+    path: str | None, project_id: str | None, *, required: bool = False
+) -> NativeLegacySelection | None:
     from sigma.provider_managed_legacy import current_native_selection
 
     authority = current_native_selection()
@@ -11842,8 +11845,8 @@ async def _call_provider(
     if credential["mode"] != record["mode"]:
         raise ProjectError("AI provider transport mode changed before dispatch.")
     native = _native_session_authority(
-        record["project_path"],
-        record["project_id"],
+        record.get("project_path"),
+        record.get("project_id"),
         required=record.get("managed_native_execution") is True,
     )
     if native is not None and (
@@ -26059,7 +26062,7 @@ async def _worker(session_id: str, path: str) -> None:
         if not admitted_session:
             native = _native_session_authority(
                 path,
-                initial["project_id"],
+                initial.get("project_id"),
                 required=initial.get("managed_native_execution") is True,
             )
             if native is not None:
