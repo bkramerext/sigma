@@ -8,8 +8,6 @@ atomicity assertions are independent of the dialog's own local state.
 import os
 from urllib.parse import urlsplit
 
-from playwright.sync_api import expect, sync_playwright
-
 from dual_pmt_assertions import (
     SlotPMT,
     assert_full_swap,
@@ -19,6 +17,7 @@ from dual_pmt_assertions import (
     assert_unchanged,
 )
 from dual_pmt_settings_fixture import GEMINI, SPONSORED, SettingsFixture
+from playwright.sync_api import expect, sync_playwright
 
 UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
 
@@ -34,7 +33,9 @@ def main():
             headless=True,
         )
         try:
-            page = browser.new_page(service_workers="block", viewport={"width": 1200, "height": 900})
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
 
             def route_request(route):
                 url = urlsplit(route.request.url)
@@ -104,14 +105,18 @@ def main():
             select(provider, "chatgpt_sponsored")
             visible_pair(SlotPMT(SPONSORED, "gpt-6-sol", "medium", True))
             assert_slot_edit(
-                start, fixture.readback(), "secondary",
+                start,
+                fixture.readback(),
+                "secondary",
                 SlotPMT(SPONSORED, "gpt-6-sol", "medium", True),
             )
             before = fixture.readback()
             select(model, "gpt-6-luna")
             visible_pair(SlotPMT(SPONSORED, "gpt-6-luna", "medium", True))
             assert_slot_edit(
-                before, fixture.readback(), "secondary",
+                before,
+                fixture.readback(),
+                "secondary",
                 SlotPMT(SPONSORED, "gpt-6-luna", "medium", True),
             )
             before = fixture.readback()
@@ -212,7 +217,9 @@ def main():
             visible_pair(before.primary)
             secondary.click()
             expect(secondary).to_have_attribute("aria-selected", "true")
-            expect(dialog.get_by_text("The saved Secondary connection is unavailable.", exact=True)).to_be_visible()
+            expect(
+                dialog.get_by_text("The saved Secondary connection is unavailable.", exact=True)
+            ).to_be_visible()
             expect(swap_secondary).to_be_disabled()
             assert fixture.inventory()["secondary"]["configured"] is True
             assert fixture.role_connection("secondary") is None
