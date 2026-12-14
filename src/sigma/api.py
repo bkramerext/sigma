@@ -1929,9 +1929,7 @@ def _registered_paper_auxiliary(
     async def select(project_id: str, path: str) -> PaperSelection:
         nonlocal selected
         selected = (
-            await _registered_research_selection(
-                registration, browser, project_id, path, task=task
-            )
+            await _registered_research_selection(registration, browser, project_id, path, task=task)
             if task is not None
             else await _registered_research_selection(registration, browser, project_id, path)
         )
@@ -3244,14 +3242,21 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 raise ProjectError("Select an AI connection before starting research.")
             from sigma.provider_managed_legacy import use_native_selection
 
-            native = await _managed_native_project_authority(
-                request,
-                registered,
-                path=body.path,
-                project_id=body.expected_project_id,
-                expected_binding=body.expected_binding,
-                kind="session",
-                run_id=body.idempotency_key,
+            use_registered_mixed = await registration.prefer_registered_research_start(
+                browser, body.expected_project_id, body.path, body.expected_binding
+            )
+            native = (
+                None
+                if use_registered_mixed
+                else await _managed_native_project_authority(
+                    request,
+                    registered,
+                    path=body.path,
+                    project_id=body.expected_project_id,
+                    expected_binding=body.expected_binding,
+                    kind="session",
+                    run_id=body.idempotency_key,
+                )
             )
             if native is not None:
                 if body.continuation_source_session_id is not None:
