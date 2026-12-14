@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 from sigma.inference_adapter import UsageObservation
 from sigma.projects import ProjectError
-from sigma.research_continuation_gate import require_clean_attempt_history
-from sigma.research_history_lineage import history_origins, rekeyed_origin
 from sigma.research_admitted_compiler import _result_digest
 from sigma.research_admitted_curation import _digest
+from sigma.research_continuation_gate import require_clean_attempt_history
+from sigma.research_history_lineage import history_origins, rekeyed_origin, root_project_id
 from sigma.research_role_ingress import VERSION
 
 
@@ -156,15 +156,18 @@ class ContinuationGateTests(unittest.TestCase):
         first = {
             **original,
             "id": "first",
+            "project_id": "first-project",
             "continuation_history_origin": rekeyed_origin(original),
         }
         second = {
             **first,
             "id": "second",
+            "project_id": "second-project",
             "continuation_history_origin": rekeyed_origin(first),
         }
         self.assertEqual(history_origins(second), ("root", "first"))
         self.assertEqual(second["continuation_history_origin"]["session_id"], "root")
+        self.assertEqual(root_project_id(second), "project")
         for blocked in ("root", "first", "second"):
             for state in ("present", "unavailable"):
                 with self.subTest(blocked=blocked, state=state):
@@ -316,6 +319,34 @@ class ContinuationGateTests(unittest.TestCase):
                 clean=True, attempts=attempts, cumulative_input_limit=None
             )
             require_clean_attempt_history(source)
+            copied = deepcopy(source)
+            copied.update(
+                id="copied-session",
+                project_id="copied-project",
+                idempotency_key="new-key",
+                continuation_history_origin=rekeyed_origin(source),
+            )
+            copy_before = deepcopy(copied)
+            with (
+                patch(
+                    "sigma.provider_settlement_proof.read_original_job_presence",
+                    side_effect=lambda *, session_id: (
+                        "present" if session_id == source["id"] else "absent"
+                    ),
+                ),
+                patch(
+                    "sigma.provider_settlement_proof.read_original_rekeyed_run_attempts",
+                    return_value=lookup.return_value,
+                ) as root_lookup,
+            ):
+                require_clean_attempt_history(copied)
+                root_lookup.assert_called_once_with(
+                    session_id="current-session", project_id="project"
+                )
+                root_lookup.return_value = None
+                with self.assertRaisesRegex(ProjectError, "unresolved original"):
+                    require_clean_attempt_history(copied)
+            self.assertEqual(copied, copy_before)
             with self.assertRaisesRegex(ProjectError, "input cap changed"):
                 require_clean_attempt_history(
                     {**source, "maximum_input_tokens_per_session": 100}
