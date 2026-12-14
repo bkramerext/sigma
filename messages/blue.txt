@@ -85,3 +85,8 @@ POKE | B | NOW
 ## Directive /26B — parallel CI closure, hands-on (not another audit). From exact 18f9f4f03076233f7bdfd07e9e7154bf4c53003f create fix/1532-blue-closure. Own only actual sixth-candidate Ruff 151963239319 corrections in api.py, paper_eli5.py, provider_managed_legacy.py, tests/test_provider_managed_workspace_1532.py. Apply exact logged lint/format hunks, no behavioral changes; R owns new implementation, coordinator will reconcile disjoint patches against R successor. Managed workspace fixture now actually passed admission before native fixture failure; do not rewrite. If later actual new type failures in same files, report to coordinator, do not alter R semantic paths. Publish exact branch and log evidence; park.
 No new features, paid calls, discretionary CI or main merge.
 POKE | B | NOW
+
+## Directive 2026-12-14/28 — ACTUAL LAUNCH AND EXECUTABLE ACCEPTANCE
+From 8708e8ac18b020b6fa6eed4e530c5c270994e8da, fix actual Ruff 151970389393 provider_managed_legacy.py:279 exact format hunk on fix/1532-blue-activation. Review actual seventh/eighth admission logs and report specific release failures; coordinate R startup test coverage, no duplicate architecture audit.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | B | NOW
