@@ -603,13 +603,19 @@ def complete_workspace(
     job: WorkspaceJob,
     publish: Callable[[], dict[str, Any]],
     observation: InferenceObservation,
+    *,
+    publication_resource_fence: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> dict[str, Any]:
     if (
         verified_workspace(browser).workspace_id != job.operation.workspace_id
         or browser.owner != job.owner
     ):
         raise ProjectError("Workspace operation owner changed.")
-    with job.resource_fence(), role_fence(browser), cloud_research._transaction() as db:
+    # A caller with authored source freshness requirements supplies the
+    # stronger fence, which includes the original resource writer. Reload
+    # source before role/ledger, and keep the fence through publication.
+    publication_fence = publication_resource_fence or job.resource_fence
+    with publication_fence(), role_fence(browser), cloud_research._transaction() as db:
         saved = _pending(db, job)
         _settlement(db, saved, job.operation, job.owner, observation)
         result = publish()
