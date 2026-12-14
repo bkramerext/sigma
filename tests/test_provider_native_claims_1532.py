@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -11,9 +12,11 @@ from uuid import uuid4
 from sigma import cloud_auth, cloud_research, cloud_workspaces
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
-from sigma.provider_lifecycle import FencedRole
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole
 from sigma.provider_native_claims import (
+    complete_native_workspace,
     finish_native_workspace,
+    replay_native_workspace,
     reserve_native_workspace,
     settle_native_workspace,
 )
@@ -248,3 +251,117 @@ class NativeClaimsTests(unittest.TestCase):
         settle_native_workspace(attempt, input_tokens=-1, output_tokens=1, estimated_cost_usd=0.0)
         finish_native_workspace(attempt)
         self.assertEqual(self.calls(), [("unknown", 0.1, 100)])
+
+    def test_authenticated_result_publication_and_historical_replay(self):
+        browser = BrowserAuthority("owner", "generation", "fixture")
+        with (
+            patch(
+                "sigma.provider_native_claims.verified_workspace",
+                return_value=self.quota.workspace,
+            ),
+            patch("sigma.provider_native_claims.role_fence", return_value=nullcontext(self.live)),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
+        ):
+            missing = WorkspaceOperation(
+                "workspace", "chat_turn", str(uuid4()), "conversation", "a" * 64, "b" * 64
+            )
+            self.assertIsNone(replay_native_workspace(browser, missing))
+            self.assertFalse(self.path.exists())
+            for kind in ("chatgpt", "chatgpt_sponsored"):
+                with self.subTest(kind=kind):
+                    operation = replace(missing, operation_id=str(uuid4()))
+                    attempt = reserve_native_workspace(
+                        self.live,
+                        replace(self.selected, kind=kind),
+                        operation.operation_id,
+                        self.payload,
+                        50,
+                        operation=operation,
+                    )
+                    with self.assertRaises(ProjectError):
+                        replay_native_workspace(browser, operation)
+                    with self.assertRaises(ProjectError):
+                        complete_native_workspace(browser, operation, attempt, text="unfinished")
+                    attempt.dispatched = True
+                    settle_native_workspace(
+                        attempt,
+                        input_tokens=12,
+                        output_tokens=3,
+                        estimated_cost_usd=None if kind == "chatgpt" else 0.02,
+                    )
+                    attempt.settled = True
+                    finish_native_workspace(attempt)
+                    result = {"text": "original answer"}
+                    with self.assertRaises(ProjectError):
+                        replay_native_workspace(browser, operation)
+                    self.assertEqual(
+                        complete_native_workspace(browser, operation, attempt, text=result["text"]),
+                        result,
+                    )
+                    before = self.path.read_bytes()
+                    self.assertEqual(
+                        complete_native_workspace(browser, operation, attempt, text=result["text"]),
+                        result,
+                    )
+                    self.assertEqual(self.path.read_bytes(), before)
+                    with self.assertRaises(ProjectError):
+                        complete_native_workspace(browser, operation, attempt, text="different")
+                    switched = replace(operation, input_sha256="c" * 64)
+                    with (
+                        patch.object(cloud_research, "_PROCESS_EPOCH", "different-epoch"),
+                        patch(
+                            "sigma.provider_native_claims.locked_job_quota",
+                            side_effect=AssertionError("current payer lookup"),
+                        ),
+                    ):
+                        self.assertEqual(replay_native_workspace(browser, switched), result)
+                        with self.assertRaises(ProjectError):
+                            replay_native_workspace(
+                                browser, replace(switched, semantic_v2_sha256="d" * 64)
+                            )
+                        with self.assertRaises(ProjectError):
+                            replay_native_workspace(browser, replace(switched, resource_id="other"))
+                        with self.assertRaises(ProjectError):
+                            replay_native_workspace(replace(browser, owner="other"), switched)
+                        self.assertEqual(self.path.read_bytes(), before)
+                    with patch(
+                        "sigma.provider_native_claims.role_fence",
+                        side_effect=ProjectError("role revoked"),
+                    ), self.assertRaises(ProjectError):
+                        replay_native_workspace(browser, operation)
+                    with cloud_research._transaction() as db:
+                        db.execute(
+                            "UPDATE native_workspace_claims_v1 SET result_text='tampered' "
+                            "WHERE operation_id=?",
+                            (operation.operation_id,),
+                        )
+                    with self.assertRaises(ProjectError):
+                        replay_native_workspace(browser, operation)
+                    with self.assertRaises(ProjectError):
+                        complete_native_workspace(browser, operation, attempt, text=result["text"])
+
+    def test_unknown_native_result_cannot_be_published_or_replayed(self):
+        browser = BrowserAuthority("owner", "generation", "fixture")
+        for kind in ("chatgpt", "chatgpt_sponsored"):
+            operation = WorkspaceOperation(
+                "workspace", "chat_turn", str(uuid4()), "conversation", "a" * 64, "b" * 64
+            )
+            attempt = self.claim(operation.operation_id, replace(self.selected, kind=kind))
+            attempt.dispatched = True
+            finish_native_workspace(attempt)
+            attempt.settled = True
+            with (
+                patch(
+                    "sigma.provider_native_claims.verified_workspace",
+                    return_value=self.quota.workspace,
+                ),
+                patch(
+                    "sigma.provider_native_claims.role_fence", return_value=nullcontext(self.live)
+                ),
+            ):
+                with self.assertRaises(ProjectError):
+                    complete_native_workspace(browser, operation, attempt, text="not verified")
+                with self.assertRaises(ProjectError):
+                    replay_native_workspace(browser, operation)
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                self.claim(operation.operation_id, replace(self.selected, kind=kind))
