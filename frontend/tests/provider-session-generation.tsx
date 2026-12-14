@@ -235,6 +235,20 @@ async function run() {
   (await next('/api/ai/providers')).respond(disconnected);
   await refresh;
   assert(sessionStorage.getItem(journalKey(d)) === null, 'Old receipt not reconciled');
+  // Red's registered unknown-connection contract: the first POST and
+  // exact retry return 404 with the same terminal rejected receipt. We
+  // never issue that retry; read the original receipt and refresh instead.
+  const missing = mutate(signal => context().transport.disconnectGemini('missing-connection', 'inventory-r2', signal));
+  const missingPost = await next('/api/ai/gemini/disconnect', 'POST');
+  const missingId = operationId(missingPost, d);
+  const rejectedReceipt = { operation_id: missingId, status: 'rejected', error_code: 'connection_unknown' };
+  missingPost.respond(rejectedReceipt, 404);
+  (await next('/api/ai/gemini/operations/' + missingId)).respond(rejectedReceipt);
+  (await next('/api/ai/providers')).respond(disconnected);
+  assert(await missing === 'rejected', 'Unknown connection appeared disconnected successfully');
+  await until(() => !context().busy && !context().stale && !context().uncertain, 'Terminal 404 did not reconcile');
+  assert(sessionStorage.getItem(journalKey(d)) === null && requests.length === 0, 'Terminal 404 replayed or retained a settled operation');
+
   // A missing/unknown receipt is not proof of rejection. Never retry a write.
   const unknown = mutate(signal => context().transport.disconnectGemini('same-connection', 'inventory-r2', signal));
   const unknownPost = await next('/api/ai/gemini/disconnect', 'POST');
@@ -323,7 +337,7 @@ void run().then(() => {
     { id: 'fixture-b', label: 'Fixture B', availability: 'available', relative_cost: '
 }
 void run().then(() => {
-  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect and legacy receipt reconciliation';
+  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect, rejected/unknown receipts, dialog lifecycle, Minimal and legacy setup isolation';
   result.dataset.status = 'pass';
 }).catch(error => {
   result.textContent = 'FAIL: ' + String(error);
