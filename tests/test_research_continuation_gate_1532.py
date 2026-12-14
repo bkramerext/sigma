@@ -1,0 +1,153 @@
+"""Continuation must not inherit old execution or uncertain provider authority."""
+
+import unittest
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from sigma.projects import ProjectError
+from sigma.research_continuation_gate import require_clean_attempt_history
+from sigma.research_role_ingress import VERSION
+
+
+def _source():
+    return {
+        "id": "current-session",
+        "project_id": "project",
+        "idempotency_key": "original-key",
+        "steps": [{"id": "role", "status": "completed"}],
+        "supervisor_reviews": [],
+        "obligation_curation_attempts": [],
+        "reference_compilation": {"status": "disabled", "attempts": []},
+    }
+
+
+class ContinuationGateTests(unittest.TestCase):
+    def test_explicit_unknown_attempts_block_even_completed_history(self):
+        cases = (
+            {"steps": [{"id": "role", "status": "completed", "attempt_status": "unknown"}]},
+            {
+                "supervisor_reviews": [
+                    {"id": "review", "status": "failed", "attempt_status": "unknown"}
+                ]
+            },
+            {"reference_compilation": {"status": "interrupted", "usage_status": "unknown"}},
+            {
+                "reference_compilation": {
+                    "status": "completed",
+                    "attempts": [{"usage_status": "unknown"}],
+                }
+            },
+            {
+                "obligation_curation_attempts": [
+                    {"status": "fallback", "attempt_status": "registered_unknown"}
+                ]
+            },
+            {"current_steps": ["active"]},
+            {"obligation_curation_attempts": [None]},
+            {
+                "steps": [
+                    {
+                        "status": "completed",
+                        "inference_observation": {
+                            "receipt_state": "terminal",
+                            "usage": {
+                                "invalid": False,
+                                "input_tokens": None,
+                                "output_tokens": 10,
+                            },
+                        },
+                    }
+                ]
+            },
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ProjectError, "clean saved"):
+                    require_clean_attempt_history({**_source(), **changes})
+
+    def test_legacy_and_rekeyed_history_do_not_require_current_payer(self):
+        source = _source()
+        imported = {
+            **source,
+            "inference_admission_version": VERSION,
+            "imported_via_bundle": True,
+            "source_session_id": "original-session",
+        }
+        copied = {
+            **source,
+            "inference_admission_version": VERSION,
+            "continuation_history_origin": {
+                "kind": "rekeyed_copy",
+                "session_id": "original-session",
+            },
+        }
+        with patch(
+            "sigma.provider_settlement_proof.read_original_run_attempts", create=True
+        ) as lookup:
+            for record in (source, imported, copied):
+                before = deepcopy(record)
+                require_clean_attempt_history(record)
+                self.assertEqual(before, record)
+            lookup.assert_not_called()
+        with self.assertRaisesRegex(ProjectError, "clean saved"):
+            require_clean_attempt_history(
+                {
+                    **imported,
+                    "obligation_curation_attempts": [{"attempt_status": "registered_pending"}],
+                }
+            )
+
+    def test_local_registered_source_uses_original_identity_and_all_attempts(self):
+        source = {
+            **_source(),
+            "inference_admission_version": VERSION,
+            "supervisor_reviews": [
+                {"id": "review", "status": "completed", "attempt_status": "settled"}
+            ],
+            "reference_compilation": {
+                "status": "completed",
+                "admitted_attempt_id": "compiler",
+                "attempts": [{"usage_status": "known"}],
+            },
+            "obligation_curation_attempts": [
+                {"admitted_attempt_id": "curation", "status": "completed", "attempt_status": "settled"}
+            ],
+        }
+        before = deepcopy(source)
+        attempts = tuple(
+            SimpleNamespace(attempt_id=identifier, funding="original-payer")
+            for identifier in ("role", "review", "compiler", "curation")
+        )
+        with patch(
+            "sigma.provider_settlement_proof.read_original_run_attempts", create=True
+        ) as lookup:
+            for proof in (None, SimpleNamespace(clean=False, attempts=attempts)):
+                lookup.return_value = proof
+                with self.assertRaisesRegex(ProjectError, "unresolved original"):
+                    require_clean_attempt_history(source)
+            lookup.return_value = SimpleNamespace(clean=True, attempts=attempts[:-1])
+            with self.assertRaisesRegex(ProjectError, "missing original"):
+                require_clean_attempt_history(source)
+            lookup.return_value = SimpleNamespace(clean=True, attempts=attempts)
+            require_clean_attempt_history(source)
+            lookup.assert_called_with(
+                project_id="project", session_id="current-session", idempotency_key="original-key"
+            )
+        self.assertEqual(before, source)
+
+    def test_unrekeyed_import_flag_cannot_replace_missing_local_proof(self):
+        source = {
+            **_source(),
+            "inference_admission_version": VERSION,
+            "imported_via_bundle": True,
+            "source_session_id": "current-session",
+        }
+        with patch(
+            "sigma.provider_settlement_proof.read_original_run_attempts",
+            create=True,
+            return_value=None,
+        ) as lookup:
+            with self.assertRaisesRegex(ProjectError, "unresolved original"):
+                require_clean_attempt_history(source)
+            lookup.assert_called_once()
