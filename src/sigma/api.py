@@ -104,7 +104,7 @@ from sigma.text_views import inspect_text, save_source
 if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
-    from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+    from sigma.provider_registration import ExecutionBudget, NativeWorkspaceClaim, ProviderRegistration
     from sigma.provider_router import SelectedProvider
     from sigma.provider_workspace_operations import WorkspaceKind, WorkspaceOperation
 
@@ -4933,6 +4933,7 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
     context = _provider_execution_context(request)
     previous = None
     selected = None
+    managed_claim = None
     if context is not None:
         previous = _replay_workspace_result(
             context[1],
@@ -4942,13 +4943,32 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
             body.model_dump(),
         )
         if previous is None:
-            selected = await workspace_inference_ingress.selection(
-                *context,
-                body.expected_binding,
-                body.operation_id,
-                body.model,
-                body.reasoning_effort,
-            )
+            # Server-only composition seam. No production startup installs
+            # this claim port until native replay/quota parity is reviewed.
+            claim_port = getattr(request.app.state, "managed_native_workspace_claim", None)
+            if claim_port is not None:
+                if (
+                    not callable(claim_port)
+                    or getattr(request.app.state, "local_provider_connector", False) is not True
+                    or not cloud_auth.config().local
+                ):
+                    raise HTTPException(503, "Managed native claim authority is unavailable.")
+                managed_claim = cast("NativeWorkspaceClaim", claim_port)
+                selected = await context[0].managed_launch_selection(context[1])
+                if (selected.connection_id, selected.model, selected.effort) != (
+                    body.expected_binding,
+                    body.model,
+                    body.reasoning_effort,
+                ):
+                    raise ProjectError("Workspace provider selection changed.")
+            else:
+                selected = await workspace_inference_ingress.selection(
+                    *context,
+                    body.expected_binding,
+                    body.operation_id,
+                    body.model,
+                    body.reasoning_effort,
+                )
     else:
         config = await chat.configuration()
         if not config["available"]:
@@ -4963,15 +4983,24 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
 
     async def run_turn() -> str:
         if context is not None:
-            result = previous
-            if result is None:
-                assert selected is not None and body.operation_id is not None
+            if previous is not None:
+                text = previous.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ProjectError("Registered chat result is invalid.")
+                return text
+            assert selected is not None and body.operation_id is not None
+            operation_id = body.operation_id
+            registration, browser = context
+            selection = selected
+
+            async def registered_handler() -> str:
                 result = await workspace_inference_ingress.execute(
                     request,
-                    *context,
-                    selected,
+                    registration,
+                    browser,
+                    selection,
                     kind="chat_turn",
-                    operation_id=body.operation_id,
+                    operation_id=operation_id,
                     resource_id=str(UUID(body.conversation_id)),
                     semantic_input=body.model_dump(),
                     speaker=body.speaker,
@@ -4979,10 +5008,24 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
                     research_objective=body.research_objective,
                     publish=lambda text: {"text": text},
                 )
-            text = result.get("text")
-            if not isinstance(text, str) or not text.strip():
-                raise ProjectError("Registered chat result is invalid.")
-            return text
+                text = result.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ProjectError("Registered chat result is invalid.")
+                return text
+
+            if managed_claim is not None:
+                return await registration.managed_workspace_response(
+                    browser,
+                    selection,
+                    operation_id=operation_id,
+                    conversation_id=str(UUID(body.conversation_id)),
+                    speaker=body.speaker,
+                    messages=[item.model_dump() for item in body.messages],
+                    research_objective=body.research_objective,
+                    native_claim=managed_claim,
+                    registered_handler=registered_handler,
+                )
+            return await registered_handler()
         return await chat.respond(
             speaker=body.speaker,
             messages=[item.model_dump() for item in body.messages],
