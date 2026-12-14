@@ -12146,6 +12146,7 @@ async def _provider(
     guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
     native_attempt_id: str | None = None
+    native_auxiliary_attempt = False
     try:
         from sigma import model_dispatch
 
@@ -12189,6 +12190,7 @@ async def _provider(
                         payload,
                         12000,
                     )
+                    native_auxiliary_attempt = True
                 else:
                     # First-generation legacy native papers may proceed only
                     # after proving that no bounded auxiliary job already
@@ -12208,9 +12210,14 @@ async def _provider(
                     attempt = await native.claim_project_attempt(
                         binding, project_id, project_path_value, payload, 12000
                     )
+                native_claim_proof = (
+                    getattr(attempt, "native_auxiliary_claim", None)
+                    if native_auxiliary_attempt
+                    else getattr(attempt, "native_project_claim", None)
+                )
                 if native.selected.kind == "chatgpt_sponsored" and (
                     attempt is None
-                    or attempt.native_project_claim is None
+                    or native_claim_proof is None
                     or attempt.native_funding != "sponsored"
                     or attempt.native_claim is not None
                 ):
