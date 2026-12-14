@@ -1825,7 +1825,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         from contextlib import asynccontextmanager
 
         from sigma import ai_store, chatgpt_auth, provider_openai_authority
-        from sigma.provider_router import ProviderSnapshot
+        from sigma.provider_router import ProviderSnapshot, SelectedTransportMode
         from sigma.provider_routing import ConnectionOption, ModelEvidence, ReviewedCapability
         from sigma.provider_settings import ProviderSettings
 
@@ -1877,7 +1877,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 "gpt-6.1-sol", "Fixture", (("high", "High"),), True, True
             )
             evidence = ModelEvidence(scope, "gpt-6.1-sol", True, True, "available")
-            transport_mode = "chatgpt"
+            transport_mode: SelectedTransportMode | None = "chatgpt"
 
             @asynccontextmanager
             async def snapshot(session, selected_id):
