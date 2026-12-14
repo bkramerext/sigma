@@ -227,10 +227,14 @@ class OrdinaryExecutionBudgetPolicy:
         if not operation_id or view.project.id != project_id:
             raise projects.ProjectError("Registered operation identity changed.")
         locator = execution_locator(browser, path)
-        selected = await self.registration._resolver(browser).selection(project_id, path)
+        kind = "research" if operation in ("start", "resume", "research") else operation
+        selected = (
+            await self.registration.research_selection(browser, project_id, path)
+            if kind == "research"
+            else await self.registration._resolver(browser).selection(project_id, path)
+        )
         funding = self.registration.funding_for(selected)
         settings = global_research_settings.load()
-        kind = "research" if operation in ("start", "resume", "research") else operation
         limits = _limits(kind)
         identity = None
         record = {}
