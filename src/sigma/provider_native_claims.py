@@ -14,7 +14,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from sigma import cloud_research as ledger
@@ -32,6 +32,10 @@ from sigma.provider_workspace_operations import (
 )
 
 _ERROR = ledger.CloudResearchUnavailable
+
+if TYPE_CHECKING:
+    from sigma.provider_auxiliary_jobs import AuxiliaryJob
+    from sigma.provider_registration import ExecutionBudget
 
 
 def _schema(db: sqlite3.Connection) -> None:
@@ -319,8 +323,8 @@ def _native_auxiliary_schema(db: sqlite3.Connection) -> None:
 def reserve_native_auxiliary_attempt(
     live: FencedRole,
     selected: SelectedProvider,
-    job,
-    budget,
+    job: AuxiliaryJob,
+    budget: ExecutionBudget,
     payload: dict[str, Any],
     output_tokens: int,
 ) -> ledger.ProviderAttempt:
