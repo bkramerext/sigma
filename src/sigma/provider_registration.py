@@ -7,7 +7,7 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -62,10 +62,17 @@ from sigma.provider_workspace_operations import WorkspaceJob, WorkspaceOperation
 
 # A trusted synchronous port, called with the existing auth transaction.
 # It must reserve the original native allowance, not synthesize hard bounds.
-NativeWorkspaceClaim = Callable[
-    [FencedRole, SelectedProvider, WorkspaceOperation, dict[str, Any], int],
-    cloud_research.ProviderAttempt | None,
-]
+class NativeWorkspaceClaim(Protocol):
+    def __call__(
+        self,
+        live: FencedRole,
+        selected: SelectedProvider,
+        operation_id: str,
+        payload: dict[str, Any],
+        output_tokens: int,
+        *,
+        operation: WorkspaceOperation,
+    ) -> cloud_research.ProviderAttempt: ...
 
 
 @dataclass(frozen=True)
@@ -272,7 +279,10 @@ class ProviderRegistration:
                         )
                     except ValueError as exc:
                         raise projects.ProjectError("Managed native selection changed.") from exc
-                    attempt = native_claim(live, selected, operation, payload, output_tokens)
+                    attempt = native_claim(
+                        live, selected, operation.operation_id, payload, output_tokens,
+                        operation=operation,
+                    )
                     # Both subscription payers must have a durable non-reusable
                     # claim handle, even when no sponsored accounting row exists.
                     # A legacy None result is not a managed execution grant.
@@ -283,6 +293,7 @@ class ProviderRegistration:
                         or identity[:3]
                         != (workspace.workspace_id, operation.operation_id, browser.owner)
                         or attempt.model != selected.model
+                        or attempt.native_funding != self.funding_for(selected)
                         or attempt.dispatched
                         or attempt.settled
                     ):
