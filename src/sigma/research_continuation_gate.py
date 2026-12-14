@@ -130,6 +130,8 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
     )
     if proof is None or not proof.clean:
         raise ProjectError("Continuation source has unresolved original provider evidence.")
+    if source.get("maximum_input_tokens_per_session") != proof.cumulative_input_limit:
+        raise ProjectError("Continuation source disagrees with original cumulative input limit.")
 
     # Reconcile the domain's original observations with the verified physical
     # settlement, not just the existence of an attempt with the same ID.
@@ -170,7 +172,12 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             raise ProjectError(_ERROR)
         wire = observation.get("wire_sha256", observation.get("request_sha256"))
         if (
-            observation.get("attempt_id") != identifier
+            (
+                "wire_sha256" in observation
+                and "request_sha256" in observation
+                and observation["wire_sha256"] != observation["request_sha256"]
+            )
+            or observation.get("attempt_id") != identifier
             or settlement.attempt_id != identifier
             or observation.get("claim_id") != settlement.claim_id
             or wire != settlement.wire_sha256
