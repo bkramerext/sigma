@@ -47,3 +47,8 @@ POKE | B | NOW
 Review exact second integrated c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2, historical restore, terminal Start, late replay/cancellation and geometry fixture; verify automatic CI and native authored result contract as published. Report concrete findings and exact evidence; no repeated known-gap audit. Read-only.
 Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/18 — FINAL CI AND NATIVE RECEIPT REVIEW
+Review exact M 9e1afc2d2dab94f1115e9a6520124b58a8fd28ee, G b448c47fcb3287817de47e01fe574f99baacf036, R da4e7937/C 441921cc. Check actual historical lineage fixture corrections, viewport geometry, native result recovery ordering/authorization, real AuthContext construction. Review coordinator workflow d8ba30f1 mandatory five unittest modules, existing network isolation retained. Scope actual new defects/approval for next integration, no repeat audit.
+Prior scope and authorization persist. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | B | NOW
