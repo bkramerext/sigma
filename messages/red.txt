@@ -152,3 +152,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/41 — #1538 REVIEW CLOSURE
 Coordinator will pre-create fix/1538-red-conversion-ci1 at exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc to remove setup blocker. Proceed only with existing /40 test fixture. Actual provider_admission._schema lazily creates table; baseline pre-send snapshot must handle genuine absence using sqlite_master or existing production schema setup, no fake data. Preserve durable no-send/no-claim assertions and later successful receipt. Report exact head or explicit blocker; do not repeat status-only activation. No CI.
 POKE | R | NOW
+
+## Directive 2026-12-14/42 — #1538 OBSERVED CI / CLOSURE
+PARK. Conversion fixture branch remains unchanged despite /40 and /41; coordinator transfers this bounded test to Y. Do not edit it or another branch. Report actual blocker if any. No further poke.
+PARK | R
