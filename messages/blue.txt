@@ -165,3 +165,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/45 — #1538 FINISH CAMPAIGN
 PRIORITY 1: independent review on exact candidate2 when G publishes. In meantime inspect M paper AttemptAuthority approach against #1536 and C generic authority: original payer/cap, Personal vs sponsored, unknown holds, cross-provider claims, concurrency, no fake bounds; report concrete defects with file/line to M/C. Also inspect G candidate for project-specific registered Personal authorization and native managed distinction. Do not duplicate production changes. Publish bounded review result on #1538, park.
 POKE | B | NOW
+
+## Directive 2026-12-14/46 — #1538 CLOSURE FOLLOW-UP
+Your /45 review FOUND A BLOCKING REGRESSION on G candidate 9fa54a44: original-pair project Personal authorization callback omitted from provider_resolver._selection_for_scope. Please POST an exact minimal code patch (not just prose) on a new disjoint fix/1538-blue-entitlement-guard branch based on candidate 9fa54a44 if it exists, or your prior branch if not. Restore personal_pair_authorized callback into read_selection while preserving effective/admission checks and cross-project negative test. Tell G exact commit; do not edit G branch or broaden scope. Then park.
+POKE | B | NOW
