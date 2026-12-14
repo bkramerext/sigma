@@ -6528,6 +6528,9 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         )
         return
 
+    native_ports: tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation] | None = (
+        None
+    )
     if managed:
         from sigma.provider_native_claims import (
             require_native_session_reservation,
@@ -6535,14 +6538,12 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
             reserve_native_workspace,
         )
 
-        if not all(
-            callable(port)
-            for port in (
-                reserve_native_workspace,
-                reserve_legacy_project_attempt,
-                require_native_session_reservation,
-            )
-        ):
+        native_ports = (
+            reserve_native_workspace,
+            reserve_legacy_project_attempt,
+            require_native_session_reservation,
+        )
+        if not all(callable(port) for port in native_ports):
             raise RuntimeError("Managed native execution authority is incomplete.")
 
     def registration_factory(directory: Path) -> ProviderRegistration:
@@ -6576,10 +6577,12 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
     application.state.personal_staging_available = True
     # Public UX capability only; never a session or an execution grant.
     application.state.provider_ui_version = 2
-    if managed:
-        application.state.managed_native_workspace_claim = reserve_native_workspace
-        application.state.managed_legacy_project_claim = reserve_legacy_project_attempt
-        application.state.managed_native_session_reservation = require_native_session_reservation
+    if native_ports is not None:
+        (
+            application.state.managed_native_workspace_claim,
+            application.state.managed_legacy_project_claim,
+            application.state.managed_native_session_reservation,
+        ) = native_ports
 
 
 app.include_router(cloud_auth.router)
