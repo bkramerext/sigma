@@ -319,7 +319,15 @@ async def _managed_native_project_authority(
     project_id: str,
     expected_binding: str | None,
     kind: Literal[
-        "session", "paper", "score", "eli5", "preview", "research_qa", "proposal", "agentic"
+        "session",
+        "paper",
+        "score",
+        "eli5",
+        "preview",
+        "research_qa",
+        "proposal",
+        "agentic",
+        "text_conversion",
     ],
     run_id: str,
 ) -> "NativeLegacySelection | None":
@@ -4318,7 +4326,6 @@ async def proposal_config(
                 available = request is not None and callable(
                     getattr(request.app.state, "managed_legacy_project_claim", None)
                 )
-                available = available and purpose != "markdown"
                 return {
                     "provider": selected.family,
                     "mode": _registered_expected_mode(selected),
@@ -4636,9 +4643,48 @@ class TextConversionRequest(OpenRequest):
 
 @app.post("/api/projects/text/convert", dependencies=[Depends(_legacy_model_admission)])
 async def text_conversion_view(body: TextConversionRequest, request: Request):
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
+    native = None
     kwargs: dict[str, Any] = {}
-    if registered is None:
+    if registered is not None:
+        if body.request_id is None or body.expected_project_id is None:
+            raise ProjectError("Registered conversion requires project and request identity.")
+        if getattr(registered[0], "managed_local_candidate", False) is True:
+            from sigma.text_conversion import replay_managed_conversion
+
+            # History belongs to the original authored operation and payer,
+            # not the provider currently selected for the next request.
+            replay = await run_in_threadpool(
+                replay_managed_conversion,
+                registered[1],
+                body.path,
+                body.scope,
+                body.target,
+                body.request_id,
+                body.expected_digest,
+                body.expected_project_id,
+                body.strategy_id,
+                body.session_id,
+                body.field_path,
+                body.qa_id,
+            )
+            if replay is not None:
+                return replay
+        native = await _managed_native_project_authority(
+            request,
+            registered,
+            path=body.path,
+            project_id=body.expected_project_id,
+            expected_binding=body.expected_binding,
+            kind="text_conversion",
+            run_id=body.request_id,
+        )
+    if native is not None:
+        memory_guard.require_capacity()
+        body = body.model_copy(update={"path": native.path})
+    elif registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path, require_project=False
         )
@@ -4698,21 +4744,22 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
         while (await request.receive())["type"] != "http.disconnect":
             pass
 
-    task = asyncio.create_task(
-        convert_text(
-            body.path,
-            body.scope,
-            body.target,
-            body.strategy_id,
-            body.expected_digest,
-            body.expected_binding,
-            body.expected_project_id,
-            body.session_id,
-            body.field_path,
-            body.qa_id,
-            **kwargs,
+    with use_native_selection(native) if native is not None else nullcontext():
+        task = asyncio.create_task(
+            convert_text(
+                body.path,
+                body.scope,
+                body.target,
+                body.strategy_id,
+                body.expected_digest,
+                body.expected_binding,
+                body.expected_project_id,
+                body.session_id,
+                body.field_path,
+                body.qa_id,
+                **kwargs,
+            )
         )
-    )
     memory_guard.track_task(task)
     connection = asyncio.create_task(disconnected())
     try:
@@ -6528,6 +6575,9 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         )
         return
 
+    native_ports: tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation] | None = (
+        None
+    )
     if managed:
         from sigma.provider_native_claims import (
             require_native_session_reservation,
@@ -6535,14 +6585,12 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
             reserve_native_workspace,
         )
 
-        if not all(
-            callable(port)
-            for port in (
-                reserve_native_workspace,
-                reserve_legacy_project_attempt,
-                require_native_session_reservation,
-            )
-        ):
+        native_ports = (
+            reserve_native_workspace,
+            reserve_legacy_project_attempt,
+            require_native_session_reservation,
+        )
+        if not all(callable(port) for port in native_ports):
             raise RuntimeError("Managed native execution authority is incomplete.")
 
     def registration_factory(directory: Path) -> ProviderRegistration:
@@ -6576,10 +6624,12 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
     application.state.personal_staging_available = True
     # Public UX capability only; never a session or an execution grant.
     application.state.provider_ui_version = 2
-    if managed:
-        application.state.managed_native_workspace_claim = reserve_native_workspace
-        application.state.managed_legacy_project_claim = reserve_legacy_project_attempt
-        application.state.managed_native_session_reservation = require_native_session_reservation
+    if native_ports is not None:
+        (
+            application.state.managed_native_workspace_claim,
+            application.state.managed_legacy_project_claim,
+            application.state.managed_native_session_reservation,
+        ) = native_ports
 
 
 app.include_router(cloud_auth.router)

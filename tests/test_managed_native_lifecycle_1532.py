@@ -321,6 +321,7 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         import httpx
 
         from sigma import (
+            chat,
             cloud_auth,
             cloud_research,
             cloud_workspaces,
@@ -349,15 +350,15 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         workspace = cloud_workspaces.Workspace(
             "workspace", "hash", root, principal.email, principal.subject
         )
-        quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 200, None, True)
+        quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 500_000, None, True)
         browser = BrowserAuthority("owner", "generation", "proof")
         scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
         selected = SelectedProvider(
             "connection",
             "chatgpt_sponsored",
             "openai",
-            "gpt-test",
-            "medium",
+            "gpt-6-luna",
+            "low",
             scope,
             "1",
             "1",
@@ -414,7 +415,10 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 "input_tokens_details": {"cached_tokens": 0},
             },
             "output": [
-                {"type": "message", "content": [{"type": "output_text", "text": json.dumps(output)}]}
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": json.dumps(output)}],
+                }
             ],
         }
         sends = []
@@ -452,7 +456,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(provider_lifecycle, "role_fence", return_value=nullcontext(live)),
                 patch.object(provider_lifecycle, "locked_job_quota", return_value=quota),
                 patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
-                patch.object(provider_native_claims, "current_project_admission", return_value=proof),
+                patch.object(
+                    provider_native_claims, "current_project_admission", return_value=proof
+                ),
                 patch.object(
                     provider_project_fence, "execution_locator", return_value=project_path.name
                 ),
@@ -475,7 +481,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                     side_effect=AssertionError("ambient allowance"),
                 ),
                 patch.object(rs, "_require_current_local_backend"),
-                patch.object(rs.rq_bounded_admission, "validate_execution_record", return_value=None),
+                patch.object(
+                    rs.rq_bounded_admission, "validate_execution_record", return_value=None
+                ),
                 patch.object(rs, "_role_schema_model"),
                 patch.object(rs, "_role_request_payload", return_value=payload),
                 patch.object(rs, "_assert_safe_role_request"),
@@ -526,3 +534,253 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 await rs._call_provider(record, "investigator", {}, step_id=uuid4().hex)
                 self.assertEqual(len(sends), 2)
                 self.assertEqual(calls(), [(call_id, "usage_estimated", 0.02, 15)])
+
+            # Use the real Session Supervisor orchestration, transport and
+            # original Sponsored ledger, not the standalone chat operation.
+            record.update(
+                status="running",
+                session_settings={"supervisor_mode": "none"},
+                supervisor_ceiling_calls=1,
+                calls_used=1,
+                total_token_limit=500_000,
+                tokens_used=15,
+                tokens_reserved=0,
+                estimated_cost_usd=0.02,
+                estimated_cost_reserved_usd=0.0,
+                problem="Fixture objective",
+                steps=[{"status": "completed", "token_usage": usage}],
+            )
+            assessment = {
+                "assessment": "The saved pair warrants continued investigation.",
+                "dimensions": {
+                    "objective_alignment": 4.0,
+                    "originality": 3.0,
+                    "substantive_advancement": 3.0,
+                    "evidence_validation": 3.0,
+                    "research_health": 4.0,
+                },
+                "action": "continue",
+                "recipient": None,
+                "guidance": "",
+                "breakthrough_candidate": False,
+                "breakthrough_detail": "",
+            }
+            supervisor_raw = {
+                "status": "completed",
+                "model": selected.model,
+                "output_text": json.dumps(assessment),
+                "usage": {
+                    "input_tokens": 12,
+                    "output_tokens": 3,
+                    "input_tokens_details": {"cached_tokens": 0},
+                },
+            }
+            pair = [
+                {"speaker": "ai_1", "text": "Fixture investigation"},
+                {"speaker": "ai_2", "text": "Fixture independent review"},
+            ]
+            supervisor_sends = []
+
+            def send_supervisor(request):
+                wire = json.loads(request.content)
+                self.assertEqual(wire["model"], selected.model)
+                self.assertEqual(wire["reasoning"], {"effort": selected.effort})
+                self.assertNotIn("max_output_tokens", wire)
+                self.assertEqual(request.headers["Authorization"], "Bearer fixture-token")
+                review = record["supervisor_reviews"][0]
+                self.assertEqual(review["attempt_status"], "dispatched_unknown")
+                rows = {row[0]: row[1:] for row in calls()}
+                self.assertEqual(rows[review["id"]][0], "reserved")
+                supervisor_sends.append(request)
+                return httpx.Response(200, content=b"fixture")
+
+            @asynccontextmanager
+            async def local_gate(*args):
+                yield
+
+            with (
+                use_native_selection(authority),
+                patch.object(rs, "_read", return_value=record),
+                patch.object(rs, "_save"),
+                patch.object(rs, "_portfolio_global_gate", side_effect=local_gate),
+                patch.object(rs, "_supervisor_pair_input", return_value=pair),
+                patch.object(
+                    chat,
+                    "models",
+                    return_value={
+                        "connection": {"status": "connected"},
+                        "models": [{"id": selected.model, "availability": "available"}],
+                    },
+                ),
+                patch.object(chat, "completed", return_value=supervisor_raw),
+                patch.object(
+                    chat.httpx,
+                    "AsyncClient",
+                    side_effect=lambda **kwargs: client_class(
+                        transport=httpx.MockTransport(send_supervisor)
+                    ),
+                ),
+            ):
+                state_lock = asyncio.Lock()
+                await rs._portfolio_supervisor_call(
+                    session_id, authority.path, "strategy", 1, state_lock
+                )
+                self.assertEqual(len(supervisor_sends), 1)
+                review = record["supervisor_reviews"][0]
+                self.assertEqual(review["status"], "completed", review)
+                self.assertEqual(review["attempt_status"], "settled")
+                self.assertEqual(review["token_usage"], {"input_tokens": 12, "output_tokens": 3})
+                rows = {row[0]: row[1:] for row in calls()}
+                self.assertEqual(rows[call_id], ("usage_estimated", 0.02, 15))
+                self.assertEqual(rows[review["id"]][0], "usage_estimated")
+                self.assertEqual(rows[review["id"]][2], 15)
+                self.assertEqual(record["tokens_reserved"], 0)
+                self.assertEqual(record["calls_used"], 2)
+                await rs._portfolio_supervisor_call(
+                    session_id, authority.path, "strategy", 1, state_lock
+                )
+                self.assertEqual(len(supervisor_sends), 1)
+                self.assertEqual(len(calls()), 2)
+
+    async def test_native_start_stop_resume_keeps_scope_and_saved_attempts(self):
+        import os
+        import tempfile
+        from dataclasses import replace
+        from pathlib import Path
+        from uuid import uuid4
+
+        from sigma import cloud_auth, cloud_research, cloud_workspaces, projects
+        from sigma.provider_lifecycle import BrowserAuthority
+        from sigma.provider_project_fence import ExecutionIdentity
+        from sigma.provider_router import SelectedProvider
+        from sigma.provider_routing import CatalogScope
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        path = root / "worker.sigma"
+        entered = asyncio.Event()
+        attempts = []
+        session_id = None
+        key = str(uuid4())
+        selected = SelectedProvider(
+            "connection",
+            "chatgpt",
+            "openai",
+            "gpt-6-luna",
+            "low",
+            CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v"),
+            "1",
+            "1",
+            "chatgpt",
+        )
+        configuration = {
+            "available": True,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
+        select_sources = rs.select_method_sources
+
+        def offline_sources(*args, **kwargs):
+            return select_sources(*args, **{**kwargs, "fetch_content": False})
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_PROJECTS_ROOT": str(root),
+                    "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                },
+            ),
+            patch.object(cloud_workspaces, "current", return_value=None),
+            patch.object(cloud_workspaces, "enabled", return_value=False),
+            patch.object(cloud_auth, "local_sponsored_principal", return_value=None),
+            patch.object(NativeLegacySelection, "resolve", return_value=self.credential),
+            patch.object(rs, "configuration", return_value=configuration),
+            patch.object(rs, "select_method_sources", side_effect=offline_sources),
+            patch.object(rs, "_require_current_local_backend"),
+            patch.object(rs, "execution_capabilities", return_value=[]),
+            patch("sigma.memory_guard.require_capacity"),
+        ):
+            from research_sessions_part1 import investigation, skeptic, wait_for
+
+            view = projects.initialize_project(
+                path, "Native session fixture", "Check a recurrence", research_mode="mathematical"
+            )
+            strategy = projects.create_strategy(
+                path, "Saved approach", "Derive and check boundary conditions."
+            ).project.strategies[0]
+            limits = rs.save_limits(
+                str(path), {**rs.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 4}
+            )
+            authority = NativeLegacySelection(
+                cast(Any, object()),
+                BrowserAuthority("owner", "generation", "proof"),
+                selected,
+                view.project.id,
+                view.path,
+                execution=ExecutionIdentity("session", key),
+            )
+
+            async def provider(record, role, context, timeout_seconds=None, step_id=None):
+                native = current_native_selection()
+                self.assertIsNotNone(native)
+                assert native is not None
+                self.assertIsNotNone(native.execution)
+                assert native.execution is not None
+                self.assertEqual(native.selected, selected)
+                self.assertEqual(record["project_id"], authority.project_id)
+                self.assertEqual(record["model"], selected.model)
+                self.assertFalse(cloud_research.billing_enabled())
+                self.assertIsInstance(step_id, str)
+                attempts.append((native.execution.run_id, role, step_id))
+                if len(attempts) == 1:
+                    entered.set()
+                    await asyncio.Event().wait()
+                output = investigation(1) if role == "investigator" else skeptic(1, "stop")
+                return output, {"input_tokens": 120, "output_tokens": 80}
+
+            with patch.object(rs, "_call", side_effect=provider):
+                try:
+                    with use_native_selection(authority):
+                        started = await rs.start_session(
+                            view.path,
+                            strategy.id,
+                            key,
+                            view.project.id,
+                            self.credential["identity"],
+                            expected_limits=limits,
+                        )
+                    session_id = started["id"]
+                    self.assertIsNone(current_native_selection())
+                    await asyncio.wait_for(entered.wait(), 5)
+                    self.assertEqual(attempts[0][:2], (key, "investigator"))
+                    stopped = await rs.control_session(view.path, session_id, "stop")
+                    self.assertEqual(stopped["status"], "stopped")
+                    old = rs._read(view.path, session_id)
+                    self.assertIs(old["managed_native_execution"], True)
+                    self.assertEqual(old["steps"][0]["id"], attempts[0][2])
+                    with self.assertRaisesRegex(ProjectError, "explicit managed native"):
+                        await rs.control_session(view.path, session_id, "resume")
+                    self.assertEqual(len(attempts), 1)
+                    resumed_authority = replace(
+                        authority, execution=ExecutionIdentity("session", session_id)
+                    )
+                    with use_native_selection(resumed_authority):
+                        resumed = await rs.control_session(view.path, session_id, "resume")
+                    self.assertEqual(resumed["status"], "queued")
+                    self.assertIsNone(current_native_selection())
+                    result = await asyncio.wait_for(wait_for(path, session_id), 15)
+                    self.assertEqual(result["status"], "ended", result.get("message"))
+                    saved = rs._read(view.path, session_id)
+                    self.assertEqual(len(saved["artifacts"]), 1)
+                    self.assertEqual(saved["steps"][0], old["steps"][0])
+                    self.assertEqual(len(attempts), 3)
+                    self.assertTrue(all(item[0] == session_id for item in attempts[1:]))
+                    self.assertEqual(len({item[2] for item in attempts}), 3)
+                finally:
+                    if session_id is not None:
+                        task = rs._tasks.get(session_id)
+                        if task is not None and not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)

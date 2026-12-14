@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -38,6 +38,11 @@ from sigma.strategy_inference_ingress import (
     _proposal_text,
     infer_proposal_text,
 )
+
+if TYPE_CHECKING:
+    from sigma.provider_lifecycle import FencedRole
+    from sigma.provider_managed_legacy import NativeLegacySelection
+    from sigma.provider_router import SelectedProvider
 
 TIMEOUT_SECONDS = 60
 MAX_CONTEXT = 48000
@@ -1508,6 +1513,79 @@ def _proposal_payload(
     }
 
 
+def _require_native_proposal_identity(
+    native: "NativeLegacySelection",
+    view: ProjectView,
+    admitted_route: AdmittedProposalRoute | None,
+    expected_project_id: str | None,
+    expected_binding: str | None,
+    expected_mode: str | None,
+    request_id: str | None,
+    inference_owner: str | None,
+    *,
+    infer_strategy: bool,
+    suggestion_only: bool,
+) -> None:
+    if (
+        admitted_route is not None
+        or native.execution is None
+        or native.execution.kind != ("proposal" if infer_strategy else "preview")
+        or not request_id
+        or native.execution.run_id != request_id
+        or not inference_owner
+        or native.project_id != view.project.id
+        or native.path != view.path
+        or expected_project_id != view.project.id
+        or expected_binding is not None
+        or expected_mode is not None
+        or (infer_strategy and suggestion_only)
+    ):
+        raise ProjectError("Managed native proposal requires its own execution identity.")
+
+
+def _prepare_native_proposal_claim(
+    native: "NativeLegacySelection",
+    path: str,
+    project_id: str,
+    request_id: str,
+    inference_owner: str,
+    preview_kind: str | None,
+) -> "NativeLegacySelection":
+    """Mark dispatch and bind its existing journal intent to the original claim."""
+    claim = native.claim_port
+    if claim is None:
+        raise ProjectError("Managed native proposal allowance is unavailable.")
+    attempt_id = secrets.token_hex(16)
+    _mark_admitted_dispatch_identity(
+        path, request_id, inference_owner, project_id, attempt_id, preview_kind
+    )
+
+    def claim_intent(
+        live: "FencedRole",
+        selected: "SelectedProvider",
+        candidate_project: str,
+        candidate_path: str,
+        wire: dict[str, Any],
+        estimate: int,
+    ) -> cloud_research.ProviderAttempt | None:
+        # The original claim runs under the native project read, role,
+        # selection and credential fences. Recheck the exact durable
+        # logical marker before any reservation.
+        current = _require_admitted_request_locked(path, request_id, inference_owner, "dispatched")
+        if (
+            candidate_project != project_id
+            or candidate_path != path
+            or current.get("project_id") != project_id
+            or current.get("request_id") != request_id
+            or current.get("attempt_id") != attempt_id
+            or current.get("preview_kind") != preview_kind
+        ):
+            raise ProjectError("Managed native proposal intent changed.")
+        return claim(live, selected, candidate_project, candidate_path, wire, estimate)
+
+    return replace(native, claim_port=claim_intent)
+
+
 async def generate_proposal(
     path: str,
     seed: str = "",
@@ -1531,21 +1609,18 @@ async def generate_proposal(
             "Project identity changed. Reopen it before generating; nothing was sent."
         )
     if native is not None:
-        if (
-            admitted_route is not None
-            or native.execution is None
-            or native.execution.kind != ("proposal" if infer_strategy else "preview")
-            or not request_id
-            or native.execution.run_id != request_id
-            or not inference_owner
-            or native.project_id != view.project.id
-            or native.path != view.path
-            or expected_project_id != view.project.id
-            or expected_binding is not None
-            or expected_mode is not None
-            or (infer_strategy and suggestion_only)
-        ):
-            raise ProjectError("Managed native proposal requires its own execution identity.")
+        _require_native_proposal_identity(
+            native,
+            view,
+            admitted_route,
+            expected_project_id,
+            expected_binding,
+            expected_mode,
+            request_id,
+            inference_owner,
+            infer_strategy=infer_strategy,
+            suggestion_only=suggestion_only,
+        )
         path = view.path
     if admitted_route is not None:
         binding = admitted_route.binding
@@ -1668,41 +1743,15 @@ async def generate_proposal(
                     headers["Accept"] = "text/event-stream"
                 if native is not None:
                     assert request_id is not None and inference_owner is not None
-                    claim = native.claim_port
-                    if claim is None:
-                        raise ProjectError("Managed native proposal allowance is unavailable.")
-                    attempt_id = secrets.token_hex(16)
-                    preview_kind = (
-                        None if infer_strategy else ("suggestion" if suggestion_only else "draft")
-                    )
-                    _mark_admitted_dispatch_identity(
-                        path, request_id, inference_owner, project_id, attempt_id, preview_kind
+                    scoped = _prepare_native_proposal_claim(
+                        native,
+                        path,
+                        project_id,
+                        request_id,
+                        inference_owner,
+                        None if infer_strategy else ("suggestion" if suggestion_only else "draft"),
                     )
                     admitted_dispatched = True
-
-                    def claim_intent(
-                        live, selected, candidate_project, candidate_path, wire, estimate
-                    ):
-                        # The original claim runs under the native project read,
-                        # role, selection and credential fences. Recheck the
-                        # exact durable logical marker before any reservation.
-                        current = _require_admitted_request_locked(
-                            path, request_id, inference_owner, "dispatched"
-                        )
-                        if (
-                            candidate_project != project_id
-                            or candidate_path != path
-                            or current.get("project_id") != project_id
-                            or current.get("request_id") != request_id
-                            or current.get("attempt_id") != attempt_id
-                            or current.get("preview_kind") != preview_kind
-                        ):
-                            raise ProjectError("Managed native proposal intent changed.")
-                        return claim(
-                            live, selected, candidate_project, candidate_path, wire, estimate
-                        )
-
-                    scoped = replace(native, claim_port=claim_intent)
                     cloud_attempt = await scoped.claim_project_attempt(
                         credential, project_id, path, payload, 8000
                     )
