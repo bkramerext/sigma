@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
-from sigma import papers, research_sessions as rs
+from sigma import papers
+from sigma import research_sessions as rs
 from sigma.projects import ProjectError
 from sigma.provider_managed_legacy import (
     NativeLegacySelection,
@@ -50,9 +51,7 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
     def test_scope_cannot_cross_project_or_path(self):
         self.assertIsNone(rs._native_session_authority(None, None))
         with use_native_selection(self.authority):
-            self.assertIs(
-                rs._native_session_authority("/project", "project"), self.authority
-            )
+            self.assertIs(rs._native_session_authority("/project", "project"), self.authority)
             for path, project in (("/other", "project"), ("/project", "other")):
                 with (
                     self.subTest(path=path, project=project),
@@ -240,8 +239,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 new_callable=AsyncMock,
                 side_effect=ProjectError("original reservation unavailable"),
             ) as require,
-            patch("sigma.model_dispatch.private_response_if_selected", new_callable=AsyncMock)
-            as ambient_worker,
+            patch(
+                "sigma.model_dispatch.private_response_if_selected", new_callable=AsyncMock
+            ) as ambient_worker,
             patch.object(rs.httpx, "AsyncClient") as transport,
             self.assertRaisesRegex(ProjectError, "original reservation unavailable"),
         ):
@@ -251,15 +251,17 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         transport.assert_not_called()
 
     async def test_compiler_existing_reservation_checked_before_transport_context(self):
-        with patch.object(
-            NativeLegacySelection,
-            "require_session_reservation",
-            new_callable=AsyncMock,
-            side_effect=ProjectError("original reservation unavailable"),
-        ) as require:
-            with self.assertRaisesRegex(ProjectError, "original reservation unavailable"):
-                async with rs._native_compiler_dispatch_check(
-                    self.authority, self.credential, "run", "compiler"
-                ):
-                    self.fail("transport entered")
+        with (
+            patch.object(
+                NativeLegacySelection,
+                "require_session_reservation",
+                new_callable=AsyncMock,
+                side_effect=ProjectError("original reservation unavailable"),
+            ) as require,
+            self.assertRaisesRegex(ProjectError, "original reservation unavailable"),
+        ):
+            async with rs._native_compiler_dispatch_check(
+                self.authority, self.credential, "run", "compiler"
+            ):
+                self.fail("transport entered")
         require.assert_awaited_once_with(self.credential, "run", "compiler")
