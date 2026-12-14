@@ -40,6 +40,7 @@ from sigma.strategy_inference_ingress import (
 )
 
 if TYPE_CHECKING:
+    from sigma.openai_connection import AuthContext
     from sigma.provider_lifecycle import FencedRole
     from sigma.provider_managed_legacy import NativeLegacySelection
     from sigma.provider_router import SelectedProvider
@@ -1586,6 +1587,130 @@ def _prepare_native_proposal_claim(
     return replace(native, claim_port=claim_intent)
 
 
+async def _read_proposal_response(
+    credential: "AuthContext", headers: dict[str, str], payload: dict[str, Any]
+) -> dict[str, Any]:
+    async with (
+        asyncio.timeout(TIMEOUT_SECONDS),
+        httpx.AsyncClient(
+            timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
+        ) as client,
+        client.stream(
+            "POST",
+            provider_endpoint("responses"),
+            headers=headers,
+            json=payload,
+        ) as response,
+    ):
+        if credential["mode"] == "chatgpt" and response.status_code == 200:
+            raw = await completed(
+                response,
+                hashlib.sha256(
+                    (credential["mode"] + credential["token"]).encode()
+                ).hexdigest(),
+            )
+        else:
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data.extend(chunk)
+                if len(data) > MAX_RESPONSE:
+                    raise ProjectError(
+                        "Provider response exceeded the limit; no strategy was saved."
+                    )
+            if response.status_code != 200:
+                try:
+                    detail = json.loads(data)
+                except ValueError:
+                    detail = {}
+                failure(
+                    response.status_code,
+                    detail,
+                    credential["mode"],
+                    hashlib.sha256(
+                        (credential["mode"] + credential["token"]).encode()
+                    ).hexdigest(),
+                )
+            raw = json.loads(data)
+    return raw
+
+
+def _proposal_preview_result(
+    path: str,
+    project_id: str,
+    output_text: str,
+    returned_model: Any,
+    provider: str,
+    config: dict[str, Any],
+    suggestion_only: bool,
+) -> dict[str, Any]:
+    if suggestion_only:
+        suggestion = StrategySuggestion.model_validate_json(output_text)
+        markdown = suggestion.markdown
+        if markdown is not None and not markdown.strip():
+            raise ValueError("Empty suggestion")
+        if markdown:
+            normalized = " ".join(_normalized_words(markdown))
+            if any(
+                " ".join(_normalized_words(row.title)) in normalized
+                or _strategy_similarity(markdown, row.approach) > 0.75
+                for row in inspect_project(path).project.strategies
+                if row.title.strip()
+            ):
+                markdown = None
+        if not isinstance(returned_model, str) or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
+        ):
+            raise ValueError("Invalid provider model metadata")
+        return {
+            "markdown": markdown,
+            "provenance": asdict(
+                Provenance(provider, returned_model, config["reasoning_effort"])
+            ),
+        }
+    proposal = Proposal.model_validate_json(output_text)
+    if (
+        any(not text.strip() for text in proposal.model_dump().values())
+        or "\n" in proposal.title
+        or "\r" in proposal.title
+        or len(proposal.title.split()) > 12
+        or "\n" in proposal.summary
+        or "\r" in proposal.summary
+    ):
+        raise ValueError("Empty or multiline preview")
+    normalize = lambda text: " ".join(re.findall(r"\w+", text.casefold()))
+
+    def similarity(left: str, right: str) -> float:
+        # Bounded linear work, including repetitive/malformed provider text.
+        a, b = normalize(left).split(), normalize(right).split()
+        grams = lambda words: {tuple(words[i : i + 3]) for i in range(max(1, len(words) - 2))}
+        ga, gb = grams(a), grams(b)
+        return len(ga & gb) / max(1, len(ga | gb))
+
+    for strategy in inspect_project(path).project.strategies:
+        if (
+            normalize(proposal.title) == normalize(strategy.title)
+            or similarity(proposal.approach, strategy.approach) > 0.75
+        ):
+            raise ProjectError(
+                "The proposal repeats an existing direction. Try a different starting point or explicitly regenerate."
+            )
+    if not isinstance(returned_model, str) or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
+    ):
+        raise ValueError("Invalid provider model metadata")
+    return {
+        "draft": proposal.model_dump(),
+        "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
+        "receipt": _receipt(
+            project_id,
+            returned_model,
+            config["reasoning_effort"],
+            _project_input_digest(path),
+            provider=provider,
+        ),
+    }
+
+
 async def generate_proposal(
     path: str,
     seed: str = "",
@@ -1766,47 +1891,7 @@ async def generate_proposal(
                     # A transport timeout can happen after the provider accepted bytes
                     # but before an HTTP response context is entered.
                     cloud_attempt.dispatched = True
-                async with (
-                    asyncio.timeout(TIMEOUT_SECONDS),
-                    httpx.AsyncClient(
-                        timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
-                    ) as client,
-                    client.stream(
-                        "POST",
-                        provider_endpoint("responses"),
-                        headers=headers,
-                        json=payload,
-                    ) as response,
-                ):
-                    if credential["mode"] == "chatgpt" and response.status_code == 200:
-                        raw = await completed(
-                            response,
-                            hashlib.sha256(
-                                (credential["mode"] + credential["token"]).encode()
-                            ).hexdigest(),
-                        )
-                    else:
-                        data = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            data.extend(chunk)
-                            if len(data) > MAX_RESPONSE:
-                                raise ProjectError(
-                                    "Provider response exceeded the limit; no strategy was saved."
-                                )
-                        if response.status_code != 200:
-                            try:
-                                detail = json.loads(data)
-                            except ValueError:
-                                detail = {}
-                            failure(
-                                response.status_code,
-                                detail,
-                                credential["mode"],
-                                hashlib.sha256(
-                                    (credential["mode"] + credential["token"]).encode()
-                                ).hexdigest(),
-                            )
-                        raw = json.loads(data)
+                raw = await _read_proposal_response(credential, headers, payload)
             cloud_research.settle_provider_attempt(cloud_attempt, raw)
             returned_model = raw.get("model", config["model"])
             if native is not None and raw.get("model") != native.selected.model:
@@ -1843,72 +1928,9 @@ async def generate_proposal(
                 provider=provider,
                 admitted=admitted_route is not None or native is not None,
             )
-        if suggestion_only:
-            suggestion = StrategySuggestion.model_validate_json(output_text)
-            markdown = suggestion.markdown
-            if markdown is not None and not markdown.strip():
-                raise ValueError("Empty suggestion")
-            if markdown:
-                normalized = " ".join(_normalized_words(markdown))
-                if any(
-                    " ".join(_normalized_words(row.title)) in normalized
-                    or _strategy_similarity(markdown, row.approach) > 0.75
-                    for row in inspect_project(path).project.strategies
-                    if row.title.strip()
-                ):
-                    markdown = None
-            if not isinstance(returned_model, str) or not re.fullmatch(
-                r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
-            ):
-                raise ValueError("Invalid provider model metadata")
-            return {
-                "markdown": markdown,
-                "provenance": asdict(
-                    Provenance(provider, returned_model, config["reasoning_effort"])
-                ),
-            }
-        proposal = Proposal.model_validate_json(output_text)
-        if (
-            any(not text.strip() for text in proposal.model_dump().values())
-            or "\n" in proposal.title
-            or "\r" in proposal.title
-            or len(proposal.title.split()) > 12
-            or "\n" in proposal.summary
-            or "\r" in proposal.summary
-        ):
-            raise ValueError("Empty or multiline preview")
-        normalize = lambda text: " ".join(re.findall(r"\w+", text.casefold()))
-
-        def similarity(left: str, right: str) -> float:
-            # Bounded linear work, including repetitive/malformed provider text.
-            a, b = normalize(left).split(), normalize(right).split()
-            grams = lambda words: {tuple(words[i : i + 3]) for i in range(max(1, len(words) - 2))}
-            ga, gb = grams(a), grams(b)
-            return len(ga & gb) / max(1, len(ga | gb))
-
-        for strategy in inspect_project(path).project.strategies:
-            if (
-                normalize(proposal.title) == normalize(strategy.title)
-                or similarity(proposal.approach, strategy.approach) > 0.75
-            ):
-                raise ProjectError(
-                    "The proposal repeats an existing direction. Try a different starting point or explicitly regenerate."
-                )
-        if not isinstance(returned_model, str) or not re.fullmatch(
-            r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
-        ):
-            raise ValueError("Invalid provider model metadata")
-        return {
-            "draft": proposal.model_dump(),
-            "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
-            "receipt": _receipt(
-                project_id,
-                returned_model,
-                config["reasoning_effort"],
-                _project_input_digest(path),
-                provider=provider,
-            ),
-        }
+        return _proposal_preview_result(
+            path, project_id, output_text, returned_model, provider, config, suggestion_only
+        )
     except ProjectError:
         raise
     except (TimeoutError, httpx.TimeoutException) as exc:

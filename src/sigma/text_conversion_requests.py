@@ -49,7 +49,9 @@ def _schema(db):
             PRIMARY KEY(project_id, operation_id)
         )
     """)
-    columns = {row["name"] for row in db.execute("PRAGMA table_info(registered_text_conversion_v1)")}
+    columns = {
+        row["name"] for row in db.execute("PRAGMA table_info(registered_text_conversion_v1)")
+    }
     for name, definition in (
         ("native_mode", "INTEGER NOT NULL DEFAULT 0"),
         ("native_receipt", "TEXT"),
@@ -270,8 +272,7 @@ def _cached_proof(db, marker, result, origin):
     if not isinstance(origin, str) or origin == marker["operation_id"]:
         raise ProjectError("Conversion cache origin unavailable.")
     row = db.execute(
-        "SELECT * FROM registered_text_conversion_v1 "
-        "WHERE project_id=? AND operation_id=?",
+        "SELECT * FROM registered_text_conversion_v1 WHERE project_id=? AND operation_id=?",
         (marker["project_id"], origin),
     ).fetchone()
     if (
@@ -358,8 +359,7 @@ def reserve(path: str, operation_id: str, marker: dict[str, Any], verify_source,
         with cloud_research._transaction() as db:
             _schema(db)
             row = db.execute(
-                "SELECT * FROM registered_text_conversion_v1 "
-                "WHERE project_id=? AND operation_id=?",
+                "SELECT * FROM registered_text_conversion_v1 WHERE project_id=? AND operation_id=?",
                 (marker["project_id"], operation_id),
             ).fetchone()
             if row is not None:
@@ -442,8 +442,7 @@ def complete(
         verify_source()
         with cloud_research._transaction() as db:
             pending = db.execute(
-                "SELECT * FROM registered_text_conversion_v1 "
-                "WHERE project_id=? AND operation_id=?",
+                "SELECT * FROM registered_text_conversion_v1 WHERE project_id=? AND operation_id=?",
                 (marker["project_id"], marker["operation_id"]),
             ).fetchone()
             if (
@@ -454,7 +453,9 @@ def complete(
                 or (
                     _native_mode(pending) == 1
                     and (
-                        paid or cache_origin is not None or marker["target"] != marker["source_format"]
+                        paid
+                        or cache_origin is not None
+                        or marker["target"] != marker["source_format"]
                     )
                 )
             ):
@@ -492,7 +493,8 @@ def complete(
 
 
 def _native_mode(row) -> int:
-    mode = row["native_mode"] if "native_mode" in row.keys() else 0
+    keys = row.keys()
+    mode = row["native_mode"] if "native_mode" in keys else 0
     if type(mode) is not int or mode not in (0, 1):
         raise ProjectError("Conversion journal route changed.")
     return mode
@@ -502,13 +504,16 @@ def _require_no_registered_claim(db, marker):
     workspace = cloud_workspaces.current()
     if workspace is None or workspace.verified_subject != marker["owner"]:
         raise ProjectError("Conversion workspace unavailable.")
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_auxiliary_jobs_v1'"
-    ).fetchone() and db.execute(
-        "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE workspace_id=? "
-        "AND operation_id=? AND kind='text_conversion'",
-        (workspace.workspace_id, marker["operation_id"]),
-    ).fetchone():
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_auxiliary_jobs_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE workspace_id=? "
+            "AND operation_id=? AND kind='text_conversion'",
+            (workspace.workspace_id, marker["operation_id"]),
+        ).fetchone()
+    ):
         raise ProjectError("Conversion has conflicting registered execution evidence.")
     return workspace
 
@@ -590,7 +595,8 @@ def _native_settled(db, marker, receipt, *, historical):
             "SELECT COUNT(*) FROM native_project_claims_v1 WHERE workspace_id=? "
             "AND project_id=? AND locator=? AND fingerprint=?",
             (claim.workspace_id, claim.project_id, claim.locator, claim.fingerprint),
-        ).fetchone()[0] != 1
+        ).fetchone()[0]
+        != 1
     ):
         raise ProjectError("Original conversion settlement changed.")
 
@@ -653,9 +659,7 @@ def _check_live_creator(browser: "BrowserAuthority", live: "FencedRole", marker)
         raise ProjectError("Verified conversion creator authorization changed.")
 
 
-def replay_completed(
-    path, operation_id, authored, verify_source, *, browser: "BrowserAuthority"
-):
+def replay_completed(path, operation_id, authored, verify_source, *, browser: "BrowserAuthority"):
     """Replay an exact authored conversion under live role, not current payer."""
     from sigma.provider_lifecycle import role_fence
 
@@ -703,6 +707,8 @@ def replay_completed(
                 if row["result"] is None:
                     raise ProjectError("Conversion request may already have reached the provider.")
                 return _verify_saved_result(db, marker, row)
+    except ProjectError:
+        raise
     except (sqlite3.Error, OSError, TypeError, ValueError, KeyError, IndexError) as exc:
         raise ProjectError("Conversion historical proof could not be verified.") from exc
 
@@ -756,7 +762,8 @@ def complete_native(
         or not isinstance(authored_input[0], dict)
         or authored_input[0].get("role") != "user"
         or not isinstance(authored_input[0].get("content"), str)
-        or hashlib.sha256(authored_input[0]["content"].encode()).hexdigest() != marker["input_sha256"]
+        or hashlib.sha256(authored_input[0]["content"].encode()).hexdigest()
+        != marker["input_sha256"]
     ):
         raise ProjectError("Native conversion authored input changed.")
     # Reuse the existing conversion's schema and Markdown normalization.
@@ -836,13 +843,14 @@ def complete_native(
                         default=str,
                     ),
                 )
-                if (
-                    claim.fingerprint != expected
-                    or (claim.job_id, claim.call_id) != (attempt.job_id, attempt.call_id)
+                if claim.fingerprint != expected or (claim.job_id, claim.call_id) != (
+                    attempt.job_id,
+                    attempt.call_id,
                 ):
                     raise ProjectError("Original Sponsored conversion claim changed.")
                 saved = db.execute(
-                    "SELECT receipt_sha FROM native_project_claims_v1 WHERE call_id=?", (claim.call_id,)
+                    "SELECT receipt_sha FROM native_project_claims_v1 WHERE call_id=?",
+                    (claim.call_id,),
                 ).fetchone()
                 if saved is None:
                     raise ProjectError("Original Sponsored conversion receipt unavailable.")
