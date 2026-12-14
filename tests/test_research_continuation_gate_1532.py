@@ -4,6 +4,7 @@ import unittest
 from copy import deepcopy
 from dataclasses import asdict
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
 from sigma.cloud_research import USD_UNITS
@@ -50,11 +51,9 @@ class ContinuationGateTests(unittest.TestCase):
                 claim_id="private-claim",
                 wire_sha256="private-wire",
             )
-            attempts.append(
-                SimpleNamespace(settlement=settlement, auxiliary_purpose=None)
-            )
+            attempts.append(SimpleNamespace(settlement=settlement, auxiliary_purpose=None))
         proof = SimpleNamespace(clean=True, attempts=attempts)
-        report = settlement_projection(proof)  # type: ignore[arg-type]
+        report = settlement_projection(cast(Any, proof))
         self.assertEqual(report["verified_metered_estimate_usd"], 3)
         self.assertEqual(report["sum_original_metered_reservations_usd"], 5)
         self.assertIsNone(report["subscription_monetary_cost_usd"])
@@ -65,10 +64,10 @@ class ContinuationGateTests(unittest.TestCase):
         self.assertNotIn("private-wire", str(report))
         attempts[2].settlement.reserved_liability_units = None
         self.assertIsNone(
-            settlement_projection(proof)["sum_original_metered_reservations_usd"]  # type: ignore[arg-type]
+            settlement_projection(cast(Any, proof))["sum_original_metered_reservations_usd"]
         )
         for unavailable in (None, SimpleNamespace(clean=False, attempts=attempts)):
-            report = settlement_projection(unavailable)  # type: ignore[arg-type]
+            report = settlement_projection(cast(Any, unavailable))
             self.assertEqual(report["status"], "unverified")
             self.assertEqual(report["attempts"], [])
             self.assertIsNone(report["verified_metered_estimate_usd"])
