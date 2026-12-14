@@ -54,6 +54,7 @@ from sigma.provider_router import (
     SelectedProvider,
     SnapshotFence,
     VerifiedSession,
+    initialize_verified_sponsored_default,
     make_provider_router,
     read_selection,
 )
@@ -103,11 +104,15 @@ class ProviderRegistration:
         bounded_vertex_admission: bool = False,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
+        managed_local_candidate: bool = False,
     ) -> None:
         if bounded_vertex_admission and (
             vertex_source is not None or vertex_scope_verifier is not None
         ):
             raise ValueError("Ambiguous Vertex admission mode.")
+        if managed_local_candidate and not bounded_vertex_admission:
+            raise ValueError("Managed local composition requires bounded Vertex admission.")
+        self.managed_local_candidate = managed_local_candidate
         self._bounded_vertex_admission = bounded_vertex_admission
         self.store = ProviderSettings(
             state_directory / "provider-settings.sqlite3", explicit_only=bounded_vertex_admission
@@ -124,7 +129,17 @@ class ProviderRegistration:
             raise HTTPException(401, "Verified SIGMA session required.") from None
         if (browser.owner, browser.generation) != (session.owner, session.generation):
             raise HTTPException(401, "Verified SIGMA session changed.")
+        if self.managed_local_candidate:
+            return self._managed_snapshot_fence(browser)
         return self.snapshot_fence(browser)
+
+    def _managed_snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
+        return make_snapshot_fence(
+            browser,
+            self.cache,
+            bounded_vertex_admission=True,
+            legacy_native_selection=True,
+        )
 
     def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
         if (
@@ -157,16 +172,11 @@ class ProviderRegistration:
         ):
             raise projects.ProjectError("Managed local provider selection is unavailable.")
         try:
-            selected = await read_selection(
-                self.store,
-                make_snapshot_fence(
-                    browser,
-                    self.cache,
-                    bounded_vertex_admission=True,
-                    legacy_native_selection=True,
-                ),
-                VerifiedSession(browser.owner, browser.generation),
-            )
+            fence = self._managed_snapshot_fence(browser)
+            session = VerifiedSession(browser.owner, browser.generation)
+            if self.managed_local_candidate:
+                await initialize_verified_sponsored_default(self.store, fence, session)
+            selected = await read_selection(self.store, fence, session)
         except ValueError as exc:
             raise projects.ProjectError("Verified provider selection is unavailable.") from exc
         self.managed_launch_route(selected)
@@ -367,7 +377,11 @@ class ProviderRegistration:
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def router(self) -> APIRouter:
-        return make_provider_router(self.store, request_fence=self._request_fence)
+        return make_provider_router(
+            self.store,
+            request_fence=self._request_fence,
+            managed_sponsored_default=self.managed_local_candidate,
+        )
 
     def _resolver(self, browser: BrowserAuthority) -> RouteResolver:
         return RouteResolver(
