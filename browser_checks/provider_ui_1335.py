@@ -444,19 +444,25 @@ with sync_playwright() as playwright:
     # the label, compact selector and account action.
     assert bounds and abs(bounds["height"] - 460) < 5, bounds
     assert abs(bounds["width"] - 520) < 5, bounds
-    # A fixed dialog centers in the layout viewport, which excludes any
-    # classic browser scrollbar. Keep the same five-pixel tolerance.
-    viewport = page.evaluate(
-        """() => ({width: document.documentElement.clientWidth,
-                   height: document.documentElement.clientHeight})"""
+    # html reserves a stable scrollbar gutter. Chromium's clientWidth
+    # can still include it, while fixed-position elements exclude it.
+    # Measure the independent fixed overlay area, including its origin.
+    overlay = page.evaluate(
+        """() => {
+          const probe = document.createElement('div');
+          probe.style.cssText = 'position:fixed;inset:0;visibility:hidden;pointer-events:none';
+          document.body.append(probe);
+          try { return probe.getBoundingClientRect().toJSON(); }
+          finally { probe.remove(); }
+        }"""
     )
-    assert abs(bounds["y"] + bounds["height"] / 2 - viewport["height"] / 2) < 5, (
+    assert abs(bounds["y"] + bounds["height"] / 2 - (overlay["y"] + overlay["height"] / 2)) < 5, (
         bounds,
-        viewport,
+        overlay,
     )
-    assert abs(bounds["x"] + bounds["width"] / 2 - viewport["width"] / 2) < 5, (
+    assert abs(bounds["x"] + bounds["width"] / 2 - (overlay["x"] + overlay["width"] / 2)) < 5, (
         bounds,
-        viewport,
+        overlay,
     )
     startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
     # Real no-auth local backend, not an intercepted master response.
