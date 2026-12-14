@@ -104,6 +104,11 @@ from sigma.text_views import inspect_text, save_source
 if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_managed_legacy import (
+        NativeLegacySelection,
+        NativeProjectClaim,
+        NativeSessionReservation,
+    )
     from sigma.provider_registration import (
         ExecutionBudget,
         NativeWorkspaceClaim,
@@ -302,6 +307,53 @@ async def _registered_research_selection(
     selected = await registration._resolver(browser).selection(project_id, path)
     registration.funding_for(selected)
     return selected
+
+
+async def _managed_native_project_authority(
+    request: Request,
+    registered: "tuple[ProviderRegistration, BrowserAuthority] | None",
+    *,
+    path: str,
+    project_id: str,
+    expected_binding: str | None,
+    kind: Literal["session", "paper", "score", "eli5", "preview"],
+    run_id: str,
+) -> "NativeLegacySelection | None":
+    """Select the existing native project handler without changing legacy settings."""
+    if registered is None or getattr(registered[0], "managed_local_candidate", False) is not True:
+        return None
+    from sigma.provider_managed_legacy import NativeLegacySelection
+    from sigma.provider_project_fence import ExecutionIdentity
+
+    registration, browser = registered
+    selected = await registration.managed_launch_selection(browser)
+    if selected.connection_id != expected_binding:
+        raise ProjectError("AI connection changed. Reopen the project and retry.")
+    if registration.managed_launch_route(selected) == "registered":
+        return None
+    claim = getattr(request.app.state, "managed_legacy_project_claim", None)
+    session_port = getattr(request.app.state, "managed_native_session_reservation", None)
+    if (
+        not callable(session_port if kind == "session" else claim)
+        or getattr(request.app.state, "local_provider_connector", False) is not True
+        or not cloud_auth.config().local
+    ):
+        raise HTTPException(503, "Managed native project allowance is unavailable.")
+    view = await run_in_threadpool(inspect_project, path)
+    if view.project.id != project_id:
+        raise ProjectError("Project identity changed.")
+    return NativeLegacySelection(
+        registration,
+        browser,
+        selected,
+        project_id,
+        view.path,
+        execution=ExecutionIdentity(kind, run_id),
+        claim_port=cast("NativeProjectClaim", claim) if kind != "session" else None,
+        session_reservation_port=(
+            cast("NativeSessionReservation", session_port) if kind == "session" else None
+        ),
+    )
 
 
 def _registered_expected_mode(selected: "SelectedProvider") -> str:
@@ -1852,8 +1904,25 @@ def _registered_paper_auxiliary(
 
 @app.post("/api/projects/papers/{paper_id}/score", dependencies=[Depends(_legacy_model_admission)])
 async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Request):
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
-    if registered is None:
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="score",
+        run_id=paper_id,
+    )
+    if native is not None:
+        credential = await native.resolve()
+        body = body.model_copy(
+            update={"path": native.path, "expected_binding": credential["identity"]}
+        )
+        registered = None
+    if registered is None and native is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -1863,14 +1932,15 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
         _registered_paper_auxiliary(request, *registered) if registered is not None else None
     )
     try:
-        score = await paper_scores.score_paper(
-            body.path,
-            paper_id,
-            body.expected_binding,
-            body.expected_project_id,
-            force=body.force,
-            auxiliary=auxiliary,
-        )
+        with use_native_selection(native) if native is not None else nullcontext():
+            score = await paper_scores.score_paper(
+                body.path,
+                paper_id,
+                body.expected_binding,
+                body.expected_project_id,
+                force=body.force,
+                auxiliary=auxiliary,
+            )
         papers.mark_scored_progress(body.path, paper_id)
         project_collaboration.note_artifact_author(body.path, "paper", paper_id)
         return {"score": score}
@@ -1884,8 +1954,25 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
 async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Request):
     from sigma.paper_eli5 import explain
 
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
-    if registered is None:
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="eli5",
+        run_id=paper_id,
+    )
+    if native is not None:
+        credential = await native.resolve()
+        body = body.model_copy(
+            update={"path": native.path, "expected_binding": credential["identity"]}
+        )
+        registered = None
+    if registered is None and native is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -1893,13 +1980,14 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
         _registered_paper_auxiliary(request, *registered) if registered is not None else None
     )
     try:
-        markdown = await explain(
-            body.path,
-            paper_id,
-            body.expected_binding,
-            body.expected_project_id,
-            auxiliary=auxiliary,
-        )
+        with use_native_selection(native) if native is not None else nullcontext():
+            markdown = await explain(
+                body.path,
+                paper_id,
+                body.expected_binding,
+                body.expected_project_id,
+                auxiliary=auxiliary,
+            )
     except asyncio.CancelledError:
         if memory_guard.is_critical():
             return JSONResponse({"error": memory_guard.MESSAGE}, status_code=503)
@@ -1925,7 +2013,26 @@ async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, re
     """AI formatting is a non-destructive view of the immutable saved paper."""
     from sigma.paper_preview_markdown import format_paper_preview
 
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="preview",
+        run_id=paper_id,
+    )
+    if native is not None:
+        memory_guard.require_capacity()
+        with use_native_selection(native):
+            return {
+                "markdown": await format_paper_preview(
+                    native.path, paper_id, body.expected_project_id
+                )
+            }
     if registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
@@ -2014,16 +2121,41 @@ def paper_delete_view(paper_id: str, path: str):
 @app.post("/api/projects/papers", dependencies=[Depends(_legacy_model_admission)])
 async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     from sigma import paper_inference
+    from sigma.provider_managed_legacy import use_native_selection
 
     admission_started = perf_counter()
     memory_guard.require_capacity()
 
     registered = _provider_execution_context(request)
+    shared = cloud_workspaces.current() is not None
+    run_id = (body.run_id or uuid4().hex) if shared else None
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="paper",
+        run_id=run_id or "",
+    )
     verified_view = None
     registered_config = None
     registered_funding = None
     registered_selection: SelectedProvider | None = None
-    if registered is None:
+    if native is not None:
+        if run_id is None:
+            raise ProjectError("Managed native paper reservation unavailable.")
+        credential = await native.resolve()
+        body = body.model_copy(
+            update={"path": native.path, "expected_binding": credential["identity"]}
+        )
+        view = await run_in_threadpool(inspect_project, native.path)
+        with use_native_selection(native):
+            registered_config = await papers.configuration(view=view, context=credential)
+        if not registered_config["available"]:
+            raise ProjectError(registered_config["message"])
+        registered = None
+    elif registered is None:
         verified_view = await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -2069,9 +2201,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
 
     # Reserve a distinct Paper and number *before* scheduling provider work.
     # Local single-user projects keep their existing checkpoint selection.
-    shared = cloud_workspaces.current() is not None
     reservation: dict[str, Any] | None = None
-    run_id = (body.run_id or uuid4().hex) if shared else None
     # Check the selected run's dependencies before allocating a run/number or
     # creating a task. The generation entry point also rechecks direct callers.
     with papers.paper_run_scope(run_id) if run_id is not None else nullcontext():
@@ -2129,6 +2259,12 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
         continue_funded_paper = resume_stopped
+        if native is not None and existing is not None:
+            # A bounded registered run cannot be reopened as an unbounded
+            # subscription run. Existing artifacts remain readable.
+            from sigma.provider_managed_legacy import require_unfunded_native_paper
+
+            await run_in_threadpool(require_unfunded_native_paper, native, run_id)
         if registered is not None and existing is not None and resume_stopped:
             from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
             from sigma.provider_project_fence import execution_locator
@@ -2193,6 +2329,9 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     )
 
     async def generate_registered(*args, **kwargs):
+        if native is not None:
+            with use_native_selection(native):
+                return await papers.generate(*args, **kwargs)
         if registered is None:
             return await papers.generate(*args, **kwargs)
         registration, browser = registered
@@ -3033,41 +3172,70 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 return historical
             if body.expected_binding is None:
                 raise ProjectError("Select an AI connection before starting research.")
-            selection = await _registered_research_selection(
-                registration, browser, body.expected_project_id, body.path
+            from sigma.provider_managed_legacy import use_native_selection
+
+            native = await _managed_native_project_authority(
+                request,
+                registered,
+                path=body.path,
+                project_id=body.expected_project_id,
+                expected_binding=body.expected_binding,
+                kind="session",
+                run_id=body.idempotency_key,
             )
-            if selection.connection_id != body.expected_binding:
-                raise ProjectError("AI account or billing mode changed before admission.")
-            budget = await _registered_research_budget(
-                request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
-            )
-            try:
-                await _require_unchanged_registered_selection(
-                    registration, browser, body.expected_project_id, body.path, selection
+            if native is not None:
+                if body.continuation_source_session_id is not None:
+                    raise ProjectError("Continuation requires a new authorized research segment.")
+                credential = await native.resolve()
+                with use_native_selection(native):
+                    result = await research_sessions.start_session(
+                        native.path,
+                        body.strategy_id,
+                        body.idempotency_key,
+                        body.expected_project_id,
+                        credential["identity"],
+                        body.expected_limits,
+                        body.strategy_ids,
+                        body.continue_using_saved_type_settings,
+                        body.browser_presence_required,
+                        body.session_settings,
+                    )
+            else:
+                selection = await _registered_research_selection(
+                    registration, browser, body.expected_project_id, body.path
                 )
-            except ProjectError as exc:
-                # Selection changed during trusted funding: no session or diagnostic mutation.
-                raise HTTPException(409, "AI selection changed before admission.") from exc
-            result = await research_role_scheduler.start_admitted_session(
-                body.path,
-                body.strategy_id,
-                body.idempotency_key,
-                body.expected_project_id,
-                body.expected_binding,
-                selection=research_role_scheduler.AdmittedSelection(
-                    selection.connection_id, selection.model, selection.effort
-                ),
-                resolver=registration.research_resolver(browser, budget),
-                lifecycle=registration.research_jobs(
-                    browser, budget=budget, funding=registration.funding_for(selection)
-                ),
-                expected_limits=body.expected_limits,
-                strategy_ids=body.strategy_ids,
-                continue_using_saved_type_settings=body.continue_using_saved_type_settings,
-                browser_presence_required=body.browser_presence_required,
-                session_settings=body.session_settings,
-                continuation_source_session_id=body.continuation_source_session_id,
-            )
+                if selection.connection_id != body.expected_binding:
+                    raise ProjectError("AI account or billing mode changed before admission.")
+                budget = await _registered_research_budget(
+                    request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
+                )
+                try:
+                    await _require_unchanged_registered_selection(
+                        registration, browser, body.expected_project_id, body.path, selection
+                    )
+                except ProjectError as exc:
+                    # Selection changed during trusted funding: no session or diagnostic mutation.
+                    raise HTTPException(409, "AI selection changed before admission.") from exc
+                result = await research_role_scheduler.start_admitted_session(
+                    body.path,
+                    body.strategy_id,
+                    body.idempotency_key,
+                    body.expected_project_id,
+                    body.expected_binding,
+                    selection=research_role_scheduler.AdmittedSelection(
+                        selection.connection_id, selection.model, selection.effort
+                    ),
+                    resolver=registration.research_resolver(browser, budget),
+                    lifecycle=registration.research_jobs(
+                        browser, budget=budget, funding=registration.funding_for(selection)
+                    ),
+                    expected_limits=body.expected_limits,
+                    strategy_ids=body.strategy_ids,
+                    continue_using_saved_type_settings=body.continue_using_saved_type_settings,
+                    browser_presence_required=body.browser_presence_required,
+                    session_settings=body.session_settings,
+                    continuation_source_session_id=body.continuation_source_session_id,
+                )
     except ProjectError as exc:
         safe_message = project_diagnostics.sanitize(str(exc))
         try:
@@ -3199,6 +3367,36 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
                 browser_presence_required=body.browser_presence_required,
                 acknowledge_only=body.request_only,
             )
+        elif body.action == "resume" and getattr(
+            registration, "managed_local_candidate", False
+        ) is True:
+            from sigma.provider_managed_legacy import use_native_selection
+
+            project_id = checkpoint.get("project_id")
+            if not isinstance(project_id, str) or not project_id:
+                raise ProjectError("Research project identity is unavailable.")
+            selected = await registration.managed_launch_selection(browser)
+            native = await _managed_native_project_authority(
+                request,
+                registered,
+                path=body.path,
+                project_id=project_id,
+                expected_binding=selected.connection_id,
+                kind="session",
+                run_id=session_id,
+            )
+            if native is None:
+                raise ProjectError("Resume requires a compatible authorized research segment.")
+            await native.resolve()
+            with use_native_selection(native):
+                result = await research_sessions.control_session(
+                    native.path,
+                    session_id,
+                    body.action,
+                    additional_calls=body.additional_calls,
+                    browser_presence_required=body.browser_presence_required,
+                    acknowledge_only=body.request_only,
+                )
         else:
             raise HTTPException(503, "Registered research admission is unavailable.")
     else:
@@ -5169,7 +5367,11 @@ async def chat_supervisor_view(body: ChatSupervisorRequest, request: Request):
                 raise ProjectError("Workspace provider selection changed.")
         else:
             selected = await workspace_inference_ingress.selection(
-                *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+                *context,
+                body.expected_binding,
+                body.operation_id,
+                body.model,
+                body.reasoning_effort,
             )
         assert body.operation_id is not None
         operation_id = body.operation_id

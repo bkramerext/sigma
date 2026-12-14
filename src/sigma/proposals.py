@@ -762,11 +762,26 @@ async def configuration(
 
     # Future provider calls must use this user's preferences, not the shared project.
     # Frozen historical calls retain their explicit recorded model and effort.
-    user_settings = global_research_settings.load_config()
-    model = frozen_model if frozen_model is not None else user_settings["ai_model"]
-    effort = frozen_effort if frozen_effort is not None else user_settings["reasoning_effort"]
-    if context is None:
-        context = await auth_context()
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is not None:
+        model, effort = native.selected.model, native.selected.effort
+        if (
+            (snapshot is not None and snapshot.project.id != native.project_id)
+            or (frozen_model is not None and frozen_model != model)
+            or (frozen_effort is not None and frozen_effort != effort)
+        ):
+            raise ProjectError("Managed native project or Model/Thinking selection changed.")
+        context = (
+            await native.resolve() if context is None else await native.verify_context(context)
+        )
+    else:
+        user_settings = global_research_settings.load_config()
+        model = frozen_model if frozen_model is not None else user_settings["ai_model"]
+        effort = frozen_effort if frozen_effort is not None else user_settings["reasoning_effort"]
+        if context is None:
+            context = await auth_context()
     discovery = await models(context=context)
     available = False
     message = discovery["connection"]["guidance"]

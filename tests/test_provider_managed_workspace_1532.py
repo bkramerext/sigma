@@ -5,7 +5,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -671,7 +671,9 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         )
         application = FastAPI()
         application.exception_handlers.update(api.app.exception_handlers)
-        application.add_api_route("/api/chat/supervisor", api.chat_supervisor_view, methods=["POST"])
+        application.add_api_route(
+            "/api/chat/supervisor", api.chat_supervisor_view, methods=["POST"]
+        )
         application.state.local_provider_connector = True
         application.state.managed_native_workspace_claim = (
             provider_native_claims.reserve_native_workspace
@@ -725,45 +727,49 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         def provider_client(**kwargs):
             return original_client(transport=httpx.MockTransport(send))
 
-        with (
-            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
-            patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
-            patch.object(registration, "managed_launch_selection", new_callable=AsyncMock) as select,
-            patch.object(registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()),
-            patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
-            patch.object(
-                provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
-            ),
-            patch.object(provider_openai_authority, "context_scope", return_value=scope),
-            patch.object(provider_registration, "verified_workspace", return_value=workspace),
-            patch.object(provider_registration, "role_fence", return_value=nullcontext(live)),
-            patch.object(provider_registration, "locked_job_quota", return_value=quota),
-            patch.object(provider_native_claims, "verified_workspace", return_value=workspace),
-            patch.object(provider_native_claims, "role_fence", return_value=nullcontext(live)),
-            patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
-            patch.object(provider_workspace_operations, "verified_workspace", return_value=workspace),
-            patch.object(provider_workspace_operations, "role_fence", return_value=nullcontext(live)),
-            patch.object(workspace_inference_ingress, "verified_workspace", return_value=workspace),
-            patch.object(cloud_research, "_database", return_value=database),
-            patch.object(cloud_research, "standalone_call_reservation", return_value=(0.1, 100)),
-            patch.object(research_sessions, "_estimate_cost", return_value=0.02),
-            patch.object(login_activity, "require_execution_access"),
-            patch.object(chat.httpx, "AsyncClient", side_effect=provider_client),
-            patch.object(chat, "completed", return_value=raw),
-            patch.object(
-                chat, "models", return_value={
-                    "connection": {"status": "connected"},
-                    "models": [{"id": model, "availability": "available"}],
-                },
-            ),
-            patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
-            patch.object(
-                cloud_research, "start_provider_attempt", side_effect=AssertionError("legacy reserve")
-            ),
-            patch.object(
-                workspace_inference_ingress, "execute", new_callable=AsyncMock
-            ) as registered,
-        ):
+        with ExitStack() as stack:
+            select = stack.enter_context(
+                patch.object(registration, "managed_launch_selection", new_callable=AsyncMock)
+            )
+            registered = stack.enter_context(
+                patch.object(workspace_inference_ingress, "execute", new_callable=AsyncMock)
+            )
+            for patcher in (
+                patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+                patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
+                patch.object(registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()),
+                patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
+                patch.object(
+                    provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
+                ),
+                patch.object(provider_openai_authority, "context_scope", return_value=scope),
+                patch.object(provider_registration, "verified_workspace", return_value=workspace),
+                patch.object(provider_registration, "role_fence", return_value=nullcontext(live)),
+                patch.object(provider_registration, "locked_job_quota", return_value=quota),
+                patch.object(provider_native_claims, "verified_workspace", return_value=workspace),
+                patch.object(provider_native_claims, "role_fence", return_value=nullcontext(live)),
+                patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
+                patch.object(provider_workspace_operations, "verified_workspace", return_value=workspace),
+                patch.object(provider_workspace_operations, "role_fence", return_value=nullcontext(live)),
+                patch.object(workspace_inference_ingress, "verified_workspace", return_value=workspace),
+                patch.object(cloud_research, "_database", return_value=database),
+                patch.object(cloud_research, "standalone_call_reservation", return_value=(0.1, 100)),
+                patch.object(research_sessions, "_estimate_cost", return_value=0.02),
+                patch.object(login_activity, "require_execution_access"),
+                patch.object(chat.httpx, "AsyncClient", side_effect=provider_client),
+                patch.object(chat, "completed", return_value=raw),
+                patch.object(
+                    chat, "models", return_value={
+                        "connection": {"status": "connected"},
+                        "models": [{"id": model, "availability": "available"}],
+                    },
+                ),
+                patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
+                patch.object(
+                    cloud_research, "start_provider_attempt", side_effect=AssertionError("legacy reserve")
+                ),
+            ):
+                stack.enter_context(patcher)
             async with browser_client as client:
                 for provider in (personal, sponsor):
                     select.return_value = provider
@@ -820,6 +826,196 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     [("personal", "usage_reported"), ("sponsored", "usage_estimated")],
                 )
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
+    async def test_existing_preview_http_uses_native_structured_transport_and_exact_payer(self):
+        from fastapi import FastAPI
+
+        from sigma import (
+            api,
+            cloud_auth,
+            login_activity,
+            paper_preview_markdown,
+            papers,
+            projects,
+            proposals,
+            provider_lifecycle,
+            provider_managed_legacy,
+            provider_project_fence,
+            provider_workspace_operations,
+        )
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        path = str(root / "fixture.sigma")
+        view = SimpleNamespace(project=SimpleNamespace(id="project"), path=path)
+        browser = BrowserAuthority("owner", "generation", "proof")
+        registration = provider_registration.ProviderRegistration(
+            root, bounded_vertex_admission=True, managed_local_candidate=True
+        )
+        model = chat.DEFAULT_MODEL
+        scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
+        personal = SelectedProvider(
+            "connection", "chatgpt", "openai", model, "high", scope, "1", "1", "chatgpt"
+        )
+        sponsor = replace(personal, kind="chatgpt_sponsored")
+        credential = AuthContext(
+            mode="chatgpt", status="connected", token="fixture", identity="actual-native-identity"
+        )
+        workspace = SimpleNamespace(workspace_id="workspace")
+        live = object()
+        sponsored_attempt = cloud_research.ProviderAttempt(
+            "job",
+            "call",
+            model,
+            native_funding="sponsored",
+            native_project_claim=cloud_research.NativeProjectClaimIdentity(
+                "job", "call", workspace.workspace_id, browser.owner, "project", "fixture",
+                "epoch", "a" * 64, 100, 100, False,
+            ),
+        )
+        claim = Mock(side_effect=[None, sponsored_attempt])
+        application = FastAPI()
+        application.exception_handlers.update(api.app.exception_handlers)
+        application.add_api_route(
+            "/api/projects/papers/{paper_id}/markdown-preview",
+            api.paper_markdown_preview_view,
+            methods=["POST"],
+        )
+        application.state.local_provider_connector = True
+        application.state.managed_legacy_project_claim = claim
+
+        @asynccontextmanager
+        async def writer(*args):
+            yield credential
+
+        sends = []
+
+        def send(request):
+            payload = json.loads(request.content)
+            self.assertEqual(request.headers["Authorization"], "Bearer fixture")
+            self.assertEqual(payload["model"], model)
+            self.assertEqual(payload["reasoning"], {"effort": "high"})
+            self.assertTrue(payload["stream"])
+            self.assertNotIn("max_output_tokens", payload)
+            self.assertEqual(payload["text"]["format"]["name"], "sigma_paper_preview_markdown")
+            self.assertEqual(claim.call_count, len(sends) + 1)
+            sends.append(payload)
+            return httpx.Response(200, content=b"fixture")
+
+        raw = {
+            "status": "completed",
+            "model": model,
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": '{"body":"# Fixture body"}'}],
+                }
+            ],
+            "usage": {
+                "input_tokens": 30,
+                "output_tokens": 10,
+                "input_tokens_details": {"cached_tokens": 0},
+            },
+        }
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=application), base_url="http://test"
+        )
+        client_type = httpx.AsyncClient
+        with ExitStack() as stack:
+            select = stack.enter_context(
+                patch.object(registration, "managed_launch_selection", new_callable=AsyncMock)
+            )
+            settle = stack.enter_context(patch.object(cloud_research, "settle_provider_attempt"))
+            finish = stack.enter_context(patch.object(cloud_research, "finish_provider_attempt"))
+            for patcher in (
+                patch.object(
+                    api, "_provider_execution_context", return_value=(registration, browser)
+                ),
+                patch.object(api, "inspect_project", return_value=view),
+                patch.object(projects, "inspect_project", return_value=view),
+                patch.object(paper_preview_markdown, "inspect_project", return_value=view),
+                patch.object(
+                    paper_preview_markdown, "_source", return_value=({}, "Fixture body")
+                ),
+                patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
+                patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
+                patch.object(
+                    provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
+                ),
+                patch.object(provider_openai_authority, "context_scope", return_value=scope),
+                patch.object(
+                    provider_workspace_operations, "verified_workspace", return_value=workspace
+                ),
+                patch.object(
+                    provider_lifecycle, "locked_job_quota",
+                    return_value=SimpleNamespace(workspace=workspace),
+                ),
+                patch.object(provider_lifecycle, "role_fence", return_value=nullcontext(live)),
+                patch.object(
+                    registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()
+                ),
+                patch.object(provider_project_fence, "execution_locator", return_value="fixture"),
+                patch.object(
+                    provider_project_fence, "project_admission_fence",
+                    side_effect=lambda *args: nullcontext(),
+                ),
+                patch.object(
+                    proposals, "models",
+                    return_value={
+                        "connection": {"status": "connected", "mode": "chatgpt", "guidance": ""},
+                        "models": [{"id": model, "availability": "available"}],
+                    },
+                ),
+                patch.object(login_activity, "require_execution_access"),
+                patch.object(papers, "completed", return_value=raw),
+                patch.object(
+                    papers.httpx, "AsyncClient",
+                    side_effect=lambda **kwargs: client_type(transport=httpx.MockTransport(send)),
+                ),
+                patch.object(
+                    cloud_research, "start_provider_attempt",
+                    side_effect=AssertionError("ambient allowance"),
+                ),
+            ):
+                stack.enter_context(patcher)
+            async with client:
+                for selected in (personal, sponsor):
+                    select.return_value = selected
+                    body = {
+                        "path": path,
+                        "expected_project_id": "project",
+                        "expected_binding": selected.connection_id,
+                    }
+                    response = await client.post(
+                        "/api/projects/papers/fixture/markdown-preview", json=body
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), {"markdown": "# Fixture body"})
+                    self.assertIsNone(provider_managed_legacy.current_native_selection())
+                self.assertEqual(len(sends), 2)
+                for call, selected, payload in zip(
+                    claim.call_args_list, (personal, sponsor), sends, strict=True
+                ):
+                    self.assertEqual(call.args[:4], (live, selected, "project", path))
+                    self.assertEqual(call.args[4], payload)
+                    self.assertEqual(call.args[5], 14000)
+                settle.assert_any_call(None, raw)
+                settle.assert_any_call(sponsored_attempt, raw)
+                finish.assert_called_once_with(sponsored_attempt)
+                self.assertTrue(sponsored_attempt.dispatched)
+
+                denied = await client.post(
+                    "/api/projects/papers/fixture/markdown-preview",
+                    json={**body, "expected_binding": "stale"},
+                )
+                self.assertEqual(denied.status_code, 400, denied.text)
+                del application.state.managed_legacy_project_claim
+                denied = await client.post(
+                    "/api/projects/papers/fixture/markdown-preview", json=body
+                )
+                self.assertEqual(denied.status_code, 503, denied.text)
+                self.assertEqual(len(sends), 2)
 
     async def test_research_detail_original_evidence_is_independent_of_selected_provider(self):
         from sigma import api, cloud_auth, cloud_workspaces, research_sessions

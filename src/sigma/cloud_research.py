@@ -1010,6 +1010,21 @@ def standalone_call_reservation(
     return float(max(rounded, Decimal("0.01"))), input_bytes + output_tokens
 
 
+@dataclass(frozen=True)
+class NativeProjectClaimIdentity:
+    job_id: str
+    call_id: str
+    workspace_id: str
+    owner: str
+    project_id: str
+    locator: str
+    epoch: str
+    fingerprint: str
+    reserved_units: int
+    reserved_tokens: int
+    global_cap_exempt: bool
+
+
 @dataclass
 class ProviderAttempt:
     job_id: str
@@ -1022,6 +1037,7 @@ class ProviderAttempt:
     native_claim: tuple[str, str, str, str] | None = None
     native_funding: Literal["personal", "sponsored"] | None = None
     native_authored_sha256: str | None = None
+    native_project_claim: NativeProjectClaimIdentity | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:
@@ -1092,7 +1108,7 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
         if parsed and attempt.native_funding != "personal"
         else None
     )
-    if attempt.native_claim is not None:
+    if attempt.native_claim is not None or attempt.native_project_claim is not None:
         from sigma.provider_native_claims import settle_native_workspace
 
         settle_native_workspace(
@@ -1117,7 +1133,7 @@ def finish_provider_attempt(attempt: ProviderAttempt | None) -> None:
     """Release its concurrency slot and preserve any dispatched uncertain charge."""
     if attempt is None:
         return
-    if attempt.native_claim is not None:
+    if attempt.native_claim is not None or attempt.native_project_claim is not None:
         from sigma.provider_native_claims import finish_native_workspace
 
         finish_native_workspace(attempt)
@@ -1829,6 +1845,15 @@ def _reject_claimed_provider_call(db: sqlite3.Connection, call_id: str) -> None:
         ).fetchone()
     ):
         raise CloudResearchUnavailable("Provider attempt requires its original native claim.")
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_project_claims_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM native_project_claims_v1 WHERE call_id=?", (call_id,)
+        ).fetchone()
+    ):
+        raise CloudResearchUnavailable("Provider attempt requires its original native project claim.")
     if (
         db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
