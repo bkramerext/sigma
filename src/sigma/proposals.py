@@ -1605,9 +1605,7 @@ async def _read_proposal_response(
         if credential["mode"] == "chatgpt" and response.status_code == 200:
             raw = await completed(
                 response,
-                hashlib.sha256(
-                    (credential["mode"] + credential["token"]).encode()
-                ).hexdigest(),
+                hashlib.sha256((credential["mode"] + credential["token"]).encode()).hexdigest(),
             )
         else:
             data = bytearray()
@@ -1626,9 +1624,7 @@ async def _read_proposal_response(
                     response.status_code,
                     detail,
                     credential["mode"],
-                    hashlib.sha256(
-                        (credential["mode"] + credential["token"]).encode()
-                    ).hexdigest(),
+                    hashlib.sha256((credential["mode"] + credential["token"]).encode()).hexdigest(),
                 )
             raw = json.loads(data)
     return raw
@@ -1663,9 +1659,7 @@ def _proposal_preview_result(
             raise ValueError("Invalid provider model metadata")
         return {
             "markdown": markdown,
-            "provenance": asdict(
-                Provenance(provider, returned_model, config["reasoning_effort"])
-            ),
+            "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
         }
     proposal = Proposal.model_validate_json(output_text)
     if (
