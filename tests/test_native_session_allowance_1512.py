@@ -62,7 +62,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     )
     binding = InferenceBinding(
         "owner", "project", "run", "native-1", "personal", "openai", "chatgpt",
-        "personal", "principal", None, None, "g", "gpt-test", "high",
+        "personal", "principal", None, None, "g", "gpt-4.1-mini", "high",
     )
     vertex = InferenceBinding(
         "owner", "project", "run", "vertex-1", "vertex", "vertex", "gemini",
