@@ -5578,6 +5578,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                         instructions_override=lean_explorer.ANALYSIS_INSTRUCTIONS,
                         before_publish=verify_source,
                         resource_fence=resource_fence,
+                        replay_resource_fence=replay_fence,
                         publish=publish,
                     )
                 )
