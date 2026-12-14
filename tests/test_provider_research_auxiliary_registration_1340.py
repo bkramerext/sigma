@@ -31,6 +31,7 @@ from sigma.provider_research_auxiliary import (
 )
 from sigma.provider_resolver import AttemptRequest
 from sigma.provider_settlement_proof import (
+    read_original_run_attempts,
     read_research_auxiliary_settlement,
     read_research_settlement,
 )
@@ -319,6 +320,53 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         jobs.finish(self.view.path, record)
         self.assertEqual(read_research_auxiliary_settlement(intent, **kwargs), proof)
         self.assertIsNone(read_research_auxiliary_settlement(unknown, **unknown_kwargs))
+        original = read_original_run_attempts(
+            project_id=self.view.project.id, session_id=self.run_id,
+            idempotency_key="auxiliary-registry",
+        )
+        assert original is not None
+        self.assertFalse(original.clean)
+        self.assertEqual({item.state for item in original.attempts}, {"settled", "unknown"})
+
+    async def test_original_run_proof_includes_auxiliary_and_missing_evidence(self):
+        _, jobs, record = await self._prepare()
+        intent = self._intent("original-run")
+        async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+            binding = route.binding
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(self.wire(binding), lease, "original")
+            await route.authority.finish(
+                binding, AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                "original",
+            )
+        args = {
+            "project_id": self.view.project.id,
+            "session_id": self.run_id,
+            "idempotency_key": "auxiliary-registry",
+        }
+        active = read_original_run_attempts(**args)
+        assert active is not None
+        self.assertFalse(active.clean)
+        jobs.finish(self.view.path, record)
+        before = self._ledger_snapshot()
+        with patch.object(cloud_auth, "current_principal", return_value=None):
+            proof = read_original_run_attempts(**args)
+        assert proof is not None
+        self.assertTrue(proof.clean)
+        self.assertEqual(len(proof.attempts), 1)
+        settled = proof.attempts[0].settlement
+        assert settled is not None
+        self.assertEqual(settled.funding, binding.funding)
+        self.assertEqual(settled.usage.input_tokens, 100)
+        self.assertIsNone(read_original_run_attempts(**{**args, "idempotency_key": "wrong"}))
+        self.assertEqual(self._ledger_snapshot(), before)
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                       (intent.attempt_id,))
+        missing = read_original_run_attempts(**args)
+        assert missing is not None
+        self.assertFalse(missing.clean)
+        self.assertEqual(missing.attempts[0].state, "unverified")
 
     async def test_funded_job_auxiliary_ports_use_original_registered_cap(self):
         budget, jobs, record = await self._prepare()

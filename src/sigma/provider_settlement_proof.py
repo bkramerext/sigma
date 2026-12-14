@@ -235,6 +235,183 @@ def _read(
     )
 
 
+@dataclass(frozen=True)
+class OriginalRunAttempt:
+    attempt_id: str
+    state: Literal["settled", "unknown", "intent", "unverified"]
+    settlement: ResearchSettlementProof | None = None
+
+
+@dataclass(frozen=True)
+class OriginalRunProof:
+    job_status: str
+    attempts: tuple[OriginalRunAttempt, ...]
+
+    @property
+    def clean(self) -> bool:
+        return (
+            self.job_status in ("terminal", "paused", "interrupted")
+            and bool(self.attempts)
+            and all(item.state == "settled" and item.settlement is not None for item in self.attempts)
+        )
+
+
+def _read_original_run(
+    db: sqlite3.Connection, *, project_id: str, session_id: str, idempotency_key: str
+) -> OriginalRunProof | None:
+    marker = db.execute(
+        "SELECT a.owner,a.workspace_id,a.project_id,a.project_relpath,a.idempotency_key,"
+        "j.workspace_id,j.project_id,j.project_relpath,j.idempotency_key,j.job_kind,"
+        "j.session_slot,j.status "
+        "FROM admitted_research_jobs_v1 a JOIN jobs j ON j.session_id=a.session_id "
+        "WHERE a.session_id=?",
+        (session_id,),
+    ).fetchone()
+    if marker is None:
+        return None
+    owner, workspace_id, original_project, locator, key = tuple(marker)[:5]
+    if (
+        not all((owner, workspace_id, locator, key))
+        or (original_project, key) != (project_id, idempotency_key)
+        or tuple(marker)[5:11] != (workspace_id, project_id, locator, key, "research", 1)
+    ):
+        return None
+    saved_cap = db.execute(
+        "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
+        "WHERE workspace_id=? AND job_id=?",
+        (workspace_id, session_id),
+    ).fetchone()
+    if saved_cap is None:
+        return None
+    scope, units, calls, tokens = tuple(saved_cap)
+    if (
+        scope not in ("metered", "all_provider")
+        or (units is None and scope != "metered")
+        or (units is not None and (type(units) is not int or units < 0))
+        or type(calls) is not int
+        or calls < 1
+        or type(tokens) is not int
+        or tokens < 1
+    ):
+        return None
+    cap = (scope, units, calls, tokens)
+    # Include both ledger projections and every auxiliary slot, even if one
+    # projection is missing. A missing/zero-send slot cannot prove clean history.
+    ids = {
+        row[0]
+        for row in db.execute(
+            "SELECT call_id FROM calls WHERE session_id=? "
+            "UNION SELECT attempt_id FROM provider_attempts_v1 WHERE job_id=?",
+            (session_id, session_id),
+        )
+    }
+    auxiliary_rows = {}
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='admitted_research_auxiliary_intents_v1'"
+    ).fetchone():
+        auxiliary_rows = {
+            row["attempt_id"]: row
+            for row in db.execute(
+                "SELECT * FROM admitted_research_auxiliary_intents_v1 WHERE session_id=?",
+                (session_id,),
+            )
+        }
+        ids.update(auxiliary_rows)
+    attempts = []
+    for attempt_id in sorted(ids):
+        detail = db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
+        call = db.execute(
+            "SELECT workspace_id,session_id,status FROM calls WHERE call_id=?", (attempt_id,)
+        ).fetchone()
+        if (
+            detail is None
+            or call is None
+            or (detail["workspace_id"], detail["job_id"], detail["operation_id"])
+            != (workspace_id, session_id, session_id)
+            or tuple(call)[:2] != (workspace_id, session_id)
+            or detail["conflict"] != 0
+        ):
+            attempts.append(OriginalRunAttempt(attempt_id, "unverified"))
+            continue
+        state = detail["state"]
+        if state == "unknown" and call["status"] == "unknown":
+            attempts.append(OriginalRunAttempt(attempt_id, "unknown"))
+            continue
+        if state == "intent" and call["status"] == "reserved":
+            attempts.append(OriginalRunAttempt(attempt_id, "intent"))
+            continue
+        auxiliary = None
+        raw = auxiliary_rows.get(attempt_id)
+        if raw is not None:
+            auxiliary = ResearchAuxiliaryIntent(
+                locator, project_id, session_id, raw["task_id"], attempt_id,
+                raw["purpose"], raw["context_sha256"]
+            )
+        proof = _read(
+            db,
+            workspace_id=workspace_id,
+            owner=owner,
+            locator=locator,
+            project_id=project_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+            claim_id=detail["claim_id"],
+            wire_sha256=detail["wire_sha"],
+            family=detail["family"],
+            model=detail["model"],
+            effort=detail["effort"],
+            cap=cap,
+            auxiliary=auxiliary,
+        )
+        attempts.append(
+            OriginalRunAttempt(attempt_id, "settled", proof)
+            if proof is not None
+            else OriginalRunAttempt(attempt_id, "unverified")
+        )
+    return OriginalRunProof(marker["status"], tuple(attempts))
+
+
+def read_original_run_attempts(
+    *, project_id: str, session_id: str, idempotency_key: str
+) -> OriginalRunProof | None:
+    """Internal read after caller authorizes the exact saved source and lineage.
+
+    Uses original durable identity, not the current caller's payer or credentials.
+    Never expose the result directly as an API response or treat it as authority
+    to send. Caller must also reconcile domain checkpoint identities and output.
+    Missing original ledger evidence is not a clean local run.
+    """
+    if not all(
+        isinstance(value, str) and value
+        for value in (project_id, session_id, idempotency_key)
+    ):
+        return None
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            return _read_original_run(
+                db, project_id=project_id, session_id=session_id, idempotency_key=idempotency_key
+            )
+    except (
+        sqlite3.Error,
+        projects.ProjectError,
+        cloud_research.CloudResearchUnavailable,
+        InvalidOperation,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        OSError,
+        OverflowError,
+    ):
+        return None
+
+
 def read_research_settlement(
     *,
     path: str,
