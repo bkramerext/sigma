@@ -46,6 +46,39 @@ class ContinuationGateTests(unittest.TestCase):
                 ]
             },
             {"current_steps": ["active"]},
+            {
+                "supervisor_reviews": [
+                    {"status": "failed", "token_usage_status": "unavailable"}
+                ]
+            },
+            {
+                "steps": [
+                    {
+                        "status": "completed",
+                        "token_usage": {
+                            "input_tokens": 4,
+                            "output_tokens": 1,
+                            "cached_input_tokens": 5,
+                        },
+                    }
+                ]
+            },
+            {
+                "steps": [
+                    {
+                        "status": "completed",
+                        "inference_observation": {
+                            "receipt_state": "terminal",
+                            "usage": {
+                                "invalid": False,
+                                "input_tokens": 4,
+                                "output_tokens": 1,
+                                "reasoning_output_tokens": 2,
+                            },
+                        },
+                    }
+                ]
+            },
             {"obligation_curation_attempts": [None]},
             {"obligation_curation_attempts": [{"status": "unknown"}]},
             {
@@ -145,6 +178,8 @@ class ContinuationGateTests(unittest.TestCase):
             "reference_compilation": {
                 "status": "completed",
                 "admitted_attempt_id": "compiler",
+                "admitted_task_id": "compiler-task",
+                "admitted_context_sha256": "compiler-context",
                 "attempts": [
                     {
                         "attempt_id": "compiler",
@@ -167,6 +202,17 @@ class ContinuationGateTests(unittest.TestCase):
             SimpleNamespace(
                 attempt_id=identifier,
                 state="settled",
+                auxiliary_purpose=(
+                    "reference_compiler" if identifier == "compiler"
+                    else "obligation_curation" if identifier == "curation"
+                    else None
+                ),
+                auxiliary_task_id=(
+                    identifier + "-task" if identifier in ("compiler", "curation") else None
+                ),
+                auxiliary_context_sha256=(
+                    identifier + "-context" if identifier in ("compiler", "curation") else None
+                ),
                 settlement=SimpleNamespace(
                     attempt_id=identifier,
                     claim_id="claim-" + identifier,
@@ -180,9 +226,23 @@ class ContinuationGateTests(unittest.TestCase):
             )
             for identifier in ids
         )
-        with patch(
-            "sigma.provider_settlement_proof.read_original_run_attempts", create=True
-        ) as lookup:
+        with (
+            patch(
+                "sigma.provider_settlement_proof.read_original_run_attempts", create=True
+            ) as lookup,
+            patch(
+                "sigma.research_admitted_compiler._semantic",
+                return_value=("fixture", "compiler-context"),
+            ),
+            patch(
+                "sigma.research_admitted_curation._intent",
+                return_value=SimpleNamespace(
+                    purpose="obligation_curation",
+                    task_id="curation-task",
+                    context_sha256="curation-context",
+                ),
+            ),
+        ):
             for proof in (None, SimpleNamespace(clean=False, attempts=attempts)):
                 lookup.return_value = proof
                 with self.assertRaisesRegex(ProjectError, "unresolved original"):
@@ -207,6 +267,14 @@ class ContinuationGateTests(unittest.TestCase):
                     tampered["steps"][0]["inference_observation"][field] = changed
                     with self.assertRaisesRegex(ProjectError, "disagrees"):
                         require_clean_attempt_history(tampered)
+            for field in ("auxiliary_purpose", "auxiliary_task_id", "auxiliary_context_sha256"):
+                with self.subTest(field=field):
+                    altered = deepcopy(attempts)
+                    setattr(altered[2], field, "wrong-slot")
+                    lookup.return_value = SimpleNamespace(clean=True, attempts=altered)
+                    with self.assertRaisesRegex(ProjectError, "original auxiliary identity"):
+                        require_clean_attempt_history(source)
+            lookup.return_value = SimpleNamespace(clean=True, attempts=attempts)
             tampered = deepcopy(source)
             tampered["reference_compilation"]["attempts"] = []
             with self.assertRaises(ProjectError):
