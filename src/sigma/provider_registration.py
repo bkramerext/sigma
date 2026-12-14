@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -212,10 +212,43 @@ class ProviderRegistration:
         native_claim: NativeWorkspaceClaim,
         registered_handler: Callable[[], Awaitable[str]],
     ) -> str:
-        """Dispatch an ordinary chat to exactly one trusted handler.
+        """Compatibility wrapper for the chat-turn text response."""
 
-        The native port is supplied only by server composition. No ambient
-        credential lookup, transport fallback, or claim based on a UI DTO.
+        async def registered_result() -> dict[str, Any]:
+            return {"text": await registered_handler()}
+
+        result = await self.managed_workspace_domain(
+            browser,
+            selected,
+            operation=operation,
+            speaker=speaker,
+            messages=messages,
+            research_objective=research_objective,
+            native_claim=native_claim,
+            registered_handler=registered_result,
+        )
+        text = result.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise projects.ProjectError("Managed chat result is invalid.")
+        return text
+
+    async def managed_workspace_domain(
+        self,
+        browser: BrowserAuthority,
+        selected: SelectedProvider,
+        *,
+        operation: WorkspaceOperation,
+        speaker: chat.Speaker,
+        messages: list[dict[str, Any]],
+        research_objective: str,
+        native_claim: NativeWorkspaceClaim,
+        registered_handler: Callable[[], Awaitable[dict[str, Any]]],
+        supervisor_latched: bool = False,
+    ) -> dict[str, Any]:
+        """Dispatch chat or process-only supervision under the original native claim.
+
+        Lean dossiers require an additional source/resource fence and are not
+        admitted here. Research and paper jobs have separate lifecycle contracts.
         """
         from sigma.provider_openai_authority import (
             context_scope,
@@ -230,7 +263,9 @@ class ProviderRegistration:
             raise projects.ProjectError("Invalid managed chat conversation identity.") from exc
         if (
             operation.workspace_id != workspace.workspace_id
-            or operation.kind != "chat_turn"
+            or operation.kind not in ("chat_turn", "chat_supervisor")
+            or (operation.kind == "chat_supervisor") != (speaker == "supervisor")
+            or (operation.kind != "chat_supervisor" and supervisor_latched)
             or operation.resource_id != conversation_id
             or operation.semantic_v2_sha256 is None
             or selected.scope.owner != browser.owner
@@ -333,6 +368,7 @@ class ProviderRegistration:
             model=selected.model,
             reasoning_effort=selected.effort,
             research_objective=research_objective,
+            supervisor_latched=supervisor_latched,
             native_launch=chat.NativeChatLaunch(
                 frozen, selected.model, selected.effort, sponsored, claim
             ),
@@ -344,10 +380,27 @@ class ProviderRegistration:
         # a successful result to the client, without querying today's payer.
         from sigma.provider_native_claims import complete_native_workspace
 
+        if operation.kind == "chat_supervisor":
+            from sigma.chat_supervisor import parse_assessment
+            from sigma.provider_native_claims import complete_native_domain
+
+            # Validate before publication as well as inside the native journal.
+            assessment = parse_assessment(text)
+            result = complete_native_domain(
+                browser,
+                operation,
+                winning_attempt,
+                text=text,
+                publish=parse_assessment,
+                resource_fence=nullcontext,
+            )
+            if result != assessment:
+                raise projects.ProjectError("Managed native supervisor receipt changed.")
+            return result
         result = complete_native_workspace(browser, operation, winning_attempt, text=text)
         if result.get("text") != text:
             raise projects.ProjectError("Managed native result receipt changed.")
-        return text
+        return result
 
     @staticmethod
     def funding_for(selected: SelectedProvider) -> AuxiliaryFunding:

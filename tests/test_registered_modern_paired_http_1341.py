@@ -530,7 +530,9 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                             side_effect=AssertionError("Report must not resolve today's provider"),
                         ):
                             report = rs.get_session(path, run_id, browser=self.browser)
-                        accounting = report["outcome"]["metrics"]["economics"]["original_settlement"]
+                        accounting = report["outcome"]["metrics"]["economics"][
+                            "original_settlement"
+                        ]
                         self.assertEqual(accounting["status"], "verified")
                         self.assertEqual(
                             accounting["verified_metered_estimate_usd"],
@@ -548,7 +550,9 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                         )
                         with patch(
                             "sigma.provider_settlement_proof.read_original_run_attempts",
-                            side_effect=AssertionError("Portable reporting must not read the ledger"),
+                            side_effect=AssertionError(
+                                "Portable reporting must not read the ledger"
+                            ),
                         ):
                             portable = research_metrics.from_saved_record(
                                 final,
@@ -562,7 +566,9 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                         with (
                             patch(
                                 "sigma.provider_lifecycle.role_fence",
-                                side_effect=projects.ProjectError("Provider authorization revoked."),
+                                side_effect=projects.ProjectError(
+                                    "Provider authorization revoked."
+                                ),
                             ),
                             patch(
                                 "sigma.provider_settlement_proof.read_original_run_attempts",
