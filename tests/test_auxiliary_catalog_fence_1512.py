@@ -45,9 +45,11 @@ def test_auxiliary_catalog_replacement_expiry_and_missing_proof() -> None:
         with selected.dispatch_fence(store, "owner"):
             assert selected.preference_pair == ("gpt-original", "high")
         cache.invalidate(scope)
-        with pytest.raises(ValueError, match="auxiliary model evidence"):
-            with selected.dispatch_fence(store, "owner"):
-                pytest.fail("Invalidated evidence admitted.")
+        with (
+            pytest.raises(ValueError, match="auxiliary model evidence"),
+            selected.dispatch_fence(store, "owner"),
+        ):
+            pytest.fail("Invalidated evidence admitted.")
         fresh = await cache.get(scope, load)
         assert fresh == rows and fresh is not rows
         assert not cache.is_current(scope, rows)
@@ -57,8 +59,10 @@ def test_auxiliary_catalog_replacement_expiry_and_missing_proof() -> None:
         missing = SelectedProvider(
             "connection", "chatgpt", "openai", "gpt-test", "medium", scope, task="eli5"
         )
-        with pytest.raises(ValueError, match="auxiliary model evidence"):
-            with missing.dispatch_fence(store, "owner"):
-                pytest.fail("Missing evidence admitted.")
+        with (
+            pytest.raises(ValueError, match="auxiliary model evidence"),
+            missing.dispatch_fence(store, "owner"),
+        ):
+            pytest.fail("Missing evidence admitted.")
 
     asyncio.run(run())
