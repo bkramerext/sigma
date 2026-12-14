@@ -62,3 +62,8 @@ POKE | B | NOW
 Review exact M fb841b19, C 76c94bfe, R 4c7a0a27: copied root required_workspace_id, direct source authorization, passive report projection and GET route, no private payer exposure. Check G successor when available for artifact-proven hover transition fix and actual centering reference. Return concrete defects or bounded acceptance then PARK. Read-only.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/22 — NATIVE DOMAIN COMPLETION
+Review integrated be06fe8c2d2bc76adb26343c67ed408a61019a72, scoped report + actual authenticated GET and managed startup acceptance. Review native non-chat domain successors when published; focus resource/receipt/ACL correctness. G artifact/geometry correction remains pending. Check actual CI and deliver actionable findings then park; no repeat audit.
+Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | B | NOW
