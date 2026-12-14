@@ -110,3 +110,8 @@ POKE | B | NOW
 Tenth integrated d960e7bc35dc6d99ad4104a749c66e09e5e90001 is on draft #1535, automatic CI underway. Final independent review ONLY of C/G live replay/no-send role fence successors a989be14/e252a987 and exact integration, resolve previous ACL finding on source evidence; no repeat proposal audit. Check actual new conversion and Part4 workflow if finished, report concrete remaining defects or bounded approval then PARK.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/33 — FINAL OBSERVED CI CLOSURE
+Review exact tenth corrections C 52d45669fc43de69d4dce6ecc1c86e2b61c200db and M 8eed02162a901e1af2478290d539ca4cf053de8a in parallel NOW. C error propagation/Row keys and M real unavailable source fixture, no broader audit. R/G own remaining Part4 type failures. Report bounded acceptance or exact actionable defect then PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | B | NOW
