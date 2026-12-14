@@ -7660,6 +7660,7 @@ async def ensure_queued_workers(path: str) -> None:
                 or record.get("status") != "queued"
                 or record["id"] in _tasks
                 or "inference_admission_version" in record
+                or record.get("managed_native_execution") is True
             ):
                 continue
             try:
@@ -7678,7 +7679,11 @@ async def ensure_queued_workers(path: str) -> None:
             # worker; an interrupted/uncertain dispatch is never auto-replayed.
             with _project_manager_lock(path):
                 latest = _recover(_read(path, record["id"]))
-                if latest.get("status") != "queued" or "inference_admission_version" in latest:
+                if (
+                    latest.get("status") != "queued"
+                    or "inference_admission_version" in latest
+                    or latest.get("managed_native_execution") is True
+                ):
                     continue
             # Re-read under the recovery lock immediately before admission.
             # No await between this check and scheduling; already admitted
@@ -9122,6 +9127,28 @@ def _require_current_local_backend() -> None:
         )
 
 
+@asynccontextmanager
+async def _native_compiler_dispatch_check(native, credential):
+    if native is not None:
+        await native.verify_context(credential)
+    yield
+
+
+def _native_session_authority(
+    path: str, project_id: str, *, required: bool = False
+):
+    from sigma.provider_managed_legacy import current_native_selection
+
+    authority = current_native_selection()
+    if authority is None:
+        if required:
+            raise ProjectError("Research requires explicit managed native execution authority.")
+        return None
+    if authority.path != path or authority.project_id != project_id:
+        raise ProjectError("Managed native research project identity changed.")
+    return authority
+
+
 def _is_sponsored_credential(credential: Mapping[str, Any]) -> bool:
     """Hosted Personal workers use their owner's plan, never sponsor funding."""
     from sigma import cloud_research, model_dispatch
@@ -9372,6 +9399,9 @@ async def start_session(
     # Large owner-only and collaborative bundles must not block unrelated
     # API requests while their frozen research inputs are decoded.
     view, guard = await asyncio.to_thread(_snapshot, path)
+    native = _native_session_authority(view.path, view.project.id)
+    if native is not None and (admitted or preview_only or matched_arm_slot is not None):
+        raise ProjectError("Managed native research cannot adopt a registered or experimental run.")
     arm_marker = rq_bounded_admission.start_registration(
         view.path, view.project.id, matched_arm_slot
     )
@@ -9960,6 +9990,10 @@ async def start_session(
                 "current_action": "Queued",
                 "events": [],
             }
+            if native is not None:
+                # A durable marker is not a credential or a grant to relaunch.
+                # The live explicit scope is inherited by the new worker task.
+                record["managed_native_execution"] = True
             if continuation_source is not None:
                 record["continuation_source_session_id"] = continuation_source["id"]
             from sigma.continuations import approved_packets
@@ -10365,6 +10399,11 @@ async def control_session(
         saved_for_resume = _read(path, session_id)
         if "inference_admission_version" in saved_for_resume:
             raise ProjectError("Resume requires fresh admitted research execution authority.")
+        _native_session_authority(
+            saved_for_resume["project_path"],
+            saved_for_resume["project_id"],
+            required=saved_for_resume.get("managed_native_execution") is True,
+        )
         arm_marker = rq_bounded_admission.validate_execution_record(saved_for_resume, path)
         if arm_marker is not None and (explicit_protocol_recovery or additional_calls):
             raise ProjectError("Bounded arm cannot extend or repair the frozen budget")
@@ -11152,6 +11191,13 @@ async def control_session(
             # previous funding identity, not to the new sponsor's cloud ledger.
             # A new sponsored compiler attempt gets its own reservation.
             previous_cloud_sponsored = record.get("cloud_sponsored") is True
+            native = _native_session_authority(
+                record["project_path"],
+                record["project_id"],
+                required=record.get("managed_native_execution") is True,
+            )
+            if native is not None:
+                record["managed_native_execution"] = True
             if switch_transport:
                 # Stage the transfer only in memory. Never commit a new owner
                 # before capacity, billing and worker admission succeed.
@@ -11795,6 +11841,17 @@ async def _call_provider(
         raise
     if credential["mode"] != record["mode"]:
         raise ProjectError("AI provider transport mode changed before dispatch.")
+    native = _native_session_authority(
+        record["project_path"],
+        record["project_id"],
+        required=record.get("managed_native_execution") is True,
+    )
+    if native is not None and (
+        _digest(credential["identity"]) != record.get("identity_hash")
+        or (record["model"], record["reasoning_effort"])
+        != (native.selected.model, native.selected.effort)
+    ):
+        raise ProjectError("Managed native research dispatch identity changed.")
     schema_model = _role_schema_model(role, context)
     context.pop("_provider_response_audit", None)
     context.pop("_session_log_request_id", None)
@@ -11909,6 +11966,8 @@ async def _call_provider(
     from sigma import model_dispatch
 
     login_activity.require_execution_access(record.get("project_path"))
+    if native is not None:
+        await native.verify_context(credential)
     if arm_marker is not None:
         try:
             latest = _read(record["project_path"], record["id"])
@@ -23645,7 +23704,19 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             # not an obligation to reuse the session's original selection.
             from sigma import global_research_settings
 
-            current_selection = global_research_settings.load_config()
+            native = _native_session_authority(
+                path,
+                record["project_id"],
+                required=record.get("managed_native_execution") is True,
+            )
+            current_selection = (
+                {
+                    "ai_model": native.selected.model,
+                    "reasoning_effort": native.selected.effort,
+                }
+                if native is not None
+                else global_research_settings.load_config()
+            )
             _apply_live_model_selection(
                 record,
                 {
@@ -24013,6 +24084,8 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
 
         async with _portfolio_global_gate(session_id):
             login_activity.require_execution_access(path)
+            if native is not None:
+                await native.verify_context(credential)
             provider_started = _provider_attempt_clock()
             personal_raw = await model_dispatch.private_response_if_selected(
                 credential,
@@ -24033,6 +24106,7 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                 headers["Accept"] = "text/event-stream"
             async with (
                 _portfolio_global_gate(session_id),
+                _native_compiler_dispatch_check(native, credential),
                 observed_timeout(timeout_seconds),
                 httpx.AsyncClient(
                     timeout=timeout_seconds, follow_redirects=False, trust_env=False
@@ -25982,6 +26056,16 @@ async def _worker(session_id: str, path: str) -> None:
     try:
         initial = _read(path, session_id)
         admitted_session = "inference_admission_version" in initial
+        if not admitted_session:
+            native = _native_session_authority(
+                path,
+                initial["project_id"],
+                required=initial.get("managed_native_execution") is True,
+            )
+            if native is not None:
+                credential = await native.resolve()
+                if _digest(credential["identity"]) != initial.get("identity_hash"):
+                    raise ProjectError("Managed native research connection changed.")
         if admitted_session:
             from sigma.research_role_scheduler import (
                 claim_funded_execution,
