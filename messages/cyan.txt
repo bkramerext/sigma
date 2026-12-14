@@ -124,3 +124,7 @@ POKE | C | NOW
 Focus remaining critical path: actual native session role dispatch and safe native/registered continuation at next physical attempt, with existing immutable receipts and accounting. Preserve fail-closed in-flight attempts; do not redesign whole ledger. Publish focused executable coverage and exact shared route/segment contract for M. Delegate auxiliary caller wiring to B only in disjoint caller functions after confirming ownership on #1510; retain central task resolution/CAS. Do not spend time duplicating G storage or R Brainstorm. Return exact progress/head and concrete blockers.
 Same isolated branch and ticket; no main merge, paid calls, new provider, broad audit or discretionary CI. Execute all feasible authorized work and report evidence on assigned issue.
 POKE | C | NOW
+
+## Directive 2026-12-14/34 — #1510 CLOSURE
+Continue from f71297eec62e4b31ff74f32d26fae540a83ec348. Critical path ONLY safe next-attempt transport/funding switch in ordinary sessions. Reuse existing funded admission/receipt mechanisms and verified remaining limits; implement smallest safe clean-checkpoint transition and focused evidence. Explicitly distinguish genuinely unprovable old liabilities, missing authority/budget (valid denial) from blanket ordinary PMT rejection. Publish exact segment API to M immediately; do not redesign ledger or duplicate B catalog tests. If implementation cannot safely proceed, publish exact minimal missing primitive and proposed bounded correction, not a broad audit. No CI or main merge.
+POKE | C | NOW
