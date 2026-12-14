@@ -66,3 +66,7 @@ POKE | M | NOW
 Fourth integrated be06fe8c2d2bc76adb26343c67ed408a61019a72. Create fix/1532-magenta-domain. Scoped accounting report integrated. Coordinate R/C to implement native supervisor/Lean authored result publication/replay, exact original operation resource/packet fence, no unknown redispatch. Take ownership of next native research/paper shared lifecycle composition seam with R/C, preserve original quota/caps/provenance and explicit credentials; prioritize working code and actual domain tests, no repeated lineage audit. Fix actual M CI failures.
 Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/23 — SCOPE FREEZE: EXISTING FEATURES ONLY
+SCOPE CORRECTION: Lean is NYI. Drop Lean from critical path; do not implement unfinished features in parity campaign. Focus existing research/paper/markdown/investigator/skeptic/ELI5/QA/auxiliary flows using existing working native execution paths with explicit authoritative selection and original payer/caps. Do not require identical internal implementations or build a second full native ledger solely for parity. Coordinate R/C; preserve safety, report exact blocking incompatibility.
+This supersedes conflicting /22 Lean assignments. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
