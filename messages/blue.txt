@@ -42,3 +42,8 @@ POKE | B | NOW
 Review M a4d29421 repeated-cancel fix, actual Part6 historical rebind failures and root lineage integrity, G 8923dcb6 mock geometry/selection fixture vs existing approved layout, R/M overlapping terminal test exact hunk reconciliation; inspect coordinator guard bcdd0033 (exact reversible fixture line). Use actual CI logs, advise specific fixes and approval per bounded scope; no repeat known audit. Read-only.
 Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/17 — SECOND INTEGRATED CANDIDATE
+Review exact second integrated c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2, historical restore, terminal Start, late replay/cancellation and geometry fixture; verify automatic CI and native authored result contract as published. Report concrete findings and exact evidence; no repeated known-gap audit. Read-only.
+Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | B | NOW
