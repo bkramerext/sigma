@@ -345,6 +345,8 @@ def reserve_native_auxiliary_attempt(
     funding = "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
     if budget.cost_limit is None or budget.cost_scope not in ("metered", "all_provider"):
         raise ProjectError("Original paper budget is unavailable.")
+    if funding == "personal" and budget.cost_scope == "all_provider":
+        raise ProjectError("Paper all-provider dollar cap cannot bound subscription liability.")
     quota = locked_job_quota(live, owner, funding)
     if quota.workspace.workspace_id != job.workspace_id or proof.workspace_id != job.workspace_id:
         raise ProjectError("Native paper auxiliary workspace changed.")
