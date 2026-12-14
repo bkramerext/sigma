@@ -345,8 +345,13 @@ async def _managed_native_project_authority(
         return None
     claim = getattr(request.app.state, "managed_legacy_project_claim", None)
     session_port = getattr(request.app.state, "managed_native_session_reservation", None)
+    auxiliary_port = getattr(request.app.state, "managed_native_auxiliary_claim", None)
     if (
-        not callable(session_port if kind == "session" else claim)
+        not (
+            callable(session_port) if kind == "session"
+            else callable(auxiliary_port) and kind == "paper"
+            or callable(claim)
+        )
         or getattr(request.app.state, "local_provider_connector", False) is not True
         or not cloud_auth.config().local
     ):
@@ -364,6 +369,9 @@ async def _managed_native_project_authority(
         claim_port=cast("NativeProjectClaim", claim) if kind != "session" else None,
         session_reservation_port=(
             cast("NativeSessionReservation", session_port) if kind == "session" else None
+        ),
+        auxiliary_claim_port=(
+            cast("NativeAuxiliaryClaim", auxiliary_port) if kind == "paper" else None
         ),
     )
 
