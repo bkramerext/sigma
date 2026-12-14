@@ -14,6 +14,8 @@ from sigma.provider_managed_legacy import (
     current_native_selection,
     use_native_selection,
 )
+from sigma.research_budget import BudgetExceeded
+from sigma.research_curation_port import CurationPort
 
 
 class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
@@ -265,3 +267,43 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             ):
                 self.fail("transport entered")
         require.assert_awaited_once_with(self.credential, "run", "compiler")
+
+    async def test_curation_port_requires_session_owned_authority_for_managed_record(self):
+        record = {"id": "run", "project_id": "project", "managed_native_execution": True}
+        payload = {"model": "gpt-test", "reasoning": {"effort": "medium"}}
+        port = SimpleNamespace(authorize_dispatch=None)
+        with self.assertRaisesRegex(BudgetExceeded, "curation authority unavailable"):
+            await CurationPort.check_dispatch(
+                cast(Any, port), record, "/project", self.credential, payload, "curation"
+            )
+        port.authorize_dispatch = rs._authorize_curation_dispatch
+        with self.assertRaisesRegex(ProjectError, "explicit managed native"):
+            await CurationPort.check_dispatch(
+                cast(Any, port), record, "/project", self.credential, payload, "curation"
+            )
+        with (
+            use_native_selection(self.authority),
+            patch.object(
+                NativeLegacySelection, "require_session_reservation", new_callable=AsyncMock
+            ) as require,
+        ):
+            await CurationPort.check_dispatch(
+                cast(Any, port), record, "/project", self.credential, payload, "curation"
+            )
+            require.assert_awaited_once_with(self.credential, "run", "curation")
+            with self.assertRaisesRegex(ProjectError, "curation selection changed"):
+                await CurationPort.check_dispatch(
+                    cast(Any, port),
+                    record,
+                    "/project",
+                    self.credential,
+                    {**payload, "model": "other"},
+                    "curation",
+                )
+            require.assert_awaited_once()
+
+    async def test_curation_port_preserves_unmanaged_legacy_dispatch(self):
+        port = SimpleNamespace(authorize_dispatch=None)
+        await CurationPort.check_dispatch(
+            cast(Any, port), {}, "/project", self.credential, {}, "curation"
+        )
