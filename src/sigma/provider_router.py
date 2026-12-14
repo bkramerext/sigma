@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -26,7 +27,7 @@ from sigma.provider_routing import (
     catalog_dto,
     inventory_dto,
 )
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import ProviderSettings, SecondaryUnconfiguredError
 
 _PREFIX = "/api/ai/providers"
 
@@ -314,9 +315,7 @@ class SelectedProvider:
     def dispatch_fence(self, store: ProviderSettings, owner: str, **kwargs):
         """Fence the saved pair, not the derived physical attempt pair."""
         if self.slot != "primary" or self.require_secondary_absent:
-            kwargs.update(
-                slot=self.slot, require_secondary_absent=self.require_secondary_absent
-            )
+            kwargs.update(slot=self.slot, require_secondary_absent=self.require_secondary_absent)
         with store.dispatch_fence(
             owner,
             self.connection_id,
@@ -359,6 +358,7 @@ async def read_selection(
     *,
     slot: PMTSlot = "primary",
     task: str | None = None,
+    personal_pair_authorized: Callable[[CatalogScope, str, str], bool] | None = None,
 ) -> SelectedProvider:
     """Read current role selection; never reserve, dispatch, or consult history."""
     if slot not in ("primary", "secondary") or (task is not None and slot != "primary"):
@@ -430,12 +430,28 @@ async def read_selection(
                 if task is not None:
                     from sigma.auxiliary_pmt import derive_auxiliary_pmt
 
+                    # Registered callers supply project-specific hard-bound proof.
+                    # Native managed selection uses its separate credential/claim path.
+                    if (
+                        kind == "chatgpt"
+                        and personal_pair_authorized is not None
+                        and not personal_pair_authorized(
+                            snapshot.scope, selected.model, selected.effort
+                        )
+                    ):
+                        raise ValueError("No verified Personal scope output-bound evidence.")
+
                     effective = derive_auxiliary_pmt(
                         selected.pmt,
                         task,
                         scope=snapshot.scope,
                         models=snapshot.models,
                         require_streaming=True,
+                        pair_authorized=(
+                            None
+                            if kind != "chatgpt" or personal_pair_authorized is None
+                            else partial(personal_pair_authorized, snapshot.scope)
+                        ),
                     )
                     if effective != selected.pmt:
                         selected = replace(
@@ -589,6 +605,8 @@ def make_provider_router(
                     secondary_preference_revision=body.secondary_preference_revision,
                     verified_connections=authorized,
                 )
+            except SecondaryUnconfiguredError:
+                raise HTTPException(409, "Secondary is unconfigured.") from None
             except ValueError:
                 raise HTTPException(400, "Conflicting operation identity.") from None
             except RuntimeError:
