@@ -336,6 +336,8 @@ def reserve_native_auxiliary_attempt(
         or selected.family != "openai" or selected.scope.family != "openai"
         or selected.transport_mode != "chatgpt"
         or selected.kind not in ("chatgpt", "chatgpt_sponsored")
+        or selected.slot != "primary"
+        or not selected.scope.authorization_generation
         or payload.get("model") != selected.model
         or payload.get("reasoning") != {"effort": selected.effort}
         or payload.get("stream") is not True or "max_output_tokens" in payload
@@ -419,8 +421,12 @@ def reserve_native_auxiliary_attempt(
             native_bad = db.execute(
                 "SELECT 1 FROM native_auxiliary_claims_v1 n LEFT JOIN calls c "
                 "ON c.call_id=n.call_id AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
-                "WHERE n.job_id=? AND (c.call_id IS NULL OR n.state='conflict' "
-                "OR (n.state='settled' AND c.status!='usage_estimated'))",
+                "WHERE n.job_id=? AND (c.call_id IS NULL "
+                "OR n.state NOT IN ('intent','unknown','settled','not_dispatched') "
+                "OR (n.state='intent' AND c.status!='reserved') "
+                "OR (n.state='unknown' AND c.status!='unknown') "
+                "OR (n.state='settled' AND c.status!='usage_estimated') "
+                "OR (n.state='not_dispatched' AND c.status!='not_dispatched'))",
                 (job.job_id,),
             ).fetchone()
             covered = db.execute(
