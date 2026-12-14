@@ -38,6 +38,7 @@ from sigma.provider_project_fence import (
     execution_locator,
     project_admission_fence,
 )
+from sigma.provider_routing import CatalogScope
 from sigma.provider_router import (
     SelectedProvider,
     SnapshotFence,
@@ -213,6 +214,11 @@ class RouteResolver:
     async def _selection_for_scope(
         self, project_id: str, *, slot: PMTSlot = "primary", task: str | None = None
     ) -> SelectedProvider:
+        def personal_pair_authorized(scope: CatalogScope, model: str, effort: str) -> bool:
+            return self.personal_source is not None and self.personal_source.verifies_scope(
+                scope, project_id, model, effort
+            )
+
         try:
             selected = await read_selection(
                 self.store,
@@ -220,6 +226,7 @@ class RouteResolver:
                 VerifiedSession(self.browser.owner, self.browser.generation),
                 slot=slot,
                 task=task,
+                personal_pair_authorized=personal_pair_authorized,
             )
         except ValueError as exc:
             message = "Select an authorized provider connection."
