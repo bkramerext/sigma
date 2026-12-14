@@ -1,0 +1,308 @@
+"""Managed direct subscription claims; no provider IO or legacy auth lookup.
+
+Called only inside registration's verified credential, role and selection
+fences. The sponsored amounts are legacy allowance estimates, not invoice
+proof or an assertion of native transport hard token bounds. No startup
+activation is performed here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from dataclasses import asdict
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from sigma import cloud_research as ledger
+from sigma.projects import ProjectError
+from sigma.provider_admission import FencedQuota
+from sigma.provider_lifecycle import FencedRole, locked_job_quota
+from sigma.provider_router import SelectedProvider
+from sigma.provider_workspace_operations import workspace_scope_key
+
+_ERROR = ledger.CloudResearchUnavailable
+
+
+def _schema(db: sqlite3.Connection) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS native_workspace_claims_v1 (
+            workspace_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            funding TEXT NOT NULL CHECK(funding IN ('personal','sponsored')),
+            fingerprint TEXT NOT NULL,
+            model TEXT NOT NULL,
+            epoch TEXT NOT NULL,
+            job_id TEXT UNIQUE,
+            call_id TEXT UNIQUE,
+            state TEXT NOT NULL,
+            receipt_sha TEXT,
+            PRIMARY KEY(workspace_id,operation_id)
+        )
+    """)
+
+
+def _fingerprint(selected: SelectedProvider, payload: dict[str, Any]) -> str:
+    # The selected scope includes authorization generation, not raw credentials.
+    return hashlib.sha256(
+        json.dumps(
+            [asdict(selected), payload],
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+
+def _require_unused(
+    db: sqlite3.Connection, workspace_id: str, operation_id: str
+) -> None:
+    if db.execute(
+        "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
+        (workspace_id, operation_id),
+    ).fetchone():
+        raise _ERROR("Native operation was already claimed; it cannot be dispatched again.")
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='admitted_workspace_operations_v1'"
+    ).fetchone() and db.execute(
+        "SELECT 1 FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
+        (workspace_id, operation_id),
+    ).fetchone():
+        raise _ERROR("Operation already belongs to registered execution.")
+
+
+def _reserve_allowance(
+    db: sqlite3.Connection, quota: FencedQuota, amount: float, tokens: int
+) -> None:
+    # Pure queries on the existing ledger writer. In particular do NOT call
+    # legacy reserve_call, which independently reads auth and model_access.
+    units = ledger._usd_units(amount)
+    global_cap, user_cap = quota.global_cap_units, quota.user_cap_units
+    if (
+        units <= 0
+        or type(tokens) is not int
+        or tokens <= 0
+        or type(global_cap) is not int
+        or type(user_cap) is not int
+    ):
+        raise _ERROR("Native Sponsored allowance unavailable.")
+    if not quota.global_cap_exempt and (
+        ledger._global_call_amount_units_for_window(
+            db, quota.global_window_start, include_exempt=quota.include_exempt
+        ) + units > global_cap
+    ):
+        raise _ERROR("Native Sponsored global allowance exhausted.")
+    if not quota.unlimited_admin and (
+        ledger._user_call_amount_units(db, quota.workspace.workspace_id) + units > user_cap
+        or ledger._user_call_tokens(db, quota.workspace.workspace_id) + tokens
+        > quota.user_token_budget
+    ):
+        raise _ERROR("Native Sponsored user allowance exhausted.")
+
+
+def reserve_native_workspace(
+    live: FencedRole,
+    selected: SelectedProvider,
+    operation_id: str,
+    payload: dict[str, Any],
+    output_tokens: int,
+) -> ledger.ProviderAttempt | None:
+    """NativeWorkspaceClaim port, under the already-held authoritative writer."""
+    try:
+        parsed = UUID(operation_id)
+        if parsed.version != 4 or str(parsed) != operation_id:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ProjectError("Invalid native operation identity.") from exc
+    owner = live.principal.subject
+    if (
+        not live.database.in_transaction
+        or selected.scope.owner != owner
+        or selected.scope.connection_id != selected.connection_id
+        or selected.family != "openai"
+        or selected.transport_mode != "chatgpt"
+        or selected.kind not in ("chatgpt", "chatgpt_sponsored")
+        or not selected.scope.authorization_generation
+        or payload.get("model") != selected.model
+        or type(output_tokens) is not int
+        or output_tokens < 1
+    ):
+        raise ProjectError("Verified native claim authority changed.")
+    funding: Literal["personal", "sponsored"] = (
+        "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
+    )
+    quota = locked_job_quota(live, owner, funding)
+    workspace_id = quota.workspace.workspace_id
+    scope = workspace_scope_key(workspace_id)
+    fingerprint = _fingerprint(selected, payload)
+    # Retain the old standalone estimate (including its rounding/headroom).
+    # Never treat this as a hard wire bound or use it for Personal billing.
+    amount, tokens = (
+        ledger.standalone_call_reservation(
+            selected.model, ledger.provider_request_input_bytes(payload), output_tokens
+        )
+        if funding == "sponsored"
+        else (0.0, 0)
+    )
+    try:
+        with ledger._transaction() as db:
+            _schema(db)
+            _require_unused(db, workspace_id, operation_id)
+            count = db.execute(
+                "SELECT COUNT(*) FROM native_workspace_claims_v1 WHERE workspace_id=?",
+                (workspace_id,),
+            ).fetchone()[0]
+            if count >= 10000:
+                raise _ERROR("Native operation journal is full.")
+            job_id = call_id = None
+            if funding == "sponsored":
+                _reserve_allowance(db, quota, amount, tokens)
+                job_id, call_id = "native:" + uuid4().hex, uuid4().hex
+                now = ledger._now()
+                db.execute(
+                    "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,"
+                    "created_at,updated_at,project_relpath,process_epoch,session_slot,job_kind)"
+                    " VALUES(?,?,?,?,'running',?,?,?,?,0,'auxiliary')",
+                    (
+                        job_id, workspace_id, scope, "native:" + operation_id,
+                        now, now, ".", ledger._PROCESS_EPOCH,
+                    ),
+                )
+                db.execute(
+                    "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,status,"
+                    "token_reservation,input_tokens,output_tokens,created_at,updated_at,"
+                    "maximum_liability_usd,global_cap_exempt)"
+                    " VALUES(?,?,?,?,'reserved',?,NULL,NULL,?,?,?,?)",
+                    (
+                        call_id, job_id, workspace_id, amount, tokens, now, now, amount,
+                        int(quota.global_cap_exempt),
+                    ),
+                )
+            db.execute(
+                "INSERT INTO native_workspace_claims_v1(workspace_id,operation_id,owner,funding,"
+                "fingerprint,model,epoch,job_id,call_id,state)"
+                " VALUES(?,?,?,?,?,?,?,?,?,'reserved')",
+                (
+                    workspace_id, operation_id, owner, funding, fingerprint,
+                    selected.model, ledger._PROCESS_EPOCH, job_id, call_id,
+                ),
+            )
+        if job_id is None or call_id is None:
+            # Direct Personal uses its own subscription, never sponsor money.
+            # Until an authored result journal exists the marker blocks retry.
+            return None
+        return ledger.ProviderAttempt(
+            job_id, call_id, selected.model,
+            native_claim=(workspace_id, operation_id, fingerprint),
+        )
+    except sqlite3.Error as exc:
+        raise _ERROR("Native claim ledger unavailable; no provider call was made.") from exc
+
+
+def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
+    if attempt.native_claim is None:
+        raise _ERROR("Native claim identity unavailable.")
+    workspace_id, operation_id, fingerprint = attempt.native_claim
+    marker = db.execute(
+        "SELECT * FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
+        (workspace_id, operation_id),
+    ).fetchone()
+    job = db.execute("SELECT * FROM jobs WHERE session_id=?", (attempt.job_id,)).fetchone()
+    call = db.execute("SELECT * FROM calls WHERE call_id=?", (attempt.call_id,)).fetchone()
+    if (
+        marker is None
+        or job is None
+        or call is None
+        or (marker["funding"], marker["fingerprint"], marker["model"],
+            marker["epoch"], marker["job_id"], marker["call_id"])
+        != ("sponsored", fingerprint, attempt.model, ledger._PROCESS_EPOCH,
+            attempt.job_id, attempt.call_id)
+        or (job["workspace_id"], job["idempotency_key"], job["process_epoch"],
+            job["job_kind"], job["project_id"], job["session_slot"])
+        != (workspace_id, "native:" + operation_id, ledger._PROCESS_EPOCH,
+            "auxiliary", workspace_scope_key(workspace_id), 0)
+        or (call["workspace_id"], call["session_id"]) != (workspace_id, attempt.job_id)
+    ):
+        raise _ERROR("Original native claim identity changed.")
+    return marker, job, call
+
+
+def _close(
+    db: sqlite3.Connection,
+    attempt: ledger.ProviderAttempt,
+    state: Literal["usage_estimated", "unknown", "not_dispatched"],
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    amount: float | None = None,
+) -> None:
+    marker, job, call = _original_rows(db, attempt)
+    receipt = hashlib.sha256(
+        json.dumps([state, input_tokens, output_tokens, amount], separators=(",", ":")).encode()
+    ).hexdigest()
+    if marker["state"] != "reserved":
+        if marker["state"] == state and marker["receipt_sha"] == receipt:
+            return
+        raise _ERROR("Original native receipt conflicts with saved evidence.")
+    if call["status"] != "reserved" or job["status"] not in ("running", "stopping"):
+        # Recovery may already have marked the call unknown. Never reduce it.
+        raise _ERROR("Native reservation requires reconciliation.")
+    known = state == "usage_estimated"
+    unsent = state == "not_dispatched"
+    if known:
+        if input_tokens is None or output_tokens is None or amount is None:
+            raise _ERROR("Native settlement usage is incomplete.")
+        token_hold = input_tokens + output_tokens
+    else:
+        token_hold = 0 if unsent else call["token_reservation"]
+    now = ledger._now()
+    db.execute(
+        "UPDATE calls SET status=?,amount_usd=?,token_reservation=?,input_tokens=?,"
+        "output_tokens=?,updated_at=? WHERE call_id=?",
+        (state, amount if known else 0 if unsent else call["amount_usd"],
+         token_hold, input_tokens if known else None, output_tokens if known else None,
+         now, attempt.call_id),
+    )
+    db.execute(
+        "UPDATE native_workspace_claims_v1 SET state=?,receipt_sha=? WHERE call_id=?",
+        (state, receipt, attempt.call_id),
+    )
+    db.execute(
+        "UPDATE jobs SET status='terminal',updated_at=? WHERE session_id=?",
+        (now, attempt.job_id),
+    )
+
+
+def settle_native_workspace(
+    attempt: ledger.ProviderAttempt,
+    *,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    estimated_cost_usd: float | None,
+) -> None:
+    """Settle only the frozen original claim, independent of current selection."""
+    if not attempt.dispatched:
+        raise _ERROR("Native attempt was not dispatched.")
+    known = (
+        type(input_tokens) is int and input_tokens >= 0
+        and type(output_tokens) is int and output_tokens >= 0
+        and estimated_cost_usd is not None
+    )
+    if known:
+        ledger._usd_units(estimated_cost_usd)
+    with ledger._transaction() as db:
+        _close(
+            db, attempt, "usage_estimated" if known else "unknown",
+            input_tokens if known else None, output_tokens if known else None,
+            estimated_cost_usd if known else None,
+        )
+
+
+def finish_native_workspace(attempt: ledger.ProviderAttempt) -> None:
+    with ledger._transaction() as db:
+        marker, _, _ = _original_rows(db, attempt)
+        if marker["state"] == "reserved":
+            _close(db, attempt, "unknown" if attempt.dispatched else "not_dispatched")

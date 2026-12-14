@@ -1017,6 +1017,9 @@ class ProviderAttempt:
     model: str
     dispatched: bool = False
     settled: bool = False
+    # Explicit frozen identity for the managed native claim port. Legacy
+    # attempts retain their existing ambient-workspace behavior.
+    native_claim: tuple[str, str, str] | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:
@@ -1082,19 +1085,35 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
         if valid
         else None
     )
-    settle_call(
-        attempt.job_id,
-        attempt.call_id,
-        input_tokens=input_tokens if type(input_tokens) is int else None,
-        output_tokens=output_tokens if type(output_tokens) is int else None,
-        estimated_cost_usd=_estimate_cost(attempt.model, parsed) if parsed else None,
-    )
+    estimated = _estimate_cost(attempt.model, parsed) if parsed else None
+    if attempt.native_claim is not None:
+        from sigma.provider_native_claims import settle_native_workspace
+
+        settle_native_workspace(
+            attempt,
+            input_tokens=input_tokens if valid else None,
+            output_tokens=output_tokens if valid else None,
+            estimated_cost_usd=estimated,
+        )
+    else:
+        settle_call(
+            attempt.job_id,
+            attempt.call_id,
+            input_tokens=input_tokens if type(input_tokens) is int else None,
+            output_tokens=output_tokens if type(output_tokens) is int else None,
+            estimated_cost_usd=estimated,
+        )
     attempt.settled = True
 
 
 def finish_provider_attempt(attempt: ProviderAttempt | None) -> None:
     """Release its concurrency slot and preserve any dispatched uncertain charge."""
     if attempt is None:
+        return
+    if attempt.native_claim is not None:
+        from sigma.provider_native_claims import finish_native_workspace
+
+        finish_native_workspace(attempt)
         return
     try:
         if not attempt.settled:
@@ -1794,6 +1813,12 @@ def _reconcile_claimed_unknown(db: sqlite3.Connection) -> None:
 
 def _reject_claimed_provider_call(db: sqlite3.Connection, call_id: str) -> None:
     """Legacy mutators must never release or settle a claim-owned reservation."""
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"
+    ).fetchone() and db.execute(
+        "SELECT 1 FROM native_workspace_claims_v1 WHERE call_id=?", (call_id,)
+    ).fetchone():
+        raise CloudResearchUnavailable("Provider attempt requires its original native claim.")
     if (
         db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
