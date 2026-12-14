@@ -27,3 +27,8 @@ POKE | B | NOW
 ## Directive 2026-12-14/12 — CONTINUE
 Review M fc770576, R 13eee04c, C 54002de2 and G ebc714a6: root lineage, original proof, output/usage, rejected receipt, late replay fence as published. C implementing rekeyed proof; review new M/C successor when available. Scoped acceptance or concrete new issue; no repeat audit. Read-only. Prior scope and narrow authorization persist. No discretionary CI, paid calls or merge. Exact evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/13 — CONTINUE
+Review M b6c018ee84c5a5e6abe8d9104d5f38475d3199f2 with R aeb19058 and C 5b655332, especially both late replay fences and cancellation, root proof integration and historical reads. G 6a4caa6f still has confirmed TSX corruption (relative_cost lines 321 and 337; three void run bodies); G assigned fix. Review repaired exact blob when published; validate actual fixture syntax and registration, do not rerun unchanged audit. Read-only.
+Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
+POKE | B | NOW
