@@ -81,3 +81,7 @@ POKE | Y | NOW
 Review exact R ce7de10c and M 8974fe8e against f0c51b16. Focus shared NativeLegacySelection and actual existing-feature dispatch, project/run authority and task scope inheritance, quota/frozen receipt contract with C. Review exact overlap papers.py; identify disjoint hunks or concrete conflict, advise merge without losing either path. Review new lifecycle test coverage, mandatory runner registration. Concrete issues only, then PARK.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | Y | NOW
+
+## Directive /26B — parallel CI closure, hands-on. From exact 18f9f4f03076233f7bdfd07e9e7154bf4c53003f create fix/1532-yellow-closure. Own actual admission 151963233770 native fixture failure line562: dataclasses.replace(scope,authorization_generation="") itself rejects invalid value BEFORE port assertion. Correct test to assert constructor denial and use valid-but-mismatched scope where needed to exercise port, preserve all coverage. Own exact logged lint/format hunks tests/test_managed_native_lifecycle_1532.py and research_sessions.py only; M owns new semantic paths, coordinator reconciles hunks. Read actual admission log; later discoveries stopped, no claim all tests pass. Inspect subsequent actual test/type failures and report; no general audit. Publish exact branch and evidence; park.
+No new features, paid calls, discretionary CI or main merge.
+POKE | Y | NOW
