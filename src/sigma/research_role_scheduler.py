@@ -1399,6 +1399,7 @@ async def admitted_supervisor_call(
                         route.limits,
                         capability=route.vertex_capability,
                         personal_worker=route.personal_worker,
+                        native_allowance=route.native_allowance,
                     ),
                     project_id=identity.project_id,
                     session_id=session_id,
