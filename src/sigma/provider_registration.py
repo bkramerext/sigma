@@ -25,6 +25,7 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits
 from sigma.inference_vertex import VertexCapability
+from sigma.openai_connection import AuthContext
 from sigma.provider_agentic_lifecycle import agentic_run_scope
 from sigma.provider_auxiliary_jobs import (
     AuxiliaryFunding,
@@ -239,14 +240,22 @@ class ProviderRegistration:
         def require_scope(credential):
             if (
                 credential["mode"] != "chatgpt"
-                or credential.get("transport") == "personal_worker"
+                or credential.get("transport") is not None
+                or credential["status"] != "connected"
+                or not credential["token"]
                 or context_scope(browser, selected.kind, credential) != selected.scope
             ):
                 raise projects.ProjectError("Managed native credential changed.")
 
         async with credential_writer() as fresh:
             require_scope(fresh)
-            frozen = fresh.copy()
+            frozen = AuthContext(
+                token=fresh["token"],
+                mode=fresh["mode"],
+                status=fresh["status"],
+                identity=fresh["identity"],
+                account_label=fresh.get("account_label"),
+            )
 
         claimed = False
         winning_attempt: cloud_research.ProviderAttempt | None = None
