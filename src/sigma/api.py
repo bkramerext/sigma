@@ -940,6 +940,7 @@ class ResearchStartRequest(OpenRequest):
     session_settings: dict[str, Any] | None = None
     continue_using_saved_type_settings: bool = False
     browser_presence_required: bool = Field(default=False, strict=True)
+    continuation_source_session_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
 class SessionSettingsRequest(OpenRequest):
@@ -2964,6 +2965,8 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
     try:
         registered = _provider_execution_context(request)
         if registered is None:
+            if body.continuation_source_session_id is not None:
+                raise ProjectError("Continuation requires a new authorized research segment.")
             result = await research_sessions.start_session(
                 body.path,
                 body.strategy_id,
@@ -3013,6 +3016,7 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 continue_using_saved_type_settings=body.continue_using_saved_type_settings,
                 browser_presence_required=body.browser_presence_required,
                 session_settings=body.session_settings,
+                continuation_source_session_id=body.continuation_source_session_id,
             )
     except ProjectError as exc:
         safe_message = project_diagnostics.sanitize(str(exc))
@@ -4900,20 +4904,19 @@ def _replay_workspace_result(
     *,
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> dict[str, Any] | None:
-    from sigma.provider_workspace_operations import (
-        WorkspaceOperation,
-        replay_workspace,
-        semantic_digest,
-        verified_workspace,
-    )
+    from sigma.provider_workspace_operations import replay_workspace
+    from sigma.workspace_inference_ingress import operation_intent
 
     if operation_id is None:
         raise ProjectError("Registered workspace generation requires operation identity.")
-    workspace = verified_workspace(browser)
     return replay_workspace(
         browser,
-        WorkspaceOperation(
-            workspace.workspace_id, kind, operation_id, resource_id, semantic_digest(semantic_input)
+        operation_intent(
+            browser,
+            kind=kind,
+            operation_id=operation_id,
+            resource_id=resource_id,
+            semantic_input=semantic_input,
         ),
         resource_fence=resource_fence,
     )
