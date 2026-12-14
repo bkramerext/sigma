@@ -14,11 +14,12 @@ class SecretConfigurationError(ValueError):
 
 def validate_secret(name: str, value: str) -> str:
     """Reject malformed Google OAuth secrets without exposing their contents."""
-    if name in {"GOOGLE_OIDC_CLIENT_SECRET", "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET"}:
-        if value.count("GOCSPX-") > 1 or any(char.isspace() for char in value):
-            raise SecretConfigurationError(
-                f"{name} must contain one OAuth client secret, not concatenated values"
-            )
+    if name in {"GOOGLE_OIDC_CLIENT_SECRET", "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET"} and (
+        value.count("GOCSPX-") > 1 or any(char.isspace() for char in value)
+    ):
+        raise SecretConfigurationError(
+            f"{name} must contain one OAuth client secret, not concatenated values"
+        )
     return value
 
 

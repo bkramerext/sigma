@@ -63,6 +63,19 @@ async def sponsor_session() -> dict:
             _diagnose("identity_mismatch")
             return {"status": "forbidden"}
         if selected.get("status") == "connected":
+            # Refresh may release the store lock. Reject a changed designation
+            # or credential before handing the session to the native caller.
+            async with sponsor_transaction() as state:
+                current = state["accounts"].get(account_id)
+                if (
+                    expected_email() != email
+                    or _designated_account_id(state, email) != account_id
+                    or current is None
+                    or current != selected["account"]
+                    or current["expires_at"] <= time.time()
+                ):
+                    _diagnose("identity_mismatch")
+                    return {"status": "forbidden"}
             _diagnose(None)
         else:
             _diagnose(

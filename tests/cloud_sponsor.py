@@ -515,6 +515,18 @@ class SponsorTests(IsolatedAsyncioTestCase):
         async with ai_store.sponsor_transaction() as state:
             self.assertEqual(state["active"], "personal")
 
+    async def test_sponsor_rejects_credential_rotated_after_session_read(self):
+        async with ai_store.sponsor_transaction() as state:
+            state["accounts"] = {"sponsor": self.account}
+
+        async def rotate_after_read(*, account_id):
+            async with ai_store.sponsor_transaction() as state:
+                state["accounts"][account_id]["access_token"] = "rotated"
+            return {"status": "connected", "account": self.account, "account_id": account_id}
+
+        with patch.object(chatgpt_auth, "session", side_effect=rotate_after_read):
+            self.assertEqual(await cloud_sponsor.sponsor_session(), {"status": "forbidden"})
+
     async def test_duplicate_sponsor_prefers_usable_account_after_personal_billing_choice(self):
         stale = dict(self.account)
         stale.pop("access_token")

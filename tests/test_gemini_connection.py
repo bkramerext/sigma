@@ -209,9 +209,11 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             service = g.GeminiService(
                 "sigma-owner-a", "primary@example.invalid", self.config, self.vault, client
             )
-            with self.assertLogs("sigma.gemini.connection", level="WARNING") as logs:
-                with self.assertRaises(g.GeminiConnectionError) as failure:
-                    await service._json("GET", g._USERINFO, token="secret-test-token")
+            with (
+                self.assertLogs("sigma.gemini.connection", level="WARNING") as logs,
+                self.assertRaises(g.GeminiConnectionError) as failure,
+            ):
+                await service._json("GET", g._USERINFO, token="secret-test-token")
             self.assertEqual(failure.exception.code, "access_denied")
             self.assertEqual(failure.exception.diagnostic, "Google account identity: HTTP 403")
             self.assertIn("Google account identity: HTTP 403", logs.output[0])
