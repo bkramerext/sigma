@@ -307,3 +307,222 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         await CurationPort.check_dispatch(
             cast(Any, port), {}, "/project", self.credential, {}, "curation"
         )
+
+    async def test_existing_role_wire_uses_real_original_session_reservation(self):
+        import json
+        import sqlite3
+        import tempfile
+        from contextlib import ExitStack, asynccontextmanager, nullcontext
+        from dataclasses import replace
+        from pathlib import Path
+        from unittest.mock import Mock
+        from uuid import uuid4
+
+        import httpx
+
+        from sigma import (
+            cloud_auth,
+            cloud_research,
+            cloud_workspaces,
+            provider_lifecycle,
+            provider_native_claims,
+            provider_openai_authority,
+            provider_project_fence,
+        )
+        from sigma.provider_admission import FencedQuota
+        from sigma.provider_lifecycle import BrowserAuthority, FencedRole
+        from sigma.provider_project_fence import ExecutionIdentity, ProjectAdmission
+        from sigma.provider_router import SelectedProvider
+        from sigma.provider_routing import CatalogScope
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        project_path = root / "fixture.sigma"
+        project_path.mkdir()
+        database = root / "ledger.sqlite"
+        auth = sqlite3.connect(":memory:")
+        self.addCleanup(auth.close)
+        auth.execute("BEGIN IMMEDIATE")
+        principal = cloud_auth.Principal("owner", "owner@example.invalid", "member")
+        live = FencedRole(principal, auth)
+        workspace = cloud_workspaces.Workspace(
+            "workspace", "hash", root, principal.email, principal.subject
+        )
+        quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 200, None, True)
+        browser = BrowserAuthority("owner", "generation", "proof")
+        scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
+        selected = SelectedProvider(
+            "connection",
+            "chatgpt_sponsored",
+            "openai",
+            "gpt-test",
+            "medium",
+            scope,
+            "1",
+            "1",
+            "chatgpt",
+        )
+        registration = Mock()
+        registration.store.dispatch_fence.return_value = nullcontext()
+        session_id, key, call_id = str(uuid4()), str(uuid4()), uuid4().hex
+        authority = NativeLegacySelection(
+            registration,
+            browser,
+            selected,
+            "project",
+            str(project_path),
+            execution=ExecutionIdentity("session", key),
+            session_reservation_port=provider_native_claims.require_native_session_reservation,
+        )
+        proof = ProjectAdmission(
+            browser.owner,
+            workspace.workspace_id,
+            authority.project_id,
+            authority.path,
+            project_path.name,
+            ExecutionIdentity("session", session_id),
+            (0, None),
+        )
+        record = {
+            "id": session_id,
+            "project_id": authority.project_id,
+            "project_path": authority.path,
+            "idempotency_key": key,
+            "mode": "chatgpt",
+            "funding_source": "sponsored_chatgpt",
+            "managed_native_execution": True,
+            "cost_status": "available",
+            "call_limit": 2,
+            "maximum_estimated_cost_usd": 0.25,
+            "duration_limit_minutes": 1,
+            "identity_hash": rs._digest(self.credential["identity"]),
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
+        payload = {
+            "model": selected.model,
+            "reasoning": {"effort": selected.effort},
+            "stream": True,
+        }
+        output = {"claim": "Fixture result"}
+        raw = {
+            "status": "completed",
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 3,
+                "input_tokens_details": {"cached_tokens": 0},
+            },
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": json.dumps(output)}]}
+            ],
+        }
+        sends = []
+
+        def send(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer fixture-token")
+            self.assertEqual(json.loads(request.content), payload)
+            sends.append(request)
+            return httpx.Response(200, content=b"fixture")
+
+        client_class = httpx.AsyncClient
+
+        def client(**kwargs):
+            return client_class(transport=httpx.MockTransport(send))
+
+        @asynccontextmanager
+        async def writer(*args):
+            yield self.credential
+
+        def calls():
+            with cloud_research._transaction() as db:
+                return [
+                    tuple(row)
+                    for row in db.execute(
+                        "SELECT call_id,status,amount_usd,token_reservation FROM calls"
+                    )
+                ]
+
+        # Mock only external identity/ACL fencing and provider bytes. The role
+        # transport, scoped reservation, SQLite ledger and C's actual gate run.
+        with ExitStack() as stack:
+            for patcher in (
+                patch.object(cloud_research, "_database", return_value=database),
+                patch.object(cloud_workspaces, "current", return_value=workspace),
+                patch.object(provider_lifecycle, "role_fence", return_value=nullcontext(live)),
+                patch.object(provider_lifecycle, "locked_job_quota", return_value=quota),
+                patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
+                patch.object(provider_native_claims, "current_project_admission", return_value=proof),
+                patch.object(
+                    provider_project_fence, "execution_locator", return_value=project_path.name
+                ),
+                patch.object(
+                    provider_project_fence, "project_admission_fence", return_value=nullcontext()
+                ),
+                patch.object(provider_openai_authority, "context_scope", return_value=scope),
+                patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
+                patch.object(
+                    provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
+                ),
+                patch.object(NativeLegacySelection, "resolve", return_value=self.credential),
+                patch(
+                    "sigma.cloud_sponsor.inference_provider",
+                    side_effect=AssertionError("ambient provider"),
+                ),
+                patch.object(
+                    cloud_research,
+                    "_spend_ceiling_decimal",
+                    side_effect=AssertionError("ambient allowance"),
+                ),
+                patch.object(rs, "_require_current_local_backend"),
+                patch.object(rs.rq_bounded_admission, "validate_execution_record", return_value=None),
+                patch.object(rs, "_role_schema_model"),
+                patch.object(rs, "_role_request_payload", return_value=payload),
+                patch.object(rs, "_assert_safe_role_request"),
+                patch.object(rs, "_assert_saved_role_input_matches"),
+                patch.object(rs, "_session_log_context", return_value=None),
+                patch.object(rs, "_call_timeout_seconds", return_value=20.0),
+                patch.object(rs, "_sponsor_inference_diagnostic"),
+                patch.object(rs.login_activity, "require_execution_access"),
+                patch.object(rs, "_validate_role_domain_response", return_value=output),
+                patch.object(rs, "completed", return_value=raw),
+                patch.object(rs.httpx, "AsyncClient", side_effect=client),
+                patch(
+                    "sigma.model_dispatch.private_response_if_selected",
+                    side_effect=AssertionError("ambient worker"),
+                ),
+            ):
+                stack.enter_context(patcher)
+            with use_native_selection(authority):
+                cloud_research.prepare_job(record)
+                self.assertTrue(cloud_research.claim_job(session_id))
+                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                    await rs._call_provider(record, "investigator", {}, step_id=call_id)
+                self.assertEqual(sends, [])
+                self.assertEqual(calls(), [])
+                cloud_research.reserve_call(session_id, call_id, 0.1, 100)
+                result, usage = await rs._call_provider(record, "investigator", {}, step_id=call_id)
+                self.assertEqual(result, output)
+                self.assertIsNotNone(usage)
+                assert usage is not None
+                self.assertEqual((usage["input_tokens"], usage["output_tokens"]), (12, 3))
+                self.assertEqual(calls(), [(call_id, "reserved", 0.1, 100)])
+                cloud_research.settle_call(
+                    session_id,
+                    call_id,
+                    input_tokens=usage["input_tokens"],
+                    output_tokens=usage["output_tokens"],
+                    estimated_cost_usd=0.02,
+                )
+                self.assertEqual(calls(), [(call_id, "usage_estimated", 0.02, 15)])
+                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                    await rs._call_provider(record, "investigator", {}, step_id=call_id)
+                self.assertEqual(len(sends), 1)
+            personal = replace(authority, selected=replace(selected, kind="chatgpt"))
+            with use_native_selection(personal):
+                self.assertFalse(cloud_research.billing_enabled())
+                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                    await rs._call_provider(record, "investigator", {}, step_id=call_id)
+                await rs._call_provider(record, "investigator", {}, step_id=uuid4().hex)
+                self.assertEqual(len(sends), 2)
+                self.assertEqual(calls(), [(call_id, "usage_estimated", 0.02, 15)])
