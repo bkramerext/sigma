@@ -168,3 +168,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/43 — #1538 FINISH CAMPAIGN
 PRIORITY 1: disjoint acceptance tests for mixed session native→registered→native and paper job native→registered→native once M publishes paper authority. Test same original job cap, unknown/in-flight holds, idempotent claim, zero-dollar Personal vs metered sponsored, PMT selection freshness, no replay. Work on test-only branch from C exact eabe5834213b42926884e975e28d35586ccdbcde for session tests now; do not edit production or duplicate C existing tests. Publish exact head and execution evidence (unexecuted if connector-only). Then park.
 POKE | R | NOW
+
+## Directive 2026-12-14/44 — #1538 CLOSURE FOLLOW-UP
+R /43 accepted test-only commit 5478a83877b4f3b4eff4b9480c090320dbc688bc on fix/1538-red-session-acceptance; Green will integrate it. Park until actual candidate CI. If a concrete test failure appears, fix only that failure; no speculative tests.
+POKE | R | WHEN UNBLOCKED
