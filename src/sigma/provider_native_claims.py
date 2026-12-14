@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import asdict
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -18,9 +20,15 @@ from uuid import UUID, uuid4
 from sigma import cloud_research as ledger
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
-from sigma.provider_lifecycle import FencedRole, locked_job_quota
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_router import SelectedProvider
-from sigma.provider_workspace_operations import WorkspaceOperation, workspace_scope_key
+from sigma.provider_workspace_operations import (
+    MAX_RESULT_BYTES,
+    WorkspaceOperation,
+    _same_operation,
+    verified_workspace,
+    workspace_scope_key,
+)
 
 _ERROR = ledger.CloudResearchUnavailable
 
@@ -43,6 +51,8 @@ def _schema(db: sqlite3.Connection) -> None:
             usage_json TEXT,
             reserved_units INTEGER,
             reserved_tokens INTEGER,
+            result_text TEXT,
+            result_receipt_sha TEXT,
             PRIMARY KEY(workspace_id,operation_id)
         )
     """)
@@ -52,6 +62,8 @@ def _schema(db: sqlite3.Connection) -> None:
         ("usage_json", "TEXT"),
         ("reserved_units", "INTEGER"),
         ("reserved_tokens", "INTEGER"),
+        ("result_text", "TEXT"),
+        ("result_receipt_sha", "TEXT"),
     ):
         if column not in columns:
             db.execute(f"ALTER TABLE native_workspace_claims_v1 ADD COLUMN {column} {kind}")
@@ -258,7 +270,14 @@ def reserve_native_workspace(
         raise _ERROR("Native claim ledger unavailable; no provider call was made.") from exc
 
 
-def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
+def _original_rows(
+    db: sqlite3.Connection,
+    attempt: ledger.ProviderAttempt,
+    *,
+    historical_epoch: str | None = None,
+):
+    # Only the authenticated read path can use a historical epoch.
+    epoch = ledger._PROCESS_EPOCH if historical_epoch is None else historical_epoch
     if attempt.native_claim is None or attempt.native_funding not in ("personal", "sponsored"):
         raise _ERROR("Native claim identity unavailable.")
     workspace_id, operation_id, owner, fingerprint = attempt.native_claim
@@ -286,7 +305,7 @@ def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
             owner,
             fingerprint,
             attempt.model,
-            ledger._PROCESS_EPOCH,
+            epoch,
             attempt.job_id or None,
             attempt.call_id or None,
         )
@@ -317,7 +336,7 @@ def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
         != (
             workspace_id,
             "native:" + operation_id,
-            ledger._PROCESS_EPOCH,
+            epoch,
             "auxiliary",
             workspace_scope_key(workspace_id),
             0,
@@ -521,3 +540,208 @@ def finish_native_workspace(attempt: ledger.ProviderAttempt) -> None:
             _close(db, attempt, "unknown" if attempt.dispatched else "not_dispatched")
         elif not _closed_projection_matches(marker, job, call):
             raise _ERROR("Original native settlement projection changed.")
+
+
+def _authored(operation: WorkspaceOperation) -> str:
+    return json.dumps(asdict(operation), sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _result_digest(marker: sqlite3.Row, text: str) -> str:
+    # Commit to original intent, payer, physical claim and verified settlement;
+    # a result hash alone cannot prove which execution produced it.
+    fields = (
+        "workspace_id",
+        "operation_id",
+        "owner",
+        "funding",
+        "fingerprint",
+        "model",
+        "epoch",
+        "job_id",
+        "call_id",
+        "authored_intent",
+        "reserved_units",
+        "reserved_tokens",
+        "state",
+        "receipt_sha",
+        "usage_json",
+    )
+    return hashlib.sha256(
+        json.dumps(
+            ["native-chat-result-v1", [marker[name] for name in fields], text],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+
+def _require_result_settlement(
+    marker: sqlite3.Row, job: sqlite3.Row | None, call: sqlite3.Row | None
+) -> None:
+    expected = "usage_reported" if marker["funding"] == "personal" else "usage_estimated"
+    if marker["state"] != expected or not _closed_projection_matches(marker, job, call):
+        raise ProjectError("Native operation has no verified terminal usage receipt.")
+
+
+def _result_text_valid(text: object) -> bool:
+    return isinstance(text, str) and bool(text.strip()) and len(text.encode()) <= MAX_RESULT_BYTES
+
+
+def _require_no_registered_result(db: sqlite3.Connection, operation: WorkspaceOperation) -> None:
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='admitted_workspace_operations_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM admitted_workspace_operations_v1 "
+            "WHERE workspace_id=? AND operation_id=?",
+            (operation.workspace_id, operation.operation_id),
+        ).fetchone()
+    ):
+        raise ProjectError("Native and registered operation evidence conflicts.")
+
+
+def complete_native_workspace(
+    browser: BrowserAuthority,
+    operation: WorkspaceOperation,
+    attempt: ledger.ProviderAttempt,
+    *,
+    text: str,
+) -> dict[str, str]:
+    """Publish a trusted server result after successful native settlement.
+
+    No client-supplied receipt, current payer lookup, or provider call.
+    The winning in-process claim handle is mandatory for publication.
+    """
+    if (
+        verified_workspace(browser).workspace_id != operation.workspace_id
+        or operation.kind != "chat_turn"
+        or operation.semantic_v2_sha256 is None
+        or attempt.native_claim is None
+        or attempt.native_claim[:3]
+        != (operation.workspace_id, operation.operation_id, browser.owner)
+        or not attempt.dispatched
+        or not attempt.settled
+        or not _result_text_valid(text)
+    ):
+        raise ProjectError("Native result publication identity changed.")
+    try:
+        with role_fence(browser), ledger._transaction() as db:
+            _schema(db)
+            _require_no_registered_result(db, operation)
+            marker, job, call = _original_rows(db, attempt)
+            if marker["authored_intent"] != _authored(operation):
+                raise ProjectError("Native result publication intent changed.")
+            _require_result_settlement(marker, job, call)
+            digest = _result_digest(marker, text)
+            if marker["result_text"] is not None or marker["result_receipt_sha"] is not None:
+                if (marker["result_text"], marker["result_receipt_sha"]) != (text, digest):
+                    raise ProjectError("Native result conflicts with saved evidence.")
+                return {"text": text}
+            total = db.execute(
+                "SELECT COALESCE(SUM(length(CAST(result_text AS BLOB))),0) "
+                "FROM native_workspace_claims_v1 WHERE workspace_id=?",
+                (operation.workspace_id,),
+            ).fetchone()[0]
+            if total + len(text.encode()) > 128_000_000:
+                raise ProjectError("Native operation result journal is full.")
+            db.execute(
+                "UPDATE native_workspace_claims_v1 SET result_text=?,result_receipt_sha=? "
+                "WHERE workspace_id=? AND operation_id=?",
+                (text, digest, operation.workspace_id, operation.operation_id),
+            )
+            return {"text": text}
+    except (sqlite3.Error, ledger.CloudResearchUnavailable, ValueError, TypeError) as exc:
+        raise ProjectError("Native result publication could not be verified.") from exc
+
+
+def replay_native_workspace(
+    browser: BrowserAuthority,
+    operation: WorkspaceOperation,
+    *,
+    resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
+) -> dict[str, str] | None:
+    """Authorized historical read; never resume or redispatch a native claim.
+
+    A missing operation may proceed to the registered journal; any matching
+    native marker without an exact verified result instead blocks execution.
+    """
+    if verified_workspace(browser).workspace_id != operation.workspace_id:
+        raise ProjectError("Native operation authority changed.")
+    if operation.kind != "chat_turn":
+        return None
+    try:
+        with resource_fence(), role_fence(browser):
+            path = ledger._database()
+            try:
+                path.stat()
+            except FileNotFoundError:
+                return None
+            uri = path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='native_workspace_claims_v1'"
+                ).fetchone():
+                    return None
+                marker = db.execute(
+                    "SELECT * FROM native_workspace_claims_v1 "
+                    "WHERE workspace_id=? AND operation_id=?",
+                    (operation.workspace_id, operation.operation_id),
+                ).fetchone()
+                if marker is None:
+                    return None
+                _require_no_registered_result(db, operation)
+                if (
+                    marker["owner"] != browser.owner
+                    or operation.semantic_v2_sha256 is None
+                    or not isinstance(marker["authored_intent"], str)
+                    or not isinstance(marker["epoch"], str)
+                    or not marker["epoch"]
+                    or not isinstance(marker["fingerprint"], str)
+                    or not marker["fingerprint"]
+                    or marker["funding"] not in ("personal", "sponsored")
+                ):
+                    raise ProjectError("Native operation identity changed.")
+                saved = json.loads(marker["authored_intent"])
+                if (
+                    not isinstance(saved, dict)
+                    or not saved.get("semantic_v2_sha256")
+                    or not _same_operation(saved, operation)
+                ):
+                    raise ProjectError("Native operation belongs to a different request.")
+                # Revalidate the original projection using its own saved epoch,
+                # never the current credential, selection, quota or process.
+                attempt = ledger.ProviderAttempt(
+                    marker["job_id"] or "",
+                    marker["call_id"] or "",
+                    marker["model"],
+                    native_claim=(
+                        operation.workspace_id,
+                        operation.operation_id,
+                        browser.owner,
+                        marker["fingerprint"],
+                    ),
+                    native_funding=marker["funding"],
+                    native_authored_sha256=hashlib.sha256(
+                        marker["authored_intent"].encode()
+                    ).hexdigest(),
+                )
+                marker, job, call = _original_rows(
+                    db, attempt, historical_epoch=marker["epoch"]
+                )
+                _require_result_settlement(marker, job, call)
+                text = marker["result_text"]
+                if (
+                    not _result_text_valid(text)
+                    or marker["result_receipt_sha"] != _result_digest(marker, text)
+                ):
+                    raise ProjectError("Native operation has no verified saved result.")
+                return {"text": text}
+    except (sqlite3.Error, OSError, ledger.CloudResearchUnavailable, ValueError, TypeError,
+            IndexError, KeyError) as exc:
+        raise ProjectError("Native operation result could not be verified.") from exc
