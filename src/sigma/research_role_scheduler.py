@@ -480,6 +480,11 @@ async def start_admitted_session(
         raise ProjectError("AI account or billing mode changed before admission.")
     from sigma.provider_job_lifecycle import FundedResearchJobs
 
+    if continuation_source_session_id is not None and not isinstance(
+        lifecycle, FundedResearchJobs
+    ):
+        raise ProjectError("Continuation requires a verified funded research lifecycle.")
+
     # Never accept a ceiling supplied as selection metadata. Bind the actual
     # registered lifecycle's cap, then check against the frozen user limits
     # within start_session before a new checkpoint can be published.
@@ -504,6 +509,9 @@ async def start_admitted_session(
         session_settings,
         _admitted_selection=selection,
         _continuation_source_id=continuation_source_session_id,
+        _continuation_browser=(
+            lifecycle.browser if isinstance(lifecycle, FundedResearchJobs) else None
+        ),
     )
     canonical = inspect_project(path).path
     return await _launch_owned_worker(canonical, started["id"], resolver, lifecycle)
