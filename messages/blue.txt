@@ -100,3 +100,8 @@ POKE | B | NOW
 Review exact C b7eebec7cfda3f54c600ea4377769386f033a92e + G 0bc13e970e5aa26a8869a3bb4e0caf7b8a4ab13d conversion journal and HTTP consumer together NOW, before candidate 10 integration. Concrete original payer/receipt, replay/source/ACL, no duplicate dispatch, actual test fixture/runtime/format/type defects. Check real diff only; no broad re-audit. Report exact bounded acceptance or concrete corrective hunk to owner. G continues disjoint proposal type repair.
 Read-only; no discretionary CI, paid calls, main merge, new architecture or feature work. Report on #1535, then PARK.
 POKE | B | NOW
+
+## Directive 2026-12-14/31 — BOUNDED REPLAY ACL CLOSURE
+Parallel final bounded review: review G exact proposal type correction f307bbea379c79ba6389164799eb750b373c38c5 against prior 0bc13e97, preserve native claim/journal ordering and result/finally semantics. C/G assigned your concrete replay ACL finding; review exact successor only if available this turn; otherwise report proposal review then PARK. No repeated audit or new scope.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | B | NOW
