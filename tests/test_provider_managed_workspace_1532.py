@@ -68,6 +68,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             ("denied", sponsored),
             ("missing_claim", personal),
             ("foreign_claim", sponsored),
+            ("wrong_funding", personal),
         ):
             with self.subTest(route=route):
                 reads = []
@@ -88,7 +89,14 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
 
                 registered = AsyncMock(return_value="registered")
                 attempt = cloud_research.ProviderAttempt(
-                    "job", "call", selected.model,
+                    "job" if selected.kind == "chatgpt_sponsored" else "",
+                    "call" if selected.kind == "chatgpt_sponsored" else "",
+                    selected.model,
+                    native_funding=(
+                        "sponsored"
+                        if selected.kind == "chatgpt_sponsored" or route == "wrong_funding"
+                        else "personal"
+                    ),
                     native_claim=(
                         workspace.workspace_id,
                         operation.operation_id,
@@ -170,14 +178,19 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         registered.assert_not_awaited()
                         respond.assert_awaited_once()
                         claim.assert_called_once_with(
-                            live, selected, operation, {"model": "model"}, 1200
+                            live,
+                            selected,
+                            operation.operation_id,
+                            {"model": "model"},
+                            1200,
+                            operation=operation,
                         )
                         self.assertEqual(reads, [selected.kind, selected.kind])
                     else:
                         with self.assertRaises(ProjectError):
                             await invoke()
                         registered.assert_not_awaited()
-                        if route in ("missing_claim", "foreign_claim"):
+                        if route in ("missing_claim", "foreign_claim", "wrong_funding"):
                             claim.assert_called_once()
                         else:
                             claim.assert_not_called()
