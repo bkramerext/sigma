@@ -1399,19 +1399,19 @@ def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
                     # Preserve duplicate keys and exact numeric tokens until
                     # the strict evidence parser has validated/redacted them.
                     row.update(_transcript_response_evidence({"output_text": output}))
-                if role in {"investigator", "skeptic"} and type(
-                    step.get("brainstorm_message_version")
-                ) is int and step["brainstorm_message_version"] == 1:
-                    if (
-                        isinstance(output, dict)
-                        and set(output) == {"message"}
-                        and isinstance(output["message"], str)
-                        and output["message"].strip()
-                    ):
-                        # Keep canonical evidence/digests from the entire saved object.
-                        row["text"] = _redact(output["message"])
-                        row["brainstorm_message_version"] = 1
-                        row["brainstorm_mode"] = True
+                if (
+                    role in {"investigator", "skeptic"}
+                    and type(step.get("brainstorm_message_version")) is int
+                    and step["brainstorm_message_version"] == 1
+                    and isinstance(output, dict)
+                    and set(output) == {"message"}
+                    and isinstance(output["message"], str)
+                    and output["message"].strip()
+                ):
+                    # Keep canonical evidence/digests from the entire saved object.
+                    row["text"] = _redact(output["message"])
+                    row["brainstorm_message_version"] = 1
+                    row["brainstorm_mode"] = True
             if isinstance(step.get("partial_output"), str):
                 row["partial_text"] = step["partial_output"]
             rows.append(_redact(row))
