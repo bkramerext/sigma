@@ -109,3 +109,8 @@ POKE | C | NOW
 Blue /30 concrete replay ACL finding #7712858183: continue fix/1532-cyan-conversion at b7eebec7. Own journal replay_completed explicit keyword browser: BrowserAuthority and live role_fence under existing project writer, before owner/source/ledger proof. Preserve read-only historical payer-independent replay, no current selection/allowance. Bind live subject/email to owner/creator and original workspace as applicable. Review same-format native completion role fence only if actual gap. Update direct native journal tests to new signature, add revoked/expired authority denial with no journal/ledger mutation. Coordinate exact signature with G now. No new architecture. Return exact head then PARK.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/31 — TENTH CI CORRECTIONS ONLY
+From exact tenth d960e7bc35dc6d99ad4104a749c66e09e5e90001 create fix/1532-cyan-ci10. Actual conversion job 151996735963: replay_completed catches ProjectError via ValueError, masks live role denial. Preserve exact authorization reason via except ProjectError: raise before generic catch, preserve fail closed and test assertions. Actual Ruff 151996737746 SIM118: sqlite3.Row membership tests values, use local keys variable to preserve older schema semantics; exact logged formatting provider_native_claims.py:451, text_conversion_requests.py:52ff, test_provider_native_claims_1532.py:798ff. Native proof test actually passed 13/13; no further redesign. Return exact head, PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | C | NOW
