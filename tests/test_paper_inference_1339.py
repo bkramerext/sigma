@@ -390,6 +390,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         from sigma import cloud_research
         from sigma.provider_lifecycle import BrowserAuthority
         from sigma.provider_managed_legacy import NativeLegacySelection, use_native_selection
+        from sigma.provider_project_fence import ExecutionIdentity
         from sigma.provider_router import SelectedProvider
         from sigma.provider_routing import CatalogScope
 
@@ -412,7 +413,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         registration.managed_launch_selection.side_effect = [sponsor, revised_personal]
         registration.managed_launch_route = lambda selected: selected.kind
         native = NativeLegacySelection(
-            registration, BrowserAuthority("owner", "generation", "proof"), sponsor, "project", path
+            registration,
+            BrowserAuthority("owner", "generation", "proof"),
+            sponsor,
+            "project",
+            path,
+            execution=ExecutionIdentity("paper", "a" * 32),
         )
         credential = {
             "mode": "chatgpt",
@@ -467,6 +473,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         usage: dict[str, Any] = {}
         with (
             patch.object(NativeLegacySelection, "verify_context", return_value=credential),
+            patch(
+                "sigma.provider_managed_legacy.require_unfunded_native_paper"
+            ) as require_unfunded,
             patch.object(
                 NativeLegacySelection, "claim_project_attempt", side_effect=[claim, None]
             ) as reserve,
@@ -516,6 +525,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(result.model_dump(), {"result": "accepted"})
             self.assertEqual(reserve.await_count, 2)
+            self.assertEqual(require_unfunded.call_count, 2)
             self.assertEqual(registration.managed_launch_selection.await_count, 2)
             registration.managed_launch_selection.assert_awaited_with(
                 native.browser, slot="primary", task=None
