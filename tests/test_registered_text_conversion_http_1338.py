@@ -30,6 +30,7 @@ from sigma import (
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_managed_legacy import NativeLegacySelection, current_native_selection
 from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_registration import ExecutionBudget
@@ -165,7 +166,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
                 patch.object(
                     api, "_provider_execution_context", return_value=(registration, fixture.browser)
-                ),
+                ) as execution_context,
                 patch.object(
                     api, "_managed_native_project_authority", return_value=authority
                 ) as choose,
@@ -220,6 +221,39 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
                 self.assertEqual(len(claims), 1)
                 self.assertEqual(len(sends), 1)
+
+                # Simulate logout after admission, while the middleware's
+                # request-local identity still describes the original member.
+                # Verify against the real auth database; do not mock role_fence.
+                def revoke_after_admission(request):
+                    browser = BrowserAuthority.verify(fixture.raw)
+                    self.assertEqual(browser, fixture.browser)
+                    principal = cloud_auth.current_principal()
+                    assert principal is not None
+                    self.assertEqual(principal.subject, browser.owner)
+                    cfg = cloud_auth.config()
+                    with cloud_auth._db(cfg) as db:
+                        login_sessions.revoke(db, fixture.raw, cloud_auth._now())
+                    self.assertEqual(cloud_auth.current_principal(), principal)
+                    return registration, browser
+
+                execution_context.side_effect = revoke_after_admission
+                denied = await client.post(
+                    endpoint, json={**body, "expected_binding": "another-provider"}
+                )
+                self.assertGreaterEqual(denied.status_code, 400, denied.text)
+                self.assertIn("Provider session authorization changed", denied.text)
+                self.assertEqual(choose.await_count, 1)
+                self.assertEqual(len(claims), 1)
+                self.assertEqual(len(sends), 1)
+                with cloud_research._transaction() as db:
+                    after = db.execute(
+                        "SELECT native_mode,paid,native_receipt FROM registered_text_conversion_v1 "
+                        "WHERE project_id=? AND operation_id=?",
+                        (project_id, operation),
+                    ).fetchone()
+                    self.assertEqual(tuple(after), tuple(row))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
     async def test_registered_conversion_two_providers_source_and_replay(self):
         fixture = make_gemini_fixture()

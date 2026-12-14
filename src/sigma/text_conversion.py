@@ -487,7 +487,7 @@ def replay_managed_conversion(
             raise ProjectError("Conversion source changed; source text was kept.")
 
     return text_conversion_requests.replay_completed(
-        path, operation_id, authored, verify_source
+        path, operation_id, authored, verify_source, browser=browser
     )
 
 
