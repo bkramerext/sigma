@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sigma import (
     cloud_research,
     cloud_workspaces,
-    global_research_settings,
     model_dispatch,
     text_conversion_requests,
 )
@@ -27,7 +26,14 @@ from sigma.openai_connection import auth_context, cloud_credential
 from sigma.plan_stream import MAX_STREAM_BYTES, completed, failure
 from sigma.projects import MAX_STRATEGY_APPROACH, ProjectError, inspect_project
 from sigma.proposals import configuration
-from sigma.text_views import Format, _format, digest, inspect_text, store_conversion
+from sigma.text_views import (
+    Format,
+    _format,
+    _matches_conversion_preferences,
+    digest,
+    inspect_text,
+    store_conversion,
+)
 
 if TYPE_CHECKING:
     from sigma.inference_adapter import InferenceObservation
@@ -300,15 +306,9 @@ def _resolve_source(
             }
             if isinstance(record["markdown_answer"], str)
             and record["markdown_answer"].strip()
-            and isinstance(record.get("markdown_provenance"), dict)
-            and (
-                preferences is None
-                or record["markdown_provenance"].get("provider") == preferences["provider"]
+            and _matches_conversion_preferences(
+                {"provenance": record.get("markdown_provenance")}, preferences
             )
-            and record["markdown_provenance"].get("model")
-            == (preferences or global_research_settings.load_config())["ai_model"]
-            and record["markdown_provenance"].get("reasoning_effort")
-            == (preferences or global_research_settings.load_config())["reasoning_effort"]
             else None,
         }
     elif scope == "current-understanding":
