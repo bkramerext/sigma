@@ -931,7 +931,7 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
 const priceTier = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
 const modelLabel = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.label + ' · ' + model.relative_cost : model.label;
 /** Connection-keyed selector: only current catalog responses can update it. */
-export function ConnectionModelSelector({ connection, transport, runMutation, blocked = false }: { connection: Connection; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>; blocked?: boolean }) {
+export function ConnectionModelSelector({ connection, transport, runMutation, blocked = false, selectionRevision }: { connection: Connection; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>; blocked?: boolean; selectionRevision?: string }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [reload, setReload] = useState(0);
   const [uncertain, setUncertain] = useState(false);
@@ -984,7 +984,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
     try {
       await runMutation(async signal => {
         if (controller.signal.aborted || signal.aborted) return;
-        const nextCatalog = await transport.saveModel(connection.connection_id, current.revision, choice.id, effort, signal);
+        const nextCatalog = await transport.saveModel(connection.connection_id, current.revision, choice.id, effort, signal, 'primary', selectionRevision);
         applied = true;
         if (!controller.signal.aborted && !signal.aborted) {
           if (!catalogMatches(nextCatalog, connection)) throw new Error('Unexpected catalog connection');

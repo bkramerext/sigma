@@ -11032,7 +11032,7 @@ function ConnectedModelPill({ enabled }: { enabled: boolean }) {
   if (providerUI && !providerUI.legacy) {
     const connection = providerUI.stale || !providerUI.inventory ? undefined : effectiveConnection(providerUI.inventory);
     return enabled && !googleRequired && connection
-      ? <ConnectionModelSelector key={connection.connection_id + ':' + providerUI.inventory?.revision} connection={connection} transport={providerUI.transport} runMutation={providerUI.mutate} blocked={providerUI.busy}/> : null;
+      ? <ConnectionModelSelector key={connection.connection_id + ':' + providerUI.inventory?.revision} connection={connection} transport={providerUI.transport} runMutation={providerUI.mutate} blocked={providerUI.busy} selectionRevision={providerUI.inventory?.secondary ? providerUI.inventory.revision : undefined}/> : null;
   }
   return enabled && visible && !googleRequired
     ? <GlobalModelPill enabled/>

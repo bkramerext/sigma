@@ -555,6 +555,14 @@ class ProviderSettings:
                     revision = self._save_preference(
                         db, owner, connection_id, model_id, thinking_id, slot
                     ).revision
+                    if expected_selection_revision is not None:
+                        # Slot-aware UI saves also invalidate the owner-wide
+                        # view so both pills and open dialogs reload. Keep
+                        # old unfenced Primary callers' receipt semantics.
+                        db.execute(
+                            "UPDATE provider_selection SET revision=revision+1 WHERE owner=?",
+                            (owner,),
+                        )
             status = "rejected" if error is not None else "applied"
             staged_connection = connection_id if staged_binding is not None else None
             row = (
