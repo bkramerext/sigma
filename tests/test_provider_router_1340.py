@@ -84,6 +84,28 @@ class RouterTests(unittest.TestCase):
         self.headers = {"Origin": "https://sigma.test"}
         self.prefix = "/api/ai/providers"
 
+    def test_absent_secondary_swap_rejected_without_receipt(self):
+        before = self.client.get(self.prefix).json()
+        operation_id = str(uuid4())
+        response = self.client.post(
+            self.prefix + "/swap",
+            headers=self.headers,
+            json={
+                "operation_id": operation_id,
+                "expected_revision": before["revision"],
+                "primary_connection_id": "gemini",
+                "secondary_connection_id": "gemini",
+                "primary_preference_revision": "0",
+                "secondary_preference_revision": "0",
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], "Secondary is unconfigured.")
+        self.assertEqual(self.client.get(self.prefix).json(), before)
+        self.assertEqual(
+            self.store.operation_status(self.owner, self.epoch, operation_id)["status"], "unknown"
+        )
+
     def test_inventory_select_receipt_replay_and_cas(self):
         inventory = self.client.get(self.prefix).json()
         self.assertEqual(inventory["effective_connection_id"], "gemini")
