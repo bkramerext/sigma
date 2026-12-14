@@ -23,7 +23,7 @@ from itertools import pairwise
 from math import cos, pi, sin
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, Any, Literal, NotRequired, Protocol, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, Protocol, TypedDict, TypeVar
 from uuid import uuid4
 
 import httpx
@@ -67,6 +67,9 @@ from sigma.project_reports import _compile_pdf, _latex
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
 from sigma.publication_styles import PublicationStyle
+
+if TYPE_CHECKING:
+    from sigma.provider_router import SelectedProvider
 
 MAX_ONE_SHOT_CONTEXT_BYTES = 100_000
 # An easy project with at most one research session should not jump from one
@@ -12013,6 +12016,23 @@ def _append_sigma_issues(tex: str, issues: list[str]) -> str:
     return tex.replace(marker, "\n".join([*appendix, marker]), 1)
 
 
+def _native_paper_accepted_attempt(
+    selected: SelectedProvider, attempt_id: str, raw: Mapping[str, Any]
+) -> paper_inference.PaperAttempt:
+    """Record actual native response provenance, not a registered billing receipt."""
+    from sigma.inference_adapter import openai_usage
+
+    return paper_inference.PaperAttempt(
+        provider=selected.family,
+        model=selected.model,
+        effort=selected.effort,
+        attempt_id=attempt_id,
+        funding="sponsored" if selected.kind == "chatgpt_sponsored" else "personal",
+        connection_id=selected.connection_id,
+        usage=openai_usage(raw),
+    )
+
+
 async def _provider(
     context: dict[str, Any],
     binding: Mapping[str, Any],
@@ -12106,14 +12126,19 @@ async def _provider(
         payload["input"] = [{"role": "user", "content": payload["input"]}]
     guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
+    native_attempt_id: str | None = None
     try:
         from sigma import model_dispatch
 
         login_activity.require_execution_access(project_path_value)
-        personal_raw = await model_dispatch.private_response_if_selected(
-            binding,
-            payload,
-            timeout_seconds=CALL_SECONDS,
+        personal_raw = (
+            None
+            if native is not None
+            else await model_dispatch.private_response_if_selected(
+                binding,
+                payload,
+                timeout_seconds=CALL_SECONDS,
+            )
         )
         if personal_raw is not None:
             raw = personal_raw
@@ -12133,6 +12158,7 @@ async def _provider(
                 ):
                     attempt = None
                     raise ProjectError("Managed native paper claim identity unavailable.")
+                native_attempt_id = attempt.call_id if attempt is not None else uuid4().hex
             elif cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
                     raise ProjectError("Sponsored cloud inference is not configured.")
@@ -12203,7 +12229,12 @@ async def _provider(
             raise PaperTransientFailure(
                 "Provider returned no single structured paper draft; retrying within the bounded authoring limit."
             )
-        return PaperDraft.model_validate_json(texts[0]), config["model"]
+        draft = PaperDraft.model_validate_json(texts[0])
+        if native is not None and native_attempt_id is not None:
+            paper_inference.record_accepted_attempt(
+                _native_paper_accepted_attempt(native.selected, native_attempt_id, raw)
+            )
+        return draft, config["model"]
     except ProjectError as exc:
         if _retryable_paper_response_failure(exc):
             raise PaperTransientFailure(
@@ -12673,6 +12704,7 @@ async def _provider_structured(
 
     guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
+    native_attempt_id: str | None = None
     try:
         from sigma import model_dispatch
 
@@ -12701,6 +12733,7 @@ async def _provider_structured(
                 attempt = await native.claim_project_attempt(
                     binding, project_id, project_path_value, payload, max_output_tokens
                 )
+                native_attempt_id = attempt.call_id if attempt is not None else uuid4().hex
             elif cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
                     raise ProjectError("Sponsored cloud inference is not configured.")
@@ -12818,6 +12851,10 @@ async def _provider_structured(
                 reasoning_tokens if type(reasoning_tokens) is int else -1,
             )
         _record_structured_usage(raw, config["model"], usage_sink)
+        if native is not None and native_attempt_id is not None and usage_sink is not None:
+            usage_sink["accepted_attempt"] = _native_paper_accepted_attempt(
+                native.selected, native_attempt_id, raw
+            ).metadata()
         return parsed_response, config["model"]
     except ProjectError as exc:
         classified = _classify_stage_error(exc, schema_name)
@@ -16949,17 +16986,16 @@ def _generation_provider_summary(
         "model": model,
         "reasoning_effort": config["reasoning_effort"],
     }
-    if initial_auth["mode"] == "admitted":
-        author = work.get("one_shot_attempt") or work.get("plan_attempt")
-        if isinstance(author, dict) and paper_inference.valid_attempt_metadata(author):
-            summary.update(
-                provider=author["provider"],
-                model=author["model"],
-                reasoning_effort=author["effort"],
-                provider_summary_scope="accepted_authoring_attempt",
-            )
-        else:
-            summary.update(model=config["model"], provider_summary_scope="initial_selection")
+    author = work.get("one_shot_attempt") or work.get("plan_attempt")
+    if isinstance(author, dict) and paper_inference.valid_attempt_metadata(author):
+        summary.update(
+            provider=author["provider"],
+            model=author["model"],
+            reasoning_effort=author["effort"],
+            provider_summary_scope="accepted_authoring_attempt",
+        )
+    elif initial_auth["mode"] == "admitted":
+        summary.update(model=config["model"], provider_summary_scope="initial_selection")
     return summary
 
 
@@ -16969,10 +17005,13 @@ def _update_proofreading_provider_summary(
     config: Mapping[str, Any],
     work: Mapping[str, Any],
 ) -> None:
-    if initial_auth["mode"] != "admitted":
+    if (
+        initial_auth["mode"] != "admitted"
+        and generation.get("provider_summary_scope") != "accepted_authoring_attempt"
+    ):
         generation["model"] = work.get("model", config["model"])
         generation["reasoning_effort"] = work.get("reasoning_effort", config["reasoning_effort"])
-    elif completed := work.get("proofreading_completed_attempts"):
+    if completed := work.get("proofreading_completed_attempts"):
         last = completed[max(completed, key=int)]
         generation["proofreading"].update(
             provider=last["provider"], model=last["model"], reasoning_effort=last["effort"]
