@@ -768,8 +768,16 @@ def _domain_result(operation: WorkspaceOperation, text: str, result: object) -> 
             or result["text"] != text
             or type(result["saved"]) is not bool
             or not isinstance(result["sources"], list)
+            or not all(isinstance(source, dict) for source in result["sources"])
             or (result["saved"] != (result["entry"] is not None))
-            or (result["entry"] is not None and not isinstance(result["entry"], dict))
+            or (
+                result["entry"] is not None
+                and (
+                    not isinstance(result["entry"], dict)
+                    or result["entry"].get("id") != operation.operation_id
+                    or result["entry"].get("text") != text.strip()
+                )
+            )
             or result["saved"] != (operation.resource_id != "standalone")
         ):
             raise ProjectError("Native Lean publication result changed.")

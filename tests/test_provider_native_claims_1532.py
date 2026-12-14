@@ -410,7 +410,11 @@ class NativeClaimsTests(unittest.TestCase):
                         self.selected, kind="chatgpt" if personal else "chatgpt_sponsored"
                     )
                     attempt = reserve_native_workspace(
-                        self.live, selected, operation.operation_id, self.payload, 50,
+                        self.live,
+                        selected,
+                        operation.operation_id,
+                        self.payload,
+                        50,
                         operation=operation,
                     )
                     with self.assertRaises(ProjectError):
@@ -437,23 +441,46 @@ class NativeClaimsTests(unittest.TestCase):
                         }
                     )
                     publish = Mock(return_value=expected)
+                    if not personal:
+                        with self.assertRaises(ProjectError):
+                            complete_native_domain(
+                                browser,
+                                operation,
+                                attempt,
+                                text="invalid supervisor JSON",
+                                publish=publish,
+                                resource_fence=source_fence,
+                            )
+                        publish.assert_not_called()
                     if personal:
                         with self.assertRaises(ProjectError):
                             complete_native_domain(
-                                browser, operation, attempt, text=text, publish=publish,
+                                browser,
+                                operation,
+                                attempt,
+                                text=text,
+                                publish=publish,
                                 resource_fence=nullcontext,
                             )
                         publish.assert_not_called()
                     self.assertEqual(
                         complete_native_domain(
-                            browser, operation, attempt, text=text, publish=publish,
+                            browser,
+                            operation,
+                            attempt,
+                            text=text,
+                            publish=publish,
                             resource_fence=source_fence,
                         ),
                         expected,
                     )
                     self.assertEqual(
                         complete_native_domain(
-                            browser, operation, attempt, text=text, publish=publish,
+                            browser,
+                            operation,
+                            attempt,
+                            text=text,
+                            publish=publish,
                             resource_fence=source_fence,
                         ),
                         expected,
@@ -461,14 +488,16 @@ class NativeClaimsTests(unittest.TestCase):
                     publish.assert_called_once_with(text)
                     self.assertEqual(
                         replay_native_workspace(
-                            browser, replace(operation, input_sha256="c" * 64),
+                            browser,
+                            replace(operation, input_sha256="c" * 64),
                             resource_fence=source_fence,
                         ),
                         expected,
                     )
                     with self.assertRaises(ProjectError):
                         replay_native_workspace(
-                            browser, replace(operation, semantic_v2_sha256="d" * 64),
+                            browser,
+                            replace(operation, semantic_v2_sha256="d" * 64),
                             resource_fence=source_fence,
                         )
                     with cloud_research._transaction() as db:
