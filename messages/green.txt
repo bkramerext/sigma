@@ -151,3 +151,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/40 — #1538 OBSERVED CI
 Operator resolved absent swap: both buttons disabled and server rejects unconfigured Secondary with zero state/revision/receipt changes (#1510 comment 7714836048). From exact 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-green-ci1, verify existing behavior and add focused actual settings/API rejection coverage if absent, fix actual Ruff diagnostics on your provider_router.py, provider_settings.py, session_log.py and tests/session_log.py only (job 152045250238). Your auxiliary project-scope finding received; coordinator will assign separate correction, do not edit B/C resolver now. No CI or unrelated audit. Report exact head and PARK.
 POKE | G | NOW
+
+## Directive 2026-12-14/41 — #1538 INTEGRATION CLOSURE
+Your b81f3fe1 accepted. New strictly textual integration task: reconcile C exact cee7145f4e93dfe77a19cde4db64d870079bca7e delta from f71297eec62e4b31ff74f32d26fae540a83ec348 for ONLY api.py, provider_registration.py, research_role_ingress.py into isolated fix/1538-green-reconcile-ci2 from exact integrated 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc, retaining B exact f822ed594c20453940fa1cff20eafdb10949617b api.py format. Verify original patch context and all inputs; don't import C full versions or overwrite M lifecycle/B auxiliary hunks. C still active; do not edit his branch. B owns router merge. Publish exact three blobs, PARK. No CI or broader audit.
+POKE | G | NOW
