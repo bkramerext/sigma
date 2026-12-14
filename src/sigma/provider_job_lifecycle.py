@@ -316,7 +316,7 @@ class FundedResearchJobs:
 
             eligible, _forced = _live_policy(live)
             if self.funding == "sponsored" and (
-                not eligible or cloud_sponsor.inference_provider() != "api_key"
+                not eligible or cloud_sponsor.inference_provider() not in ("api_key", "chatgpt")
             ):
                 raise projects.ProjectError("Funded research authorization unavailable.")
             quota = locked_job_quota(live, self.browser.owner, self.funding)
@@ -402,7 +402,7 @@ class FundedResearchJobs:
 
             eligible, _forced = _live_policy(live)
             if self.funding == "sponsored" and (
-                not eligible or cloud_sponsor.inference_provider() != "api_key"
+                not eligible or cloud_sponsor.inference_provider() not in ("api_key", "chatgpt")
             ):
                 raise projects.ProjectError("Funded research authorization unavailable.")
             quota = locked_job_quota(live, self.browser.owner, self.funding)
@@ -689,63 +689,99 @@ def _has_auxiliary_headroom(
     units: int,
 ) -> bool:
     """Count physical calls, retaining all unresolved liability; reject drift."""
+    native_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+    ).fetchone() is not None
+    native_join = (
+        "LEFT JOIN native_session_attempts_v1 n ON n.attempt_id=c.call_id "
+        "AND n.workspace_id=c.workspace_id AND n.job_id=c.session_id "
+        if native_table
+        else ""
+    )
+    native_columns = (
+        "n.attempt_id AS native,n.state AS native_state "
+        if native_table
+        else "NULL AS native,NULL AS native_state "
+    )
     rows = db.execute(
-        "SELECT c.status,c.token_reservation,p.attempt_id,p.funding,p.state,"
-        "p.token_hold,p.input_bound,p.output_bound,p.held_units,p.charged_units,p.conflict "
-        "FROM calls c LEFT JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
+        "SELECT c.status,c.token_reservation,c.amount_usd,c.maximum_liability_usd,"
+        "p.attempt_id AS registered,p.funding,p.state,p.token_hold,p.input_bound,p.output_bound,"
+        "p.held_units,p.charged_units,p.conflict,"
+        + native_columns
+        + "FROM calls c LEFT JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
         "AND p.workspace_id=c.workspace_id AND p.job_id=c.session_id "
-        "WHERE c.session_id=? AND c.workspace_id=?",
+        + native_join
+        + "WHERE c.session_id=? AND c.workspace_id=?",
         (run_id, workspace_id),
     ).fetchall()
-    attempts = db.execute(
+    registered_count = db.execute(
         "SELECT COUNT(*) FROM provider_attempts_v1 WHERE workspace_id=? AND job_id=?",
         (workspace_id, run_id),
     ).fetchone()[0]
-    if len(rows) != attempts or len(rows) > calls:
+    native_count = (
+        db.execute(
+            "SELECT COUNT(*) FROM native_session_attempts_v1 WHERE workspace_id=? AND job_id=?",
+            (workspace_id, run_id),
+        ).fetchone()[0]
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+        ).fetchone()
+        else 0
+    )
+    if len(rows) != registered_count + native_count or len(rows) > calls:
         return False
     used_tokens = used_units = 0
     for row in rows:
-        state, hold, held, charge = (
-            row["state"],
-            row["token_hold"],
-            row["held_units"],
-            row["charged_units"],
-        )
-        if (
-            row["attempt_id"] is None
-            or row["conflict"] != 0
-            or state not in ("intent", "unknown", "settled")
-            or row["status"]
-            != {
-                "intent": "reserved",
-                "unknown": "unknown",
-                "settled": "usage_estimated",
-            }[state]
-            or type(hold) is not int
-            or hold < 0
-            or row["token_reservation"] != hold
-            or type(row["input_bound"]) is not int
-            or type(row["output_bound"]) is not int
-            or min(row["input_bound"], row["output_bound"]) <= 0
-            or (
-                hold != row["input_bound"] + row["output_bound"]
-                if state != "settled"
-                else hold > row["input_bound"] + row["output_bound"]
+        if row["registered"] is not None and row["native"] is not None:
+            return False
+        if row["registered"] is not None:
+            state, hold, held, charge = (
+                row["state"], row["token_hold"], row["held_units"], row["charged_units"]
             )
-        ):
-            return False
-        if row["funding"] == "personal":
-            if scope != "metered" or held is not None or charge is not None:
+            if (
+                row["conflict"] != 0
+                or state not in ("intent", "unknown", "settled")
+                or row["status"]
+                != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[state]
+                or type(hold) is not int
+                or hold < 0
+                or row["token_reservation"] != hold
+                or type(row["input_bound"]) is not int
+                or type(row["output_bound"]) is not int
+                or min(row["input_bound"], row["output_bound"]) <= 0
+                or (hold != row["input_bound"] + row["output_bound"] if state != "settled"
+                    else hold > row["input_bound"] + row["output_bound"])
+            ):
                 return False
-        elif (
-            row["funding"] not in ("sponsored", "google_project", "api_key")
-            or type(held) is not int
-            or held < 0
-            or (state != "settled" and charge is not None)
-            or (state == "settled" and (type(charge) is not int or not 0 <= charge <= held))
-        ):
-            return False
+            if row["funding"] == "personal":
+                if scope != "metered" or held is not None or charge is not None:
+                    return False
+            elif (
+                row["funding"] not in ("sponsored", "google_project", "api_key")
+                or type(held) is not int
+                or held < 0
+                or (state != "settled" and charge is not None)
+                or (state == "settled" and (type(charge) is not int or not 0 <= charge <= held))
+            ):
+                return False
+            else:
+                used_units += held if charge is None else charge
+            used_tokens += hold
+        elif row["native"] is not None:
+            if (
+                scope != "metered" or row["native_state"] not in ("intent", "unknown", "settled")
+                or row["status"] != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[row["native_state"]]
+                or type(row["token_reservation"]) is not int
+                or row["token_reservation"] <= 0
+            ):
+                return False
+            # Native Personal has no asserted USD tariff; Sponsored native
+            # reservations retain their original maximum liability on calls.
+            used_tokens += row["token_reservation"]
+            if row["native_state"] != "settled":
+                used_units += cloud_research._usd_units(row["maximum_liability_usd"])
+            else:
+                used_units += cloud_research._usd_units(row["amount_usd"])
         else:
-            used_units += held if charge is None else charge
-        used_tokens += hold
+            return False
     return used_tokens <= tokens and used_units <= units

@@ -76,9 +76,12 @@ def _fingerprint(
     selected: SelectedProvider, payload: dict[str, Any], output_tokens: int, authored: str
 ) -> str:
     # The selected scope includes authorization generation, not raw credentials.
+    # The in-memory catalog freshness closure is not authored identity.
+    selection = asdict(selected)
+    selection.pop("catalog_current", None)
     return hashlib.sha256(
         json.dumps(
-            [asdict(selected), payload, output_tokens, authored],
+            [selection, payload, output_tokens, authored],
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,

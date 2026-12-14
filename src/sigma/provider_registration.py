@@ -203,6 +203,39 @@ class ProviderRegistration:
                     return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
 
+    async def research_selection(
+        self, browser: BrowserAuthority, project_id: str, path: str, *, slot: PMTSlot = "primary"
+    ) -> SelectedProvider:
+        """Resolve actual session payer without imposing bounded native transport."""
+        if self.managed_local_candidate:
+            if projects.inspect_project(path).project.id != project_id:
+                raise projects.ProjectError("Research project identity changed.")
+            selected = await self.managed_launch_selection(browser, slot=slot)
+            if self.managed_launch_route(selected) != "registered":
+                return selected
+        return await self._resolver(browser).selection(project_id, path, slot=slot)
+
+    async def prefer_registered_research_start(
+        self,
+        browser: BrowserAuthority,
+        project_id: str,
+        path: str,
+        expected_binding: str,
+    ) -> bool:
+        """A mixed new session uses the common scheduler and original job cap."""
+        if not self.managed_local_candidate:
+            return False
+        primary = await self.research_selection(browser, project_id, path)
+        if primary.connection_id != expected_binding:
+            raise projects.ProjectError("AI connection changed before research admission.")
+        if self.managed_launch_route(primary) == "registered":
+            return True
+        secondary = await self.research_selection(browser, project_id, path, slot="secondary")
+        return (
+            not secondary.require_secondary_absent
+            and self.managed_launch_route(secondary) == "registered"
+        )
+
     async def managed_workspace_response(
         self,
         browser: BrowserAuthority,
@@ -529,25 +562,45 @@ class ProviderRegistration:
         resolver = self._resolver(browser)
 
         async def resolve(identity: research_role_scheduler.RoleIdentity):
-            route = await resolver.route(
-                AttemptRequest(
-                    identity.project_id,
-                    identity.path,
-                    identity.session_id,
-                    identity.session_id,
-                    budget.call_limit,
-                    budget.token_limit,
-                    budget.cost_limit,
-                    budget.cost_scope,
-                    ExecutionIdentity("session", identity.session_id),
-                    identity.attempt_id,
-                    cumulative_input_limit=budget.cumulative_input_limit,
-                    slot=role_slot(identity.role),
-                ),
-                require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
-                    identity, binding
-                ),
+            request = AttemptRequest(
+                identity.project_id,
+                identity.path,
+                identity.session_id,
+                identity.session_id,
+                budget.call_limit,
+                budget.token_limit,
+                budget.cost_limit,
+                budget.cost_scope,
+                ExecutionIdentity("session", identity.session_id),
+                identity.attempt_id,
+                cumulative_input_limit=budget.cumulative_input_limit,
+                slot=role_slot(identity.role),
             )
+
+            def require_intent(binding):
+                research_role_scheduler.require_saved_role_intent(identity, binding)
+
+            if self.managed_local_candidate:
+                selected = await self.research_selection(
+                    browser, identity.project_id, identity.path, slot=request.slot
+                )
+                if self.managed_launch_route(selected) != "registered":
+                    from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
+                    from sigma.provider_resolver import binding_for
+
+                    if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
+                        raise projects.ProjectError(
+                            "Native Session cannot prove the requested hard cumulative cap."
+                        )
+                    return research_role_ingress.ResearchRoleRoute(
+                        binding_for(browser, selected, request),
+                        NativeSessionAllowanceAuthority(
+                            browser, self.store, selected, identity.path, budget, require_intent
+                        ),
+                        budget.limits,
+                        native_allowance=True,
+                    )
+            route = await resolver.route(request, require_intent=require_intent)
             return research_role_ingress.ResearchRoleRoute(
                 route.binding,
                 route.authority,
@@ -568,7 +621,8 @@ class ProviderRegistration:
     ):
         """One registered semantic task in the existing funded research job."""
         resolver = self._resolver(browser)
-        selected = await resolver.selection(intent.project_id, intent.path)
+        task = intent.purpose
+        selected = await resolver.selection(intent.project_id, intent.path, task=task)
         funding = self.funding_for(selected)
         with research_auxiliary_scope(
             browser,
@@ -590,15 +644,50 @@ class ProviderRegistration:
                     ExecutionIdentity("session", intent.session_id),
                     intent.attempt_id,
                     cumulative_input_limit=budget.cumulative_input_limit,
+                    task=task,
                 ),
                 require_intent=lambda binding: verify_checkpoint(),
                 research_auxiliary=intent,
             )
+            native_allowance = (
+                self.managed_local_candidate
+                and self.managed_launch_route(selected) != "registered"
+            )
+            if native_allowance:
+                from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
+                from sigma.provider_resolver import binding_for
+
+                native_request = AttemptRequest(
+                    intent.project_id,
+                    intent.path,
+                    intent.session_id,
+                    intent.session_id,
+                    budget.call_limit,
+                    budget.token_limit,
+                    budget.cost_limit,
+                    budget.cost_scope,
+                    ExecutionIdentity("session", intent.session_id),
+                    intent.attempt_id,
+                    cumulative_input_limit=budget.cumulative_input_limit,
+                    task=task,
+                )
+                route = AdmittedRoute(
+                    binding_for(browser, selected, native_request),
+                    NativeSessionAllowanceAuthority(
+                        browser, self.store, selected, intent.path, budget,
+                        lambda _binding: verify_checkpoint(),
+                    ),
+                )
+                if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
+                    raise projects.ProjectError(
+                        "Native auxiliary task cannot prove the requested hard cumulative cap."
+                    )
             yield research_role_ingress.ResearchRoleRoute(
                 route.binding,
                 route.authority,
                 budget.limits,
-                vertex_capability=self._capability(route),
+                vertex_capability=self._capability(route) if not native_allowance else None,
+                native_allowance=native_allowance,
             )
 
     def proposal_lifecycle(self, browser: BrowserAuthority, budget: ExecutionBudget):
@@ -703,46 +792,17 @@ class ProviderRegistration:
             finish_auxiliary(job)
 
     def paper_auxiliary(
-        self,
-        browser: BrowserAuthority,
-        budget: ExecutionBudget,
-        *,
-        task: str | None = None,
+        self, browser: BrowserAuthority, budget: ExecutionBudget
     ) -> paper_inference.PaperAuxiliaryAdmission:
         resolver = self._resolver(browser)
-
-        async def select(project_id: str, path: str):
-            selected = (
-                await resolver.selection(project_id, path, task=task)
-                if task is not None
-                else await resolver.selection(project_id, path)
-            )
-            return paper_inference.PaperSelection(
-                project_id,
-                selected.connection_id,
-                selected.family,
-                selected.model,
-                selected.effort,
-            )
 
         @asynccontextmanager
         async def lifecycle(identity: paper_inference.PaperAuxiliaryIdentity):
             if identity.kind not in ("score", "eli5", "preview"):
                 raise projects.ProjectError("Paper auxiliary operation unavailable.")
-            expected_task = {
-                "eli5": "paper_eli5",
-                "preview": "paper_preview_markdown",
-            }.get(identity.kind)
-            if task is not None and task != expected_task:
-                raise projects.ProjectError("Paper auxiliary task changed.")
             execution = ExecutionIdentity(identity.kind, identity.operation_id)
             locator = execution_locator(browser, identity.path)
-            selected = (
-                await resolver.selection(identity.project_id, identity.path, task=task)
-                if task is not None
-                else await resolver.selection(identity.project_id, identity.path)
-            )
-            funding = self.funding_for(selected)
+            funding = self.funding_for(await resolver.selection(identity.project_id, identity.path))
             with project_admission_fence(
                 browser, identity.project_id, identity.path, execution, locator
             ):
@@ -759,23 +819,6 @@ class ProviderRegistration:
                 )
             try:
 
-                def require_intent(binding):
-                    paper_inference.require_auxiliary_intent(identity)
-                    if task is not None and (
-                        binding.connection_id,
-                        binding.family,
-                        binding.model,
-                        binding.effort,
-                        binding.funding,
-                    ) != (
-                        selected.connection_id,
-                        selected.family,
-                        selected.model,
-                        selected.effort,
-                        funding,
-                    ):
-                        raise projects.ProjectError("Paper auxiliary selection changed.")
-
                 async def resolve(project_id: str | None, path: str | None, schema: str):
                     expected = paper_inference.auxiliary_schema(identity)
                     if (project_id, path, schema) != (identity.project_id, identity.path, expected):
@@ -791,25 +834,12 @@ class ProviderRegistration:
                             budget.cost_limit,
                             budget.cost_scope,
                             execution,
-                            task=task,
                         ),
-                        require_intent=require_intent,
+                        require_intent=lambda binding: paper_inference.require_auxiliary_intent(
+                            identity
+                        ),
                         auxiliary_job=job,
                     )
-                    if task is not None and (
-                        route.binding.connection_id,
-                        route.binding.family,
-                        route.binding.model,
-                        route.binding.effort,
-                        route.binding.funding,
-                    ) != (
-                        selected.connection_id,
-                        selected.family,
-                        selected.model,
-                        selected.effort,
-                        funding,
-                    ):
-                        raise projects.ProjectError("Paper auxiliary selection changed.")
                     return paper_inference.PaperRoute(
                         route.binding,
                         route.authority,
@@ -821,7 +851,7 @@ class ProviderRegistration:
             finally:
                 finish_auxiliary(job)
 
-        return paper_inference.PaperAuxiliaryAdmission(select, lifecycle)
+        return paper_inference.PaperAuxiliaryAdmission(self.paper_selection(browser), lifecycle)
 
     def paper_selection(self, browser: BrowserAuthority) -> paper_inference.SelectionResolver:
         resolver = self._resolver(browser)

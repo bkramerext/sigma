@@ -50,9 +50,7 @@ class NativeLegacySelection:
         Cross-funding changes require a separately admitted continuation.
         """
         registration = self.registration
-        selected = await registration.managed_launch_selection(
-            self.browser, slot=slot, task=task
-        )
+        selected = await registration.managed_launch_selection(self.browser, slot=slot, task=task)
         if (
             registration.managed_launch_route(selected)
             != registration.managed_launch_route(self.selected)
