@@ -3432,6 +3432,11 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
                 run_id=session_id,
             )
             if native is None:
+                saved = research_sessions._read(body.path, session_id)
+                if saved.get("managed_native_execution") is True and "inference_admission_version" not in saved:
+                    raise ProjectError(
+                        "Historical native Session cannot change provider until every original payer liability and receipt is reconciled; the saved native budget has no registered admission proof."
+                    )
                 raise ProjectError("Resume requires a compatible authorized research segment.")
             await native.resolve()
             with use_native_selection(native):
