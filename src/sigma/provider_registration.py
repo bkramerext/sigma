@@ -233,6 +233,7 @@ class ProviderRegistration:
             browser,
             budget.auxiliary_budget(),
             funding=funding,
+            cumulative_input_limit=budget.cumulative_input_limit,
             auxiliary_lifecycle=auxiliary_lifecycle,
             auxiliary_upper_bound=research_headroom_upper_bound(
                 budget.limits,
