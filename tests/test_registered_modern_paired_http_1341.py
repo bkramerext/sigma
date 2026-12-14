@@ -559,6 +559,18 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                             self.assertIsNone(portable["verified_metered_estimate_usd"])
                             self.assertIsNone(portable["sum_original_metered_reservations_usd"])
                             self.assertEqual(portable["attempts"], [])
+                        with (
+                            patch(
+                                "sigma.provider_lifecycle.role_fence",
+                                side_effect=projects.ProjectError("Provider authorization revoked."),
+                            ),
+                            patch(
+                                "sigma.provider_settlement_proof.read_original_run_attempts",
+                                side_effect=AssertionError("Denied role must not read proof"),
+                            ),
+                            self.assertRaisesRegex(projects.ProjectError, "authorization revoked"),
+                        ):
+                            rs.get_session(path, run_id, browser=self.browser)
                         self.assertEqual(read_checkpoint(), final)
                         self.assertEqual(ledger(), original_rows)
                         self.assertEqual(len(sends), 6)
