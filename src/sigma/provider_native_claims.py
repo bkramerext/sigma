@@ -21,6 +21,7 @@ from sigma import cloud_research as ledger
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
+from sigma.provider_project_fence import current_project_admission
 from sigma.provider_router import SelectedProvider
 from sigma.provider_workspace_operations import (
     MAX_RESULT_BYTES,
@@ -272,12 +273,237 @@ def reserve_native_workspace(
         raise _ERROR("Native claim ledger unavailable; no provider call was made.") from exc
 
 
+def _project_schema(db: sqlite3.Connection) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS native_project_claims_v1 (
+            call_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL UNIQUE,
+            workspace_id TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            locator TEXT NOT NULL,
+            epoch TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            model TEXT NOT NULL,
+            funding TEXT NOT NULL CHECK(funding='sponsored'),
+            reserved_units INTEGER NOT NULL,
+            reserved_tokens INTEGER NOT NULL,
+            global_cap_exempt INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            receipt_sha TEXT,
+            usage_json TEXT
+        )
+    """)
+
+
+def reserve_legacy_project_attempt(
+    live: FencedRole,
+    selected: SelectedProvider,
+    project_id: str,
+    path: str,
+    payload: dict[str, Any],
+    output_tokens: int,
+) -> ledger.ProviderAttempt | None:
+    """Claim one existing legacy non-session call under its actual live fences.
+
+    Sponsored uses the original standalone allowance, never a synthetic
+    wire bound. Personal is verified nonbilling. No workspace operation
+    journal, session substitution, or independent ambient auth lookup.
+    """
+    owner = live.principal.subject
+    proof = current_project_admission()
+    if (
+        proof is None
+        or proof.owner != owner
+        or proof.project_id != project_id
+        or proof.path != path
+        or not proof.locator
+        or proof.execution.kind == "session"
+        or not live.database.in_transaction
+        or selected.scope.owner != owner
+        or selected.scope.connection_id != selected.connection_id
+        or selected.family != "openai"
+        or selected.scope.family != "openai"
+        or selected.transport_mode != "chatgpt"
+        or selected.kind not in ("chatgpt", "chatgpt_sponsored")
+        or not selected.scope.authorization_generation
+        or payload.get("model") != selected.model
+        or payload.get("reasoning") != {"effort": selected.effort}
+        or payload.get("stream") is not True
+        or "max_output_tokens" in payload
+        or type(output_tokens) is not int
+        or output_tokens <= 0
+    ):
+        raise ProjectError("Verified native project claim changed.")
+    funding = "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
+    quota = locked_job_quota(live, owner, funding)
+    if quota.workspace.workspace_id != proof.workspace_id:
+        raise ProjectError("Verified native project workspace changed.")
+    if funding == "personal":
+        return None
+    amount, tokens = ledger.standalone_call_reservation(
+        selected.model, ledger.provider_request_input_bytes(payload), output_tokens
+    )
+    # Freeze only hashes/identities; never persist the credential or prompt.
+    identity = ledger.NativeProjectClaimIdentity(
+        proof.workspace_id,
+        owner,
+        project_id,
+        proof.locator,
+        ledger._PROCESS_EPOCH,
+        _fingerprint(
+            selected,
+            payload,
+            output_tokens,
+            json.dumps(
+                [proof.workspace_id, project_id, proof.locator, asdict(proof.execution)],
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            ),
+        ),
+        ledger._usd_units(amount),
+        tokens,
+        quota.global_cap_exempt,
+    )
+    job_id, call_id = "native-project:" + uuid4().hex, uuid4().hex
+    try:
+        with ledger._transaction() as db:
+            _project_schema(db)
+            _reserve_allowance(db, quota, amount, tokens)
+            now = ledger._now()
+            db.execute(
+                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,"
+                "created_at,updated_at,project_relpath,process_epoch,session_slot,job_kind)"
+                " VALUES(?,?,?,?,'running',?,?,?,?,0,'auxiliary')",
+                (
+                    job_id,
+                    identity.workspace_id,
+                    identity.project_id,
+                    job_id,
+                    now,
+                    now,
+                    identity.locator,
+                    identity.epoch,
+                ),
+            )
+            db.execute(
+                "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,status,"
+                "token_reservation,input_tokens,output_tokens,created_at,updated_at,"
+                "maximum_liability_usd,global_cap_exempt)"
+                " VALUES(?,?,?,?,'reserved',?,NULL,NULL,?,?,?,?)",
+                (
+                    call_id,
+                    job_id,
+                    identity.workspace_id,
+                    amount,
+                    tokens,
+                    now,
+                    now,
+                    amount,
+                    int(identity.global_cap_exempt),
+                ),
+            )
+            db.execute(
+                "INSERT INTO native_project_claims_v1(call_id,job_id,workspace_id,owner,"
+                "project_id,locator,epoch,fingerprint,model,funding,reserved_units,reserved_tokens,"
+                "global_cap_exempt,state) VALUES(?,?,?,?,?,?,?,?,?,'sponsored',?,?,?,'reserved')",
+                (
+                    call_id,
+                    job_id,
+                    identity.workspace_id,
+                    identity.owner,
+                    identity.project_id,
+                    identity.locator,
+                    identity.epoch,
+                    identity.fingerprint,
+                    selected.model,
+                    identity.reserved_units,
+                    identity.reserved_tokens,
+                    int(identity.global_cap_exempt),
+                ),
+            )
+        return ledger.ProviderAttempt(
+            job_id,
+            call_id,
+            selected.model,
+            native_funding="sponsored",
+            native_project_claim=identity,
+        )
+    except sqlite3.Error as exc:
+        raise _ERROR("Native project claim ledger unavailable; no provider call was made.") from exc
+
+
+def _original_project_rows(
+    db: sqlite3.Connection, attempt: ledger.ProviderAttempt
+) -> tuple[sqlite3.Row, sqlite3.Row, sqlite3.Row]:
+    claim = attempt.native_project_claim
+    if (
+        claim is None
+        or attempt.native_claim is not None
+        or attempt.native_funding != "sponsored"
+        or claim.epoch != ledger._PROCESS_EPOCH
+    ):
+        raise _ERROR("Original native project claim identity unavailable.")
+    marker = db.execute(
+        "SELECT * FROM native_project_claims_v1 WHERE call_id=?", (attempt.call_id,)
+    ).fetchone()
+    job = db.execute("SELECT * FROM jobs WHERE session_id=?", (attempt.job_id,)).fetchone()
+    call = db.execute("SELECT * FROM calls WHERE call_id=?", (attempt.call_id,)).fetchone()
+    if (
+        marker is None
+        or job is None
+        or call is None
+        or tuple(marker[key] for key in (
+            "job_id", "workspace_id", "owner", "project_id", "locator", "epoch",
+            "fingerprint", "model", "funding", "reserved_units", "reserved_tokens",
+            "global_cap_exempt",
+        ))
+        != (
+            attempt.job_id,
+            claim.workspace_id,
+            claim.owner,
+            claim.project_id,
+            claim.locator,
+            claim.epoch,
+            claim.fingerprint,
+            attempt.model,
+            "sponsored",
+            claim.reserved_units,
+            claim.reserved_tokens,
+            int(claim.global_cap_exempt),
+        )
+        or tuple(job[key] for key in (
+            "workspace_id", "project_id", "project_relpath", "process_epoch",
+            "idempotency_key", "job_kind", "session_slot",
+        ))
+        != (
+            claim.workspace_id,
+            claim.project_id,
+            claim.locator,
+            claim.epoch,
+            attempt.job_id,
+            "auxiliary",
+            0,
+        )
+        or (call["workspace_id"], call["session_id"], call["global_cap_exempt"])
+        != (claim.workspace_id, attempt.job_id, int(claim.global_cap_exempt))
+        or ledger._usd_units(call["maximum_liability_usd"]) != claim.reserved_units
+    ):
+        raise _ERROR("Original native project reservation changed.")
+    return marker, job, call
+
+
 def _original_rows(
     db: sqlite3.Connection,
     attempt: ledger.ProviderAttempt,
     *,
     historical_epoch: str | None = None,
 ):
+    if attempt.native_project_claim is not None:
+        if historical_epoch is not None:
+            raise _ERROR("Project claim has no workspace result replay.")
+        return _original_project_rows(db, attempt)
     # Only the authenticated read path can use a historical epoch.
     epoch = ledger._PROCESS_EPOCH if historical_epoch is None else historical_epoch
     if attempt.native_claim is None or attempt.native_funding not in ("personal", "sponsored"):
@@ -479,12 +705,18 @@ def _close(
         )
     elif amount is not None or state == "usage_estimated":
         raise _ERROR("Personal settlement must not estimate Sponsored charges.")
-    assert attempt.native_claim is not None
-    db.execute(
-        "UPDATE native_workspace_claims_v1 SET state=?,receipt_sha=?,usage_json=? "
-        "WHERE workspace_id=? AND operation_id=?",
-        (state, receipt, observation, *attempt.native_claim[:2]),
-    )
+    if attempt.native_project_claim is not None:
+        db.execute(
+            "UPDATE native_project_claims_v1 SET state=?,receipt_sha=?,usage_json=? WHERE call_id=?",
+            (state, receipt, observation, attempt.call_id),
+        )
+    else:
+        assert attempt.native_claim is not None
+        db.execute(
+            "UPDATE native_workspace_claims_v1 SET state=?,receipt_sha=?,usage_json=? "
+            "WHERE workspace_id=? AND operation_id=?",
+            (state, receipt, observation, *attempt.native_claim[:2]),
+        )
 
 
 def settle_native_workspace(
