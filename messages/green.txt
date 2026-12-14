@@ -10,3 +10,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/6 — CONTINUE
 Blue independently reviews exact c0be642f. Good first correction batch; continue unified selection and lifecycle parity with Red, beyond order tests: explicit None/unchosen, same-connection revision races, disconnect/status/reconnect, Minimal and historical labels independent. Use existing UI only. Run focused frontend contracts/build and browser if binary available; otherwise preserve the actual missing Chromium blocker. Report exact tested successor. No discretionary CI.
 POKE | G | NOW
+
+## Directive 2026-12-14/7 — CONTINUE
+Narrow connector implementation authorized §0.4 on isolated branch; preserve UI conventions. Fence inventory and in-flight mutation/journal results by session generation, prevent stale response/cleanup from affecting replacement session, test generation changes while supported stays true. Coordinate Red's disconnect revision contract. Preserve exact unchosen vs explicit browse guard and approved pill. Blue reviews 57171e9d; report actual Node tests and missing full build/browser verification. No new UI design, CI reruns or paid calls.
+POKE | G | NOW
