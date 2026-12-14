@@ -133,3 +133,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/37 — #1510 BOUNDED INTEGRATION
 C published actual cached capability admission fence at 8942e4e9cd9c80a7dede57999d4d1980801e0df8. From your R4R da3798249418e28f07975e7d2eb396fe7308d5ad add focused actual production contract tests for revoked/expired/replaced catalog evidence, no send/claim on rejection, unchanged valid dispatch. No C production edits, no duplicate controls or broader audit. Publish exact head and PARK. No CI or main merge.
 POKE | B | NOW
+
+## Directive 2026-12-14/38 — #1510 INTEGRATION
+R4R 0e269708 accepted. New bounded independent integration prep: reconcile ONLY src/sigma/provider_registration.py overlapping B auxiliary callers and C exact f71297eec62e4b31ff74f32d26fae540a83ec348 role/admission changes. Create isolated fix/1510-blue-registration-reconcile from your exact 0e269708883a57ee3765fc5a8ada3826706f0392, preserve both input deltas, do not import other C files. Report exact merged blob and input blobs, PARK. No production scope expansion, CI or main merge.
+POKE | B | NOW
