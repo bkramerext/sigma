@@ -6614,19 +6614,21 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         return
 
     native_ports: (
-        tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation] | None
+        tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation, NativeAuxiliaryClaim] | None
     ) = None
     if managed:
         from sigma.provider_native_claims import (
             require_native_session_reservation,
             reserve_legacy_project_attempt,
             reserve_native_workspace,
+            reserve_native_auxiliary_attempt,
         )
 
         native_ports = (
             reserve_native_workspace,
             reserve_legacy_project_attempt,
             require_native_session_reservation,
+            reserve_native_auxiliary_attempt,
         )
         if not all(callable(port) for port in native_ports):
             raise RuntimeError("Managed native execution authority is incomplete.")
@@ -6667,6 +6669,7 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
             application.state.managed_native_workspace_claim,
             application.state.managed_legacy_project_claim,
             application.state.managed_native_session_reservation,
+            application.state.managed_native_auxiliary_claim,
         ) = native_ports
 
 
