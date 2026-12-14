@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -48,4 +48,34 @@ test('normalized manual fallback distinguishes provider-specific and shared limi
   assert.doesNotMatch(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'shared' }), /Choose another provider/);
   assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'provider' }), null);
   assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'unknown', scope: 'provider' }), null);
+});
+
+test('unchosen and unresolved are not persisted None; automatic selection is server authoritative', () => {
+  const unchosen = { revision: '1', mode: 'explicit', explicit_selection: true, model_selection_enabled: true, requested_connection_id: null, effective_connection_id: null, connections: [personal, gemini] };
+  const browse = { ...unchosen, mode: 'browse', model_selection_enabled: false };
+  const unresolved = { ...unchosen, requested_connection_id: 'unresolved-legacy:chatgpt' };
+  assert.equal(dialogInitialConnection(unchosen), undefined);
+  assert.equal(dialogInitialConnection(unresolved), undefined);
+  assert.equal(isUnchangedProviderDraft(unchosen, false, 'chatgpt', 'chatgpt', false), false);
+  assert.equal(isUnchangedProviderDraft(unresolved, false, 'chatgpt', 'chatgpt', false), false);
+  assert.equal(isUnchangedProviderDraft(browse, false, 'chatgpt', 'chatgpt', false), true);
+  assert.equal(isUnchangedProviderDraft(browse, false, 'chatgpt', 'chatgpt', true), false);
+  assert.equal(isUnchangedProviderDraft(unchosen, true, 'chatgpt', 'chatgpt', true), true);
+  assert.equal(isUnchangedProviderDraft(unchosen, true, 'chatgpt', 'gemini', true), false);
+  const sponsored = { connection_id: 's1', provider: 'chatgpt_sponsored', availability: 'available' };
+  const auto = { ...unchosen, explicit_selection: undefined, mode: 'auto', effective_connection_id: 's1', connections: [personal, sponsored] };
+  assert.equal(dialogInitialConnection(auto), sponsored);
+  assert.equal(dialogInitialConnection({ ...auto, effective_connection_id: null }), undefined);
+  assert.equal(dialogInitialConnection({ ...auto, connections: [personal, { ...sponsored, availability: 'unavailable' }] }), undefined);
+  assert.equal(dialogInitialConnection({ ...unchosen, requested_connection_id: 'c1', connections: [{ ...personal, availability: 'unavailable' }] })?.connection_id, 'c1');
+  assert.equal(dialogInitialConnection({ ...browse, requested_connection_id: 'c1', effective_connection_id: 'c1' }), undefined);
+});
+
+test('Minimal is retained by identity, not by provider-specific effort index', () => {
+  const minimal = { id: 'minimal', label: 'Minimal' };
+  const high = { id: 'high', label: 'High' };
+  assert.equal(compatibleEffort({ efforts: [high, minimal] }, 'minimal'), 'minimal');
+  assert.equal(compatibleEffort({ efforts: [minimal, high] }, 'minimal'), 'minimal');
+  assert.equal(compatibleEffort({ efforts: [high] }, 'minimal'), 'high');
+  assert.equal(compatibleEffort({ efforts: [] }, 'minimal'), null);
 });

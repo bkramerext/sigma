@@ -5,7 +5,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 
@@ -402,7 +402,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const inventoryRef = useRef(currentInventory);
   const mounted = useRef(true);
   const automaticAttempt = useRef('');
-  const initial = inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
+  const initial = dialogInitialConnection(inventory);
   const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse' && !!initial);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
   const [discovery, setDiscovery] = useState<ProjectDiscovery | null>(null);
@@ -486,7 +486,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     } finally { committing.current = false; setBusy(false); }
   }
   async function resetDraft(next: ProviderKind, active: boolean) {
-    if (active === enabled && (!active || next === kind)) return;
+    if (isUnchangedProviderDraft(inventoryRef.current, enabled, kind, next, active)) return;
     if (committing.current || cancelling.current || !writable) return;
     if (active && next === 'gemini' && !allowGemini) {
       // A previously saved unsupported choice is not consent to switch payer.
@@ -623,11 +623,11 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     <div className="settings-body model-provider-fields">
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
-        disabled={signedIn && locked} onChange={value => { if (value === (enabled ? kind : 'none')) return; const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/>
+        disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/>
         {signedIn && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>}
         {signedIn && enabled && allowGemini && kind === 'gemini' && <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing ? 'Change account' : 'Connect'}</button>}
       </div>
-      {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
+      {!enabled && <p className="settings-hint model-provider-caption">{inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider, or select None to browse without a model provider.'}</p>}
       {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <p className="settings-hint">SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
       {signedIn && enabled && kind === 'chatgpt' && <>
