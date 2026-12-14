@@ -38,3 +38,8 @@ POKE | G | NOW
 URGENT correction from Blue /12: exact current 6a4caa6f TSX fixture still corrupt, confirmed coordinator fetch blob 904f961a, lines 321/337 unterminated relative_cost and duplicated void run().then at 323/339/394. Repair both literals and remove inserted duplicate run bodies, retain one final lifecycle. Use literal-safe replacements (no JS replacement-dollar expansion), verify exact published remote blob and run actual TSX parse/transpile (not just helper checks). Preserve all prior fixture cases and group registration. No additional UX. After fix report exact evidence and park pending equipped runner/review.
 Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/15 — INTEGRATED CANDIDATE
+Integrated draft f2455f9bac4802a105f68db41a44b67d4466303e, corrected fixture included. Review automatic CI frontend/browser group4 results as available. If failures actionable, create isolated fix/1532-green-integrated from exact candidate, repair owned issues and retain tests. No arbitrary UI work; no discretionary CI. If jobs pending and no concrete work, park and report status.
+Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
+POKE | G | NOW
