@@ -7,6 +7,7 @@ from dataclasses import asdict
 from typing import Any
 
 from sigma.projects import ProjectError
+from sigma.research_history_lineage import history_origins
 
 _ERROR = "Continuation requires a clean saved research checkpoint."
 
@@ -66,17 +67,6 @@ def _clean_attempt(row: Any) -> bool:
     return True
 
 
-def _rekeyed_history(source: dict[str, Any]) -> bool:
-    origin = source.get("continuation_history_origin")
-    if isinstance(origin, dict) and origin.get("kind") == "rekeyed_copy":
-        origin_id = origin.get("session_id")
-    elif source.get("imported_via_bundle") is True:
-        origin_id = source.get("source_session_id")
-    else:
-        return False
-    return isinstance(origin_id, str) and bool(origin_id) and origin_id != source.get("id")
-
-
 def require_clean_attempt_history(source: dict[str, Any]) -> None:
     """Called only on an authorized, saved source under the project writer fence."""
     steps = source.get("steps", [])
@@ -106,12 +96,23 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
         ):
             raise ProjectError(_ERROR)
 
-    # Legacy records and server-rekeyed imports are historical material only.
-    # Never adopt their original execution identity or infer a new payer.
-    if "inference_admission_version" not in source or _rekeyed_history(source):
-        return
+    # History may supply findings, never the original execution authority.
+    # Check both the current and every preserved ancestor ID before treating
+    # a legacy or rekeyed record as external history. An unreadable ledger
+    # is not evidence of absence.
+    from sigma.provider_settlement_proof import (
+        read_original_job_presence,
+        read_original_run_attempts,
+    )
 
-    from sigma.provider_settlement_proof import read_original_run_attempts
+    origins = history_origins(source)
+    if origins or "inference_admission_version" not in source:
+        for identifier in (source["id"], *origins):
+            if read_original_job_presence(session_id=identifier) != "absent":
+                raise ProjectError(
+                    "Continuation source has unresolved original provider evidence."
+                )
+        return
     from sigma.research_role_ingress import VERSION
 
     session_id = source.get("id")
