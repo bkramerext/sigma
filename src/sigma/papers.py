@@ -214,6 +214,19 @@ async def _paper_model_selection_scope():
         _paper_model_for_call.reset(token)
 
 
+def _paper_call_selection_settings() -> dict[str, Any]:
+    from sigma import global_research_settings
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is None:
+        return global_research_settings.load_config()
+    return {
+        "ai_model": native.selected.model,
+        "reasoning_effort": native.selected.effort,
+    }
+
+
 def _select_paper_call_config(
     base: dict[str, Any],
     work: dict[str, Any],
@@ -248,7 +261,20 @@ async def _paper_connection_at_dispatch(
     binding: Mapping[str, Any], config: dict[str, Any], project_path_value: str | None
 ) -> tuple[Mapping[str, Any], dict[str, Any]]:
     """Use the selected connection for future dispatches, never repeat old calls."""
+    from sigma.provider_managed_legacy import current_native_selection
+
     selector = _paper_model_for_call.get()
+    native = current_native_selection()
+    if native is not None:
+        if project_path_value != native.path:
+            raise ProjectError("Managed native paper project identity changed.")
+        active = await native.verify_context(binding)
+        config = {
+            **config,
+            "model": native.selected.model,
+            "reasoning_effort": native.selected.effort,
+        }
+        return active, selector(config) if selector is not None else config
     if selector is None:
         return binding, config
     from sigma.openai_connection import auth_context
@@ -12034,7 +12060,14 @@ async def _provider(
             headers = {"Authorization": "Bearer " + binding["token"]}
             if binding["mode"] == "chatgpt":
                 headers["Accept"] = "text/event-stream"
-            if cloud_workspaces.enabled():
+            from sigma.provider_managed_legacy import current_native_selection
+
+            native = current_native_selection()
+            if native is not None:
+                attempt = await native.claim_project_attempt(
+                    binding, project_id, project_path_value, payload, 12000
+                )
+            elif cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
                     raise ProjectError("Sponsored cloud inference is not configured.")
                 attempt = cloud_research.start_provider_attempt(
@@ -17325,7 +17358,7 @@ async def _generate_impl(
             return _select_paper_call_config(
                 base,
                 work,
-                global_research_settings.load_config(),
+                _paper_call_selection_settings(),
                 lambda: _save_work(path, work),
             )
 
