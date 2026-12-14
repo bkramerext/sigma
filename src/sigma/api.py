@@ -5435,10 +5435,10 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
         if selected_model is None or body.reasoning_effort not in selected_model.get("efforts", []):
             raise HTTPException(422, "Choose an available Model/Thinking setting.")
 
-    async def load_packet():
+    def load_packet():
         dossier_scope = None
         if body.dossier_id:
-            current_dossier = await run_in_threadpool(lean_explorer_dossiers.get, body.dossier_id)
+            current_dossier = lean_explorer_dossiers.get(body.dossier_id)
             if current_dossier.get("source_mode") != body.source_mode:
                 raise ProjectError("Dossier does not match the chosen Lean source.")
             if not current_dossier.get("scope"):
@@ -5446,16 +5446,14 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             dossier_scope = {
                 key: current_dossier.get(key) for key in ("scope", "source_mode", "formal_commit")
             }
-            packet, sources, selected = await run_in_threadpool(
-                lean_explorer.section_analysis_packet,
+            packet, sources, selected = lean_explorer.section_analysis_packet(
                 current_dossier["scope"],
                 source_mode=body.source_mode,
                 include_guide=body.include_guide,
                 include_announcement=body.include_announcement,
             )
         else:
-            packet, sources, selected = await run_in_threadpool(
-                lean_explorer.analysis_packet,
+            packet, sources, selected = lean_explorer.analysis_packet(
                 body.formal_path,
                 body.declaration,
                 source_mode=body.source_mode,
@@ -5473,7 +5471,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             }
         )
         try:
-            packet, sources, selected, dossier_scope = await load_packet()
+            packet, sources, selected, dossier_scope = await run_in_threadpool(load_packet)
             yield _lean_sse(
                 {
                     "type": "stage",
@@ -5496,11 +5494,14 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             if context is not None:
                 packet_sha = semantic_digest([packet, sources, selected, dossier_scope])
 
-                async def verify_source():
-                    if semantic_digest(await load_packet()) != packet_sha:
+                def require_current_packet():
+                    if semantic_digest(load_packet()) != packet_sha:
                         raise ProjectError("Lean analysis source changed before publication.")
 
-                from contextlib import nullcontext
+                async def verify_source():
+                    await run_in_threadpool(require_current_packet)
+
+                from contextlib import contextmanager, nullcontext
 
                 def resource_fence():
                     if body.dossier_id:
@@ -5512,13 +5513,22 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
 
                 semantic_input = {"request": body.model_dump(), "packet_sha256": packet_sha}
                 resource_id = body.dossier_id or "standalone"
-                previous = _replay_workspace_result(
+                @contextmanager
+                def replay_fence():
+                    # Re-read the complete packet while holding the dossier writer.
+                    # Do not put source I/O inside the role or ledger transaction.
+                    with resource_fence():
+                        require_current_packet()
+                        yield
+
+                previous = await run_in_threadpool(
+                    _replay_workspace_result,
                     context[1],
                     "lean_analysis",
                     body.operation_id,
                     resource_id,
                     semantic_input,
-                    resource_fence=resource_fence,
+                    resource_fence=replay_fence,
                 )
                 if previous is not None:
                     yield _lean_sse(previous)
