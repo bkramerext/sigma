@@ -5513,6 +5513,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
 
                 semantic_input = {"request": body.model_dump(), "packet_sha256": packet_sha}
                 resource_id = body.dossier_id or "standalone"
+
                 @contextmanager
                 def replay_fence():
                     # Re-read the complete packet while holding the dossier writer.
