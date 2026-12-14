@@ -319,7 +319,15 @@ async def _managed_native_project_authority(
     project_id: str,
     expected_binding: str | None,
     kind: Literal[
-        "session", "paper", "score", "eli5", "preview", "research_qa", "proposal", "agentic"
+        "session",
+        "paper",
+        "score",
+        "eli5",
+        "preview",
+        "research_qa",
+        "proposal",
+        "agentic",
+        "text_conversion",
     ],
     run_id: str,
 ) -> "NativeLegacySelection | None":
@@ -4318,7 +4326,6 @@ async def proposal_config(
                 available = request is not None and callable(
                     getattr(request.app.state, "managed_legacy_project_claim", None)
                 )
-                available = available and purpose != "markdown"
                 return {
                     "provider": selected.family,
                     "mode": _registered_expected_mode(selected),
@@ -4636,9 +4643,27 @@ class TextConversionRequest(OpenRequest):
 
 @app.post("/api/projects/text/convert", dependencies=[Depends(_legacy_model_admission)])
 async def text_conversion_view(body: TextConversionRequest, request: Request):
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
+    native = None
     kwargs: dict[str, Any] = {}
-    if registered is None:
+    if registered is not None:
+        if body.request_id is None or body.expected_project_id is None:
+            raise ProjectError("Registered conversion requires project and request identity.")
+        native = await _managed_native_project_authority(
+            request,
+            registered,
+            path=body.path,
+            project_id=body.expected_project_id,
+            expected_binding=body.expected_binding,
+            kind="text_conversion",
+            run_id=body.request_id,
+        )
+    if native is not None:
+        memory_guard.require_capacity()
+        body = body.model_copy(update={"path": native.path})
+    elif registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path, require_project=False
         )
@@ -4698,21 +4723,22 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
         while (await request.receive())["type"] != "http.disconnect":
             pass
 
-    task = asyncio.create_task(
-        convert_text(
-            body.path,
-            body.scope,
-            body.target,
-            body.strategy_id,
-            body.expected_digest,
-            body.expected_binding,
-            body.expected_project_id,
-            body.session_id,
-            body.field_path,
-            body.qa_id,
-            **kwargs,
+    with use_native_selection(native) if native is not None else nullcontext():
+        task = asyncio.create_task(
+            convert_text(
+                body.path,
+                body.scope,
+                body.target,
+                body.strategy_id,
+                body.expected_digest,
+                body.expected_binding,
+                body.expected_project_id,
+                body.session_id,
+                body.field_path,
+                body.qa_id,
+                **kwargs,
+            )
         )
-    )
     memory_guard.track_task(task)
     connection = asyncio.create_task(disconnected())
     try:
