@@ -504,7 +504,6 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     "SIGMA_LOCAL_REGISTERED_EXECUTION": "",
                 },
             ),
-            patch.object(api, "_MANAGED_LOCAL_RELEASE_READY", True),
             patch.object(cloud_auth, "config", return_value=cfg),
             patch.object(cloud_auth, "current_principal", return_value=principal),
             patch.object(cloud_auth, "resolve_session", return_value=principal),
@@ -608,10 +607,10 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     config = await configure()
                     self.assertEqual(config["binding"], connection)
                     self.assertEqual(config["mode"], modes[connection])
-                    self.assertEqual(config["native_chat_only"], connection != "vertex")
+                    self.assertFalse(config["native_chat_only"])
                     if connection != "vertex":
-                        # A native choice cannot be handed to the bounded
-                        # project/supervisor/Lean engine or an alternate payer.
+                        # Existing native domains are enabled, but native
+                        # selection still cannot enter bounded workspace admission.
                         with self.assertRaises(ProjectError):
                             await registration.workspace_selection(browser)
                     else:
