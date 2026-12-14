@@ -316,7 +316,7 @@ class FundedResearchJobs:
 
             eligible, _forced = _live_policy(live)
             if self.funding == "sponsored" and (
-                not eligible or cloud_sponsor.inference_provider() != "api_key"
+                not eligible or cloud_sponsor.inference_provider() not in ("api_key", "chatgpt")
             ):
                 raise projects.ProjectError("Funded research authorization unavailable.")
             quota = locked_job_quota(live, self.browser.owner, self.funding)
@@ -402,7 +402,7 @@ class FundedResearchJobs:
 
             eligible, _forced = _live_policy(live)
             if self.funding == "sponsored" and (
-                not eligible or cloud_sponsor.inference_provider() != "api_key"
+                not eligible or cloud_sponsor.inference_provider() not in ("api_key", "chatgpt")
             ):
                 raise projects.ProjectError("Funded research authorization unavailable.")
             quota = locked_job_quota(live, self.browser.owner, self.funding)
