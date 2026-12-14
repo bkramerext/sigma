@@ -3254,6 +3254,16 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                     "start",
                     body.idempotency_key,
                 )
+                if (
+                    registration.managed_launch_route(selection) != "registered"
+                    and (
+                        budget.cost_scope != "metered"
+                        or budget.cumulative_input_limit is not None
+                    )
+                ):
+                    raise ProjectError(
+                        "Mixed native research cannot satisfy an explicit all-provider dollar or cumulative-input cap."
+                    )
                 try:
                     await _require_unchanged_registered_selection(
                         registration, browser, body.expected_project_id, body.path, selection
