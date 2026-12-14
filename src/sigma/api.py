@@ -935,7 +935,7 @@ class ResearchStartRequest(OpenRequest):
     strategy_ids: list[str] | None = Field(default=None, min_length=1, max_length=12)
     idempotency_key: str = Field(min_length=36, max_length=36)
     expected_project_id: str = Field(min_length=1, max_length=100)
-    expected_binding: str = Field(min_length=1, max_length=512)
+    expected_binding: str | None = Field(default=None, min_length=1, max_length=512)
     expected_limits: dict[str, Any] | None = None
     session_settings: dict[str, Any] | None = None
     continue_using_saved_type_settings: bool = False
@@ -2965,6 +2965,8 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
     try:
         registered = _provider_execution_context(request)
         if registered is None:
+            if body.expected_binding is None:
+                raise ProjectError("Select an AI connection before starting research.")
             if body.continuation_source_session_id is not None:
                 raise ProjectError("Continuation requires a new authorized research segment.")
             result = await research_sessions.start_session(
@@ -2999,6 +3001,8 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 # Read-only receipt: do not touch artifact authorship or
                 # require a new provider selection, funding grant or worker.
                 return historical
+            if body.expected_binding is None:
+                raise ProjectError("Select an AI connection before starting research.")
             selection = await _registered_research_selection(
                 registration, browser, body.expected_project_id, body.path
             )
