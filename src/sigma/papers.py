@@ -12396,6 +12396,7 @@ async def _provider_structured(
         raise ProjectError("Managed native and registered paper authorities cannot be combined.")
     if native is not None:
         binding = await native.verify_context(binding)
+        binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
         if (
             project_id != native.project_id
             or project_path_value != native.path
