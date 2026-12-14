@@ -127,3 +127,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/36 — #1510 CRITICAL PATH / CI
 Actual CI Ruff job 152045250238 failed in browser_checks/dual_pmt_assertions.py, dual_pmt_settings.py, dual_pmt_settings_fixture.py, dual_pmt_transcript.py. From exact draft #1538 head 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-yellow-ci1 fix those exact lint/format issues only, preserve assertions and fixtures. Inspect actual browser job when terminal; no speculative changes or CI. Report exact head then PARK.
 POKE | Y | NOW
+
+## Directive 2026-12-14/37 — #1538 OBSERVED CI / CLOSURE
+Your ee430a21 accepted. Continue same isolated fix/1538-yellow-ci1 branch; correct actual shared verification blocker tests/ci_rebalance_inventory.py:252 `_replace_once` (all eight SIGMA parts, job 152045252113); preserve full serial/parallel inventory and existing guards while accounting for added browser scripts. Also take exclusive conversion test fixture from R (branch unchanged at 326c5b51): actual job 152045252596 ledger() accesses lazy provider_attempts_v1 before creation; use genuine table existence handling or real schema setup, preserve zero-send/claim and later receipt checks, exact Ruff :674. Add browser absent-secondary swap disabled assertion per operator if not already covered, coordinate G server coverage. No production edits, no CI, report exact head then PARK.
+POKE | Y | NOW
