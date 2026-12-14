@@ -45,6 +45,13 @@ class ContinuationGateTests(unittest.TestCase):
             },
             {"current_steps": ["active"]},
             {"obligation_curation_attempts": [None]},
+            {"obligation_curation_attempts": [{"status": "unknown"}]},
+            {
+                "reference_compilation": {
+                    "status": "completed",
+                    "attempts": [{"status": "unknown"}],
+                }
+            },
             {
                 "steps": [
                     {
@@ -111,7 +118,11 @@ class ContinuationGateTests(unittest.TestCase):
                 "attempts": [{"usage_status": "known"}],
             },
             "obligation_curation_attempts": [
-                {"admitted_attempt_id": "curation", "status": "completed", "attempt_status": "settled"}
+                {
+                    "admitted_attempt_id": "curation",
+                    "status": "completed",
+                    "attempt_status": "settled",
+                }
             ],
         }
         before = deepcopy(source)
