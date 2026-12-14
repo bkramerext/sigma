@@ -2983,6 +2983,22 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
             from sigma import research_role_scheduler
 
             registration, browser = registered
+            historical = await asyncio.to_thread(
+                research_role_scheduler.replay_admitted_terminal_start,
+                body.path,
+                body.strategy_id,
+                body.idempotency_key,
+                body.expected_project_id,
+                browser=browser,
+                strategy_ids=body.strategy_ids,
+                browser_presence_required=body.browser_presence_required,
+                session_settings=body.session_settings,
+                continuation_source_session_id=body.continuation_source_session_id,
+            )
+            if historical is not None:
+                # Read-only receipt: do not touch artifact authorship or
+                # require a new provider selection, funding grant or worker.
+                return historical
             selection = await _registered_research_selection(
                 registration, browser, body.expected_project_id, body.path
             )
