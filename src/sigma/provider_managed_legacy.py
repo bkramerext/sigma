@@ -162,7 +162,7 @@ class NativeLegacySelection:
                 ),
                 role_fence(browser) as live,
             ):
-                locked_job_quota(live, browser.owner, registration.funding_for(selected))
+                quota = locked_job_quota(live, browser.owner, registration.funding_for(selected))
                 try:
                     with registration.store.dispatch_fence(
                         browser.owner,
@@ -182,6 +182,7 @@ class NativeLegacySelection:
             or attempt.native_project_claim is None
             or attempt.native_funding != "sponsored"
             or attempt.native_claim is not None
+            or attempt.native_project_claim.workspace_id != quota.workspace.workspace_id
             or attempt.native_project_claim.owner != browser.owner
             or attempt.native_project_claim.project_id != self.project_id
             or attempt.native_project_claim.locator != locator
@@ -233,8 +234,11 @@ class NativeLegacySelection:
                 raise projects.ProjectError("Managed native session credential changed.")
             with (
                 project_admission_fence(
-                    browser, self.project_id, self.path,
-                    ExecutionIdentity("session", session_id), locator,
+                    browser,
+                    self.project_id,
+                    self.path,
+                    ExecutionIdentity("session", session_id),
+                    locator,
                 ),
                 role_fence(browser) as live,
             ):
@@ -251,6 +255,36 @@ class NativeLegacySelection:
                         self.session_reservation_port(live, selected, session_id, call_id)
                 except ValueError as exc:
                     raise projects.ProjectError("Managed native session reservation changed.") from exc
+
+
+def require_unfunded_native_paper(authority: NativeLegacySelection, run_id: str) -> None:
+    """Never reopen a previously bounded paper job through legacy transport."""
+    from sigma import cloud_research
+    from sigma.provider_lifecycle import role_fence
+    from sigma.provider_workspace_operations import verified_workspace
+
+    if (
+        authority.execution is None
+        or authority.execution.kind != "paper"
+        or authority.execution.run_id != run_id
+        or not run_id
+    ):
+        raise projects.ProjectError("Native paper execution identity changed.")
+    workspace = verified_workspace(authority.browser)
+    with role_fence(authority.browser):
+        with cloud_research._transaction() as db:
+            table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admitted_auxiliary_jobs_v1'"
+            ).fetchone()
+            if table is not None and db.execute(
+                "SELECT 1 FROM admitted_auxiliary_jobs_v1 "
+                "WHERE workspace_id=? AND project_id=? AND kind='paper' AND operation_id=?",
+                (workspace.workspace_id, authority.project_id, run_id),
+            ).fetchone():
+                raise projects.ProjectError(
+                    "Paper continuation requires its original bounded execution authority."
+                )
 
 
 _native: ContextVar[NativeLegacySelection | None] = ContextVar(
