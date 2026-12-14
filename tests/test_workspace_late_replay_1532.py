@@ -30,7 +30,9 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.policy = AsyncMock(return_value=self.budget)
         self.request = SimpleNamespace(
-            app=SimpleNamespace(state=SimpleNamespace(registered_workspace_budget_policy=self.policy))
+            app=SimpleNamespace(
+                state=SimpleNamespace(registered_workspace_budget_policy=self.policy)
+            )
         )
         self.registration = SimpleNamespace(
             workspace_selection=AsyncMock(return_value=self.selected),
