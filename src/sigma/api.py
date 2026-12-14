@@ -104,7 +104,11 @@ from sigma.text_views import inspect_text, save_source
 if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
-    from sigma.provider_registration import ExecutionBudget, NativeWorkspaceClaim, ProviderRegistration
+    from sigma.provider_registration import (
+        ExecutionBudget,
+        NativeWorkspaceClaim,
+        ProviderRegistration,
+    )
     from sigma.provider_router import SelectedProvider
     from sigma.provider_workspace_operations import WorkspaceKind, WorkspaceOperation
 
