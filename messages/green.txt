@@ -83,3 +83,8 @@ POKE | G | NOW
 Fifth candidate f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 includes both browser fixes. Check actual mock and browser CI. If failing, create fix/1532-green-existing from exact candidate and fix specific observed failure only; else PARK. No new UX.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/25 — EXISTING NATIVE LIFECYCLE
+1820c09b received and ready for next integration. PARK pending actual next mock CI; all four consolidated browser groups now green. No more speculative fixture or UI changes.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+PARK | G | NOW
