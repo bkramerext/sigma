@@ -21754,7 +21754,8 @@ async def _portfolio_supervisor_call(
                 required=record.get("managed_native_execution") is True,
             )
             if native is not None and (record["model"], record["reasoning_effort"]) != (
-                native.selected.model, native.selected.effort
+                native.selected.model,
+                native.selected.effort,
             ):
                 raise ProjectError("Managed native Supervisor selection changed.")
             if rq_bounded_admission.validate_execution_record(record, path) != arm_marker:
