@@ -53,6 +53,7 @@ def _schema(db: sqlite3.Connection) -> None:
             reserved_tokens INTEGER,
             result_text TEXT,
             result_receipt_sha TEXT,
+            result_source_text TEXT,
             PRIMARY KEY(workspace_id,operation_id)
         )
     """)
@@ -64,6 +65,7 @@ def _schema(db: sqlite3.Connection) -> None:
         ("reserved_tokens", "INTEGER"),
         ("result_text", "TEXT"),
         ("result_receipt_sha", "TEXT"),
+        ("result_source_text", "TEXT"),
     ):
         if column not in columns:
             db.execute(f"ALTER TABLE native_workspace_claims_v1 ADD COLUMN {column} {kind}")
@@ -174,7 +176,7 @@ def reserve_native_workspace(
         not isinstance(operation, WorkspaceOperation)
         or operation.workspace_id != workspace_id
         or operation.operation_id != operation_id
-        or operation.kind != "chat_turn"
+        or operation.kind not in ("chat_turn", "chat_supervisor", "lean_analysis")
         or operation.semantic_v2_sha256 is None
     ):
         raise ProjectError("Verified native authored operation changed.")
@@ -546,7 +548,7 @@ def _authored(operation: WorkspaceOperation) -> str:
     return json.dumps(asdict(operation), sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _result_digest(marker: sqlite3.Row, text: str) -> str:
+def _result_digest(marker: sqlite3.Row, text: str, *, source_text: str | None = None) -> str:
     # Commit to original intent, payer, physical claim and verified settlement;
     # a result hash alone cannot prove which execution produced it.
     fields = (
@@ -568,7 +570,9 @@ def _result_digest(marker: sqlite3.Row, text: str) -> str:
     )
     return hashlib.sha256(
         json.dumps(
-            ["native-chat-result-v1", [marker[name] for name in fields], text],
+            (["native-chat-result-v1", [marker[name] for name in fields], text]
+             if source_text is None else
+             ["native-domain-result-v1", [marker[name] for name in fields], source_text, text]),
             ensure_ascii=False,
             separators=(",", ":"),
             allow_nan=False,
@@ -662,7 +666,7 @@ def replay_native_workspace(
     operation: WorkspaceOperation,
     *,
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
-) -> dict[str, str] | None:
+) -> dict[str, Any] | None:
     """Authorized historical read; never resume or redispatch a native claim.
 
     A missing operation may proceed to the registered journal; any matching
@@ -670,8 +674,8 @@ def replay_native_workspace(
     """
     if verified_workspace(browser).workspace_id != operation.workspace_id:
         raise ProjectError("Native operation authority changed.")
-    if operation.kind != "chat_turn":
-        return None
+    if operation.kind == "lean_analysis" and resource_fence is nullcontext:
+        raise ProjectError("Native Lean replay requires an exact source fence.")
     try:
         with resource_fence(), role_fence(browser):
             path = ledger._database()
@@ -733,12 +737,7 @@ def replay_native_workspace(
                 )
                 marker, job, call = _original_rows(db, attempt, historical_epoch=marker["epoch"])
                 _require_result_settlement(marker, job, call)
-                text = marker["result_text"]
-                if not _result_text_valid(text) or marker["result_receipt_sha"] != _result_digest(
-                    marker, text
-                ):
-                    raise ProjectError("Native operation has no verified saved result.")
-                return {"text": text}
+                return _read_result(marker, operation)
     except (
         sqlite3.Error,
         OSError,
@@ -749,3 +748,124 @@ def replay_native_workspace(
         KeyError,
     ) as exc:
         raise ProjectError("Native operation result could not be verified.") from exc
+
+
+def _domain_result(operation: WorkspaceOperation, text: str, result: object) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        raise ProjectError("Native domain result is invalid.")
+    if operation.kind == "chat_supervisor":
+        from sigma.chat_supervisor import parse_assessment
+
+        if result != parse_assessment(text):
+            raise ProjectError("Native Supervisor result changed.")
+    elif operation.kind == "lean_analysis":
+        if (
+            set(result) != {"type", "text", "saved", "entry", "sources"}
+            or result["type"] != "complete"
+            or result["text"] != text
+            or type(result["saved"]) is not bool
+            or not isinstance(result["sources"], list)
+            or (result["saved"] != (result["entry"] is not None))
+            or (result["entry"] is not None and not isinstance(result["entry"], dict))
+            or result["saved"] != (operation.resource_id != "standalone")
+        ):
+            raise ProjectError("Native Lean publication result changed.")
+    else:
+        raise ProjectError("Native domain operation is unsupported.")
+    return result
+
+
+def _encode_domain(result: dict[str, Any]) -> str:
+    return json.dumps(
+        result, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+
+
+def _read_result(marker: sqlite3.Row, operation: WorkspaceOperation) -> dict[str, Any]:
+    encoded = marker["result_text"]
+    if not _result_text_valid(encoded):
+        raise ProjectError("Native operation has no verified saved result.")
+    if operation.kind == "chat_turn":
+        if marker["result_receipt_sha"] != _result_digest(marker, encoded):
+            raise ProjectError("Native operation has no verified saved result.")
+        return {"text": encoded}
+    source = marker["result_source_text"]
+    if (
+        not _result_text_valid(source)
+        or marker["result_receipt_sha"] != _result_digest(marker, encoded, source_text=source)
+    ):
+        raise ProjectError("Native domain operation has no verified saved result.")
+    result = _domain_result(operation, source, json.loads(encoded))
+    if _encode_domain(result) != encoded:
+        raise ProjectError("Native domain result is not canonical.")
+    return result
+
+
+def complete_native_domain(
+    browser: BrowserAuthority,
+    operation: WorkspaceOperation,
+    attempt: ledger.ProviderAttempt,
+    *,
+    text: str,
+    publish: Callable[[str], dict[str, Any]],
+    resource_fence: Callable[[], AbstractContextManager[None]],
+) -> dict[str, Any]:
+    """Publish the domain result once, after verified original usage settlement.
+
+    The caller supplies the existing server-side domain publisher, not a
+    browser result. Lean's source/dossier fence must include packet freshness.
+    Like registered publication, a failure after domain publication but before
+    ledger commit blocks replay and cannot authorize another send.
+    """
+    if (
+        verified_workspace(browser).workspace_id != operation.workspace_id
+        or operation.kind not in ("chat_supervisor", "lean_analysis")
+        or operation.semantic_v2_sha256 is None
+        or (operation.kind == "lean_analysis" and resource_fence is nullcontext)
+        or attempt.native_claim is None
+        or attempt.native_claim[:3]
+        != (operation.workspace_id, operation.operation_id, browser.owner)
+        or not attempt.dispatched
+        or not attempt.settled
+        or not _result_text_valid(text)
+    ):
+        raise ProjectError("Native domain result publication identity changed.")
+    try:
+        with resource_fence(), role_fence(browser), ledger._transaction() as db:
+            _schema(db)
+            _require_no_registered_result(db, operation)
+            marker, job, call = _original_rows(db, attempt)
+            if marker["authored_intent"] != _authored(operation):
+                raise ProjectError("Native domain publication intent changed.")
+            _require_result_settlement(marker, job, call)
+            if any(marker[key] is not None for key in (
+                "result_text", "result_receipt_sha", "result_source_text"
+            )):
+                if marker["result_source_text"] != text:
+                    raise ProjectError("Native domain result conflicts with saved evidence.")
+                return _read_result(marker, operation)
+            # Check raw supervisor schema before invoking the trusted publisher.
+            if operation.kind == "chat_supervisor":
+                from sigma.chat_supervisor import parse_assessment
+
+                parse_assessment(text)
+            result = _domain_result(operation, text, publish(text))
+            encoded = _encode_domain(result)
+            size = len(encoded.encode()) + len(text.encode())
+            total = db.execute(
+                "SELECT COALESCE(SUM(COALESCE(length(CAST(result_text AS BLOB)),0)"
+                "+COALESCE(length(CAST(result_source_text AS BLOB)),0)),0) "
+                "FROM native_workspace_claims_v1 WHERE workspace_id=?",
+                (operation.workspace_id,),
+            ).fetchone()[0]
+            if size > MAX_RESULT_BYTES or total + size > 128_000_000:
+                raise ProjectError("Native operation result journal is full.")
+            digest = _result_digest(marker, encoded, source_text=text)
+            db.execute(
+                "UPDATE native_workspace_claims_v1 SET result_text=?,result_receipt_sha=?,"
+                "result_source_text=? WHERE workspace_id=? AND operation_id=?",
+                (encoded, digest, text, operation.workspace_id, operation.operation_id),
+            )
+            return result
+    except (sqlite3.Error, ledger.CloudResearchUnavailable, ValueError, TypeError) as exc:
+        raise ProjectError("Native domain publication could not be verified.") from exc
