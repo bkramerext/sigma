@@ -18,7 +18,7 @@ from sigma import (
 )
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_admission import _schema as _admission_schema
-from sigma.provider_admission import _units
+from sigma.provider_admission import _freeze_input_cap, _read_input_cap, _units
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import (
     ExecutionIdentity,
@@ -47,6 +47,7 @@ class FundedResearchJobs:
         budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
         *,
         funding: Literal["sponsored", "personal", "google_project"] = "sponsored",
+        cumulative_input_limit: int | None = None,
         auxiliary_lifecycle: ResearchAuxiliaryRoute | None = None,
         auxiliary_upper_bound: tuple[int, Decimal] | None = None,
     ) -> None:
@@ -64,10 +65,18 @@ class FundedResearchJobs:
             or not isinstance(dollars, Decimal)
             or not dollars.is_finite()
             or dollars < 0
+            or (
+                cumulative_input_limit is not None
+                and (
+                    type(cumulative_input_limit) is not int
+                    or not 0 < cumulative_input_limit <= 2**63 - 1
+                )
+            )
         ):
             raise projects.ProjectError("Funded research budget unavailable.")
         self._cap = (scope, cloud_research._ceiling_units(dollars), calls, tokens)
         self._original_budget = budget
+        self._cumulative_input_limit = cumulative_input_limit
         self._auxiliary_lifecycle = auxiliary_lifecycle
         self._auxiliary_upper_bound = auxiliary_upper_bound
 
@@ -174,7 +183,12 @@ class FundedResearchJobs:
                         "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
                         (workspace.workspace_id, run_id),
                     ).fetchone()
-                    if cap is None or tuple(cap) != self._cap:
+                    if (
+                        cap is None
+                        or tuple(cap) != self._cap
+                        or _read_input_cap(db, workspace.workspace_id, run_id)
+                        != self._cumulative_input_limit
+                    ):
                         return False
                     return _has_auxiliary_headroom(
                         db,
@@ -222,6 +236,9 @@ class FundedResearchJobs:
             raise projects.ProjectError(
                 "Existing research budget changed or requires reconciliation."
             )
+        _freeze_input_cap(
+            db, workspace_id, run_id, self._cumulative_input_limit, creating=creating
+        )
 
     def verified_budget(
         self, path: str, record: dict[str, Any]
@@ -252,7 +269,12 @@ class FundedResearchJobs:
                         "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
                         (workspace.workspace_id, identity[0]),
                     ).fetchone()
-                    if cap is None or tuple(cap) != self._cap:
+                    if (
+                        cap is None
+                        or tuple(cap) != self._cap
+                        or _read_input_cap(db, workspace.workspace_id, identity[0])
+                        != self._cumulative_input_limit
+                    ):
                         raise projects.ProjectError("Existing research budget changed.")
                     return self._original_budget
             except (sqlite3.Error, OSError):

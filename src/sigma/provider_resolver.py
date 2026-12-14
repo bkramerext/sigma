@@ -375,6 +375,7 @@ class RouteResolver:
                 or result.token_limit != request.token_limit
                 or result.cost_limit != request.cost_limit
                 or result.cost_scope != request.cost_scope
+                or result.cumulative_input_limit != request.cumulative_input_limit
             ):
                 raise projects.ProjectError("Provider budget policy changed.")
             return replace(

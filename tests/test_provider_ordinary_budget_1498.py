@@ -1,10 +1,12 @@
 """Offline ordinary budget arithmetic and immutable cap regression."""
 
+import sqlite3
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
-from sigma import cloud_workspaces, projects
+from sigma import cloud_research, cloud_workspaces, projects
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_admission import FencedQuota, ProviderLimitError
 from sigma.provider_job_lifecycle import FundedResearchJobs
@@ -64,6 +66,25 @@ class OrdinaryBudgetTests(unittest.TestCase):
         with self.assertRaises(projects.ProjectError):
             personal.validate_requested_cost({"maximum_estimated_cost_usd": 0.25})
         personal.validate_requested_cost({"maximum_estimated_cost_usd": None})
+
+    def test_lifecycle_freezes_cap_before_first_attempt(self):
+        browser = BrowserAuthority("owner", "generation", "fixture")
+        budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None] = (
+            10, 1000, "metered", Decimal("0.25")
+        )
+        jobs = FundedResearchJobs(browser, budget, cumulative_input_limit=150)
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE calls (session_id TEXT)")
+            jobs._check_budget(db, "workspace", "run", creating=True)
+            jobs._check_budget(db, "workspace", "run")
+            for cap in (None, 151):
+                changed = FundedResearchJobs(browser, budget, cumulative_input_limit=cap)
+                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                    changed._check_budget(db, "workspace", "run")
+            legacy = FundedResearchJobs(browser, budget)
+            legacy._check_budget(db, "workspace", "legacy", creating=True)
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                jobs._check_budget(db, "workspace", "legacy")
 
     def test_restore_original_scope_and_cap(self):
         budget = _restore_cap((4, 10000, "metered", 123456789), _limits("research"))

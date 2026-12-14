@@ -174,6 +174,44 @@ class AdmissionTests(unittest.TestCase):
             )
         self.assertEqual(self.rows()[0]["conflict"], 1)
 
+    def test_cumulative_input_rejects_corrupt_terminal_evidence(self):
+        policy = replace(self.policy, cumulative_input_limit=150)
+        reserve_intent(self.wire(), "claim", policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200), "claim"
+        )
+        second = replace(self.binding, attempt_id="second")
+        # Even matching stale digest columns cannot release input capacity.
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET digest='bad'")
+            db.execute("UPDATE provider_attempts_v1 SET receipt_digest='bad'")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        # The original raw counts, charge, and liability remain recorded.
+        self.assertEqual(self.rows()[0]["observed_input"], 40)
+
+    def test_cumulative_input_rejects_changed_counts_and_missing_evidence(self):
+        policy = replace(self.policy, cumulative_input_limit=150)
+        reserve_intent(self.wire(), "claim", policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200), "claim"
+        )
+        second = replace(self.binding, attempt_id="second")
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET input_tokens=30")
+            db.execute("UPDATE provider_attempts_v1 SET observed_input=30,token_hold=50")
+            db.execute("UPDATE calls SET input_tokens=30,token_reservation=50")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET invalid=1")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        with self.transaction() as db:
+            db.execute("DELETE FROM provider_receipt_evidence_v1")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+
     def test_cumulative_input_rejects_retroactive_caps(self):
         reserve_intent(self.wire(), "original", self.policy)
         second = replace(self.binding, attempt_id="second")
