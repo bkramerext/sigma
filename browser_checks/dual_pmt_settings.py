@@ -199,7 +199,8 @@ def main():
 
             # Browse-only keeps both persisted choices but disables Secondary.
             ready_slot(primary, before.primary)
-            master.uncheck()
+            # The server commits before React publishes the controlled value.
+            master.click()
             expect(master).not_to_be_checked()
             expect(secondary).to_be_disabled()
             expect(provider).to_have_attribute("data-value", "none")
@@ -209,7 +210,8 @@ def main():
             assert disabled.primary == before.primary and disabled.secondary == before.secondary
             assert fixture.role_connection("primary") is None
             assert fixture.role_connection("secondary") is None
-            master.check()
+            master.click()
+            expect(master).to_be_checked()
             visible_pair(before.primary)
             assert_master_controls(primary, secondary, master, enabled=True)
             assert fixture.readback().secondary == before.secondary

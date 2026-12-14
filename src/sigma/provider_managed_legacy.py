@@ -19,10 +19,10 @@ from sigma.provider_pmt import PMTSlot
 if TYPE_CHECKING:
     from sigma.cloud_research import ProviderAttempt
     from sigma.openai_connection import AuthContext
+    from sigma.provider_auxiliary_jobs import AuxiliaryJob
     from sigma.provider_lifecycle import BrowserAuthority, FencedRole
     from sigma.provider_project_fence import ExecutionIdentity
     from sigma.provider_registration import ExecutionBudget, ProviderRegistration
-    from sigma.provider_auxiliary_jobs import AuxiliaryJob
     from sigma.provider_router import SelectedProvider
 
     NativeProjectClaim = Callable[
@@ -30,7 +30,10 @@ if TYPE_CHECKING:
         ProviderAttempt | None,
     ]
     NativeSessionReservation = Callable[[FencedRole, SelectedProvider, str, str], None]
-    NativeAuxiliaryClaim = Callable[[FencedRole, SelectedProvider, AuxiliaryJob, ExecutionBudget, dict[str, Any], int], ProviderAttempt]
+    NativeAuxiliaryClaim = Callable[
+        [FencedRole, SelectedProvider, AuxiliaryJob, ExecutionBudget, dict[str, Any], int],
+        ProviderAttempt,
+    ]
 
 
 @dataclass(frozen=True)
@@ -221,18 +224,24 @@ class NativeLegacySelection:
         """Claim a paper native attempt on the exact registered auxiliary job."""
         from sigma.provider_lifecycle import locked_job_quota, role_fence
         from sigma.provider_openai_authority import (
-            context_scope, credential_fence, sponsored_plan_credential_fence,
+            context_scope,
+            credential_fence,
+            sponsored_plan_credential_fence,
         )
         from sigma.provider_project_fence import execution_locator, project_admission_fence
 
         registration, browser, selected = self.registration, self.browser, self.selected
         if (
-            self.execution is None or self.execution.kind != "paper"
-            or self.auxiliary_claim_port is None or job.kind != "paper"
-            or job.project_id != self.project_id or job.operation_id != self.execution.run_id
+            self.execution is None
+            or self.execution.kind != "paper"
+            or self.auxiliary_claim_port is None
+            or job.kind != "paper"
+            or job.project_id != self.project_id
+            or job.operation_id != self.execution.run_id
             or payload.get("model") != selected.model
             or payload.get("reasoning") != {"effort": selected.effort}
-            or payload.get("stream") is not True or "max_output_tokens" in payload
+            or payload.get("stream") is not True
+            or "max_output_tokens" in payload
         ):
             raise projects.ProjectError("Managed native paper auxiliary claim unavailable.")
         fresh_context = await self.verify_context(context)
@@ -241,14 +250,16 @@ class NativeLegacySelection:
             raise projects.ProjectError("Original paper project locator changed.")
         writer = (
             sponsored_plan_credential_fence(browser)
-            if selected.kind == "chatgpt_sponsored" else credential_fence(browser, "chatgpt")
+            if selected.kind == "chatgpt_sponsored"
+            else credential_fence(browser, "chatgpt")
         )
         async with writer as fresh:
             if (
                 fresh["token"] != fresh_context["token"]
                 or fresh["identity"] != fresh_context["identity"]
                 or context_scope(browser, selected.kind, fresh) != selected.scope
-                or fresh["mode"] != "chatgpt" or fresh["status"] != "connected"
+                or fresh["mode"] != "chatgpt"
+                or fresh["status"] != "connected"
             ):
                 raise projects.ProjectError("Managed native paper credential changed.")
             with (
@@ -266,12 +277,16 @@ class NativeLegacySelection:
                             live, selected, job, budget, payload, output_tokens
                         )
                 except ValueError as exc:
-                    raise projects.ProjectError("Paper auxiliary provider selection changed.") from exc
+                    raise projects.ProjectError(
+                        "Paper auxiliary provider selection changed."
+                    ) from exc
         if (
-            attempt.job_id != job.job_id or not attempt.call_id
+            attempt.job_id != job.job_id
+            or not attempt.call_id
             or attempt.native_auxiliary_claim is None
             or attempt.native_funding != registration.funding_for(selected)
-            or attempt.dispatched or attempt.settled
+            or attempt.dispatched
+            or attempt.settled
         ):
             raise projects.ProjectError("Paper auxiliary native claim identity unavailable.")
         return attempt

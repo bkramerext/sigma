@@ -22,7 +22,11 @@ from sigma.provider_openai_authority import (
     credential_fence,
     sponsored_plan_credential_fence,
 )
-from sigma.provider_project_fence import ExecutionIdentity, execution_locator, project_admission_fence
+from sigma.provider_project_fence import (
+    ExecutionIdentity,
+    execution_locator,
+    project_admission_fence,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -127,8 +131,11 @@ class NativeSessionAllowanceAuthority:
                 raise ProjectError("Native Session credential changed.")
             with (
                 project_admission_fence(
-                    self.browser, binding.project, self.path,
-                    ExecutionIdentity("session", binding.operation_id), locator,
+                    self.browser,
+                    binding.project,
+                    self.path,
+                    ExecutionIdentity("session", binding.operation_id),
+                    locator,
                 ),
                 role_fence(self.browser) as live,
                 self.selected.dispatch_fence(self.store, self.browser.owner),
@@ -167,20 +174,32 @@ class NativeSessionAllowanceAuthority:
             ).fetchone()
             cap = db.execute(
                 "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
-                "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?", (owner, run)
+                "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                (owner, run),
             ).fetchone()
             budget = self.budget
             if (
                 job is None
-                or tuple(job) != (
-                    owner, binding.project, locator, "running", ledger._PROCESS_EPOCH,
-                    binding.owner, owner, binding.project, locator,
+                or tuple(job)
+                != (
+                    owner,
+                    binding.project,
+                    locator,
+                    "running",
+                    ledger._PROCESS_EPOCH,
+                    binding.owner,
+                    owner,
+                    binding.project,
+                    locator,
                 )
                 or budget.cost_limit is None
                 or cap is None
-                or tuple(cap) != (
-                    "metered", ledger._ceiling_units(budget.cost_limit),
-                    budget.call_limit, budget.token_limit,
+                or tuple(cap)
+                != (
+                    "metered",
+                    ledger._ceiling_units(budget.cost_limit),
+                    budget.call_limit,
+                    budget.token_limit,
                 )
                 or _read_frozen_input_policy(db, owner, run) != (True, None)
             ):
@@ -193,7 +212,8 @@ class NativeSessionAllowanceAuthority:
                 "AND p.workspace_id=c.workspace_id AND p.job_id=c.session_id "
                 "LEFT JOIN native_session_attempts_v1 n ON n.attempt_id=c.call_id "
                 "AND n.workspace_id=c.workspace_id AND n.job_id=c.session_id "
-                "WHERE c.session_id=? AND c.workspace_id=?", (run, owner)
+                "WHERE c.session_id=? AND c.workspace_id=?",
+                (run, owner),
             ).fetchall()
             used_units = used_tokens = 0
             for row in rows:
@@ -226,12 +246,28 @@ class NativeSessionAllowanceAuthority:
                 "token_reservation,input_tokens,output_tokens,created_at,updated_at,"
                 "maximum_liability_usd,global_cap_exempt) "
                 "VALUES(?,?,?,?,'reserved',?,NULL,NULL,?,?,?,?)",
-                (binding.attempt_id, run, owner, amount, tokens, now, now, liability,
-                 int(quota.global_cap_exempt)),
+                (
+                    binding.attempt_id,
+                    run,
+                    owner,
+                    amount,
+                    tokens,
+                    now,
+                    now,
+                    liability,
+                    int(quota.global_cap_exempt),
+                ),
             )
             db.execute(
                 "INSERT INTO native_session_attempts_v1 VALUES (?,?,?,?,?,?,'intent',NULL,NULL)",
-                (binding.attempt_id, owner, run, _binding_json(binding), claim_id, wire.body_sha256),
+                (
+                    binding.attempt_id,
+                    owner,
+                    run,
+                    _binding_json(binding),
+                    claim_id,
+                    wire.body_sha256,
+                ),
             )
 
     async def finish(
@@ -253,7 +289,8 @@ class NativeSessionAllowanceAuthority:
                 "SELECT * FROM calls WHERE call_id=?", (binding.attempt_id,)
             ).fetchone()
             if call is None or (call["workspace_id"], call["session_id"]) != (
-                row["workspace_id"], row["job_id"]
+                row["workspace_id"],
+                row["job_id"],
             ):
                 raise ProjectError("Original native Session projection changed.")
             digest = _receipt_digest(receipt)
@@ -269,7 +306,8 @@ class NativeSessionAllowanceAuthority:
             usage = receipt.usage
             amount = (
                 _estimate_cost(binding.model, asdict(usage))
-                if binding.funding == "sponsored" else 0.0
+                if binding.funding == "sponsored"
+                else 0.0
             )
             if not _known(receipt) or amount is None:
                 db.execute(
@@ -285,10 +323,17 @@ class NativeSessionAllowanceAuthority:
             db.execute(
                 "UPDATE calls SET status='usage_estimated',amount_usd=?,token_reservation=?,"
                 "input_tokens=?,output_tokens=?,updated_at=? WHERE call_id=?",
-                (amount, usage.input_tokens + usage.output_tokens, usage.input_tokens,
-                 usage.output_tokens, ledger._now(), binding.attempt_id),
+                (
+                    amount,
+                    usage.input_tokens + usage.output_tokens,
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    ledger._now(),
+                    binding.attempt_id,
+                ),
             )
             db.execute(
                 "UPDATE native_session_attempts_v1 SET state='settled',receipt_sha=?,receipt_json=? "
-                "WHERE attempt_id=?", (digest, _receipt_json(receipt), binding.attempt_id)
+                "WHERE attempt_id=?",
+                (digest, _receipt_json(receipt), binding.attempt_id),
             )

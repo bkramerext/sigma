@@ -39,7 +39,7 @@ from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, RouteResolver, binding_for
 from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import PMTSlot, ProviderSettings
 from sigma.text_views import _matches_conversion_preferences
 
 
@@ -140,6 +140,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         )
 
         async def load():
+            assert connection is not None
             return self.models[connection]
 
         rows = await self.cache.get(scope, load) if scope is not None else ()
@@ -166,10 +167,10 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def resolve(self, *, slot="primary", task=None):
+    async def resolve(self, *, slot: PMTSlot = "primary", task=None):
         return await read_selection(self.store, self.snapshot, self.session, slot=slot, task=task)
 
-    def binding(self, selected, *, slot="primary", task=None):
+    def binding(self, selected, *, slot: PMTSlot = "primary", task=None):
         request = AttemptRequest(
             "project",
             "project.sigma",
@@ -340,7 +341,15 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         resolver = Mock()
         resolver.selection = AsyncMock(side_effect=selection)
         registration = Mock()
+
+        async def research_selection(browser, project_id, path, **kwargs):
+            return await resolver.selection(project_id, path, **kwargs)
+
+        registration.research_selection = research_selection
         registration._resolver.return_value = resolver
+        registration.paper_selection.side_effect = lambda browser, **kwargs: (
+            ProviderRegistration.paper_selection(registration, browser, **kwargs)
+        )
         budget = ExecutionBudget(
             1, 100_000, Decimal(5), "all_provider", Limits(30, 100_000, 100_000, 4000)
         )
@@ -470,68 +479,68 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ProjectError):
             await resolver._selection_for_scope("project-a", task="paper_eli5")
 
-async def test_registered_personal_auxiliary_requires_original_project_grant(self):
-        self.connection = "personal"
-        self.scope = replace(
-            self.scope,
-            connection_id=self.connection,
-            inference_principal="cloud_personal_chatgpt:fixture",
-            capability_revision="openai-reviewed-2026-10-23",
-        )
-        self.options = (
-            ConnectionOption("owner", self.connection, "chatgpt", "available", True),
-            self.options[1],
-        )
-        self.models[self.connection] = tuple(
-            self.row(self.scope, model)
-            for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna")
-        )
-        self.select("primary", self.connection)
-        self.preference("primary", self.connection, "gpt-6-astra", "high")
 
-        key = b"synthetic-test-key-not-a-real-secret"
-        signed = []
-        for project, model, effort in (
-            ("project-a", "gpt-6-astra", "high"),
-            ("project-a", "gpt-6-luna", "medium"),
-            ("project-b", "gpt-6.1-sol", "medium"),
-            ("project-c", "gpt-6-astra", "high"),
-        ):
-            observation = PersonalBoundObservation(
-                self.scope.owner,
-                project,
-                self.scope.connection_id,
-                self.scope.inference_principal,
-                self.scope.authorization_generation,
-                model,
-                effort,
-                4000,
-                100,
-                200,
-                uuid4().hex,
-                "bounded_direct_subscription_generation",
-            )
-            signed.append(
-                SignedPersonalObservation(
-                    observation,
-                    hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest(),
-                )
-            )
-        source = VerifiedPersonalBoundSource(
-            verifier_key=key, observations=tuple(signed), clock=lambda: 150
+async def test_registered_personal_auxiliary_requires_original_project_grant(self):
+    self.connection = "personal"
+    self.scope = replace(
+        self.scope,
+        connection_id=self.connection,
+        inference_principal="cloud_personal_chatgpt:fixture",
+        capability_revision="openai-reviewed-2026-10-23",
+    )
+    self.options = (
+        ConnectionOption("owner", self.connection, "chatgpt", "available", True),
+        self.options[1],
+    )
+    self.models[self.connection] = tuple(
+        self.row(self.scope, model) for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna")
+    )
+    self.select("primary", self.connection)
+    self.preference("primary", self.connection, "gpt-6-astra", "high")
+
+    key = b"synthetic-test-key-not-a-real-secret"
+    signed = []
+    for project, model, effort in (
+        ("project-a", "gpt-6-astra", "high"),
+        ("project-a", "gpt-6-luna", "medium"),
+        ("project-b", "gpt-6.1-sol", "medium"),
+        ("project-c", "gpt-6-astra", "high"),
+    ):
+        observation = PersonalBoundObservation(
+            self.scope.owner,
+            project,
+            self.scope.connection_id,
+            self.scope.inference_principal,
+            self.scope.authorization_generation,
+            model,
+            effort,
+            4000,
+            100,
+            200,
+            uuid4().hex,
+            "bounded_direct_subscription_generation",
         )
-        resolver = RouteResolver(
-            self.browser, self.store, self.snapshot, Mock(), personal_source=source
+        signed.append(
+            SignedPersonalObservation(
+                observation,
+                hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest(),
+            )
         )
-        derived = await resolver._selection_for_scope("project-a", task="paper_eli5")
-        self.assertEqual(derived.pmt, PMT("openai", "gpt-6-luna", "medium"))
-        self.assertEqual(derived.preference_pair, ("gpt-6-astra", "high"))
-        retained = await resolver._selection_for_scope("project-c", task="paper_eli5")
-        self.assertEqual(retained.pmt, PMT("openai", "gpt-6-astra", "high"))
-        # This project is granted the cheaper candidate but not the saved pair:
-        # the resolver must reject before derivation rather than treating the
-        # candidate grant as permission to substitute the Primary preference.
-        with self.assertRaises(ProjectError):
-            await resolver._selection_for_scope("project-b", task="paper_eli5")
-        substantive = await resolver._selection_for_scope("project-a")
-        self.assertEqual(substantive.pmt, PMT("openai", "gpt-6-astra", "high"))
+    source = VerifiedPersonalBoundSource(
+        verifier_key=key, observations=tuple(signed), clock=lambda: 150
+    )
+    resolver = RouteResolver(
+        self.browser, self.store, self.snapshot, Mock(), personal_source=source
+    )
+    derived = await resolver._selection_for_scope("project-a", task="paper_eli5")
+    self.assertEqual(derived.pmt, PMT("openai", "gpt-6-luna", "medium"))
+    self.assertEqual(derived.preference_pair, ("gpt-6-astra", "high"))
+    retained = await resolver._selection_for_scope("project-c", task="paper_eli5")
+    self.assertEqual(retained.pmt, PMT("openai", "gpt-6-astra", "high"))
+    # This project is granted the cheaper candidate but not the saved pair:
+    # the resolver must reject before derivation rather than treating the
+    # candidate grant as permission to substitute the Primary preference.
+    with self.assertRaises(ProjectError):
+        await resolver._selection_for_scope("project-b", task="paper_eli5")
+    substantive = await resolver._selection_for_scope("project-a")
+    self.assertEqual(substantive.pmt, PMT("openai", "gpt-6-astra", "high"))

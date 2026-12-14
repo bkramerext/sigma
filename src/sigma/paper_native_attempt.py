@@ -11,13 +11,18 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from sigma.projects import ProjectError
+from sigma.provider_auxiliary_jobs import AuxiliaryJob
+from sigma.provider_registration import ExecutionBudget
 
 
 class PaperAuxiliaryJob(Protocol):
     job_id: str
     owner: str
     workspace_id: str
-    project_id: str
+
+    @property
+    def project_id(self) -> str: ...
+
     locator: str
     operation_id: str
     kind: str
@@ -28,17 +33,22 @@ class PaperExecutionBudget(Protocol):
 
 
 class NativePaperAuthority(Protocol):
-    selected: Any
-    registration: Any
-    project_id: str
-    path: str
-    execution: Any
+    @property
+    def selected(self) -> Any: ...
+    @property
+    def registration(self) -> Any: ...
+    @property
+    def project_id(self) -> str: ...
+    @property
+    def path(self) -> str: ...
+    @property
+    def execution(self) -> Any: ...
 
     async def claim_auxiliary_attempt(
         self,
         context: Mapping[str, Any],
-        job: PaperAuxiliaryJob,
-        budget: PaperExecutionBudget,
+        job: AuxiliaryJob,
+        budget: ExecutionBudget,
         payload: dict[str, Any],
         output_tokens: int,
     ) -> Any: ...
@@ -47,8 +57,8 @@ class NativePaperAuthority(Protocol):
 async def claim_native_paper_attempt(
     authority: NativePaperAuthority,
     context: Mapping[str, Any],
-    job: PaperAuxiliaryJob,
-    budget: PaperExecutionBudget,
+    job: AuxiliaryJob,
+    budget: ExecutionBudget,
     payload: dict[str, Any],
     output_tokens: int,
 ):
@@ -77,7 +87,7 @@ async def claim_native_paper_attempt(
     if not callable(claim):
         raise ProjectError("Managed native paper auxiliary claim is unavailable.")
 
-    attempt = await claim(context, job, budget, payload, output_tokens)
+    attempt = await authority.claim_auxiliary_attempt(context, job, budget, payload, output_tokens)
     expected_funding = authority.registration.funding_for(selected)
     if (
         getattr(attempt, "job_id", None) != job.job_id

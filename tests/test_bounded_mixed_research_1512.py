@@ -62,7 +62,7 @@ def test_mixed_roles_use_actual_payer_without_native_bound_source(tmp_path: Path
             browser, "project", "path", "personal"
         )
         limits = Limits(60, 20000, 20000, 1024)
-        budget = ExecutionBudget(10, 100000, Decimal("10"), "metered", limits)
+        budget = ExecutionBudget(10, 100000, Decimal(10), "metered", limits)
         resolve = registration.research_resolver(browser, budget)
         first = await resolve(RoleIdentity("path", "project", "run", "s", "investigator", 1, "a"))
         second = await resolve(RoleIdentity("path", "project", "run", "s", "skeptic", 1, "b"))
@@ -84,7 +84,7 @@ def test_mixed_roles_use_actual_payer_without_native_bound_source(tmp_path: Path
         native = prepare_openai(first.binding, payload, limits, native_allowance=True)
         assert native.native_allowance
         assert b"max_output_tokens" not in native.admission.body
-        capped = ExecutionBudget(10, 100000, Decimal("10"), "all_provider", limits)
+        capped = ExecutionBudget(10, 100000, Decimal(10), "all_provider", limits)
         with pytest.raises(ProjectError, match="hard cumulative cap"):
             await registration.research_resolver(browser, capped)(
                 RoleIdentity("path", "project", "run", "s", "investigator", 2, "c")

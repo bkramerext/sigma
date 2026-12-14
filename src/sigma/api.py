@@ -105,8 +105,8 @@ if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_managed_legacy import (
-        NativeLegacySelection,
         NativeAuxiliaryClaim,
+        NativeLegacySelection,
         NativeProjectClaim,
         NativeSessionReservation,
     )
@@ -306,8 +306,10 @@ async def _registered_research_selection(
     browser: "BrowserAuthority",
     project_id: str,
     path: str,
+    *,
+    task: str | None = None,
 ) -> "SelectedProvider":
-    selected = await registration.research_selection(browser, project_id, path)
+    selected = await registration.research_selection(browser, project_id, path, task=task)
     registration.funding_for(selected)
     return selected
 
@@ -339,7 +341,16 @@ async def _managed_native_project_authority(
     from sigma.provider_project_fence import ExecutionIdentity
 
     registration, browser = registered
-    selected = await registration.managed_launch_selection(browser)
+    task = {
+        "eli5": "paper_eli5",
+        "preview": "paper_preview_markdown",
+        "text_conversion": "text_conversion",
+    }.get(kind)
+    selected = (
+        await registration.managed_launch_selection(browser, task=task)
+        if task
+        else await registration.managed_launch_selection(browser)
+    )
     if selected.connection_id != expected_binding:
         raise ProjectError("AI connection changed. Reopen the project and retry.")
     if registration.managed_launch_route(selected) == "registered":
@@ -348,8 +359,10 @@ async def _managed_native_project_authority(
     session_port = getattr(request.app.state, "managed_native_session_reservation", None)
     auxiliary_port = getattr(request.app.state, "managed_native_auxiliary_claim", None)
     port_available = (
-        callable(session_port) if kind == "session"
-        else callable(auxiliary_port) if kind == "paper"
+        callable(session_port)
+        if kind == "session"
+        else callable(auxiliary_port)
+        if kind == "paper"
         else callable(claim)
     )
     if (
@@ -390,8 +403,12 @@ async def _require_unchanged_registered_selection(
     project_id: str,
     path: str,
     selected: "SelectedProvider",
+    *,
+    task: str | None = None,
 ) -> None:
-    current = await _registered_research_selection(registration, browser, project_id, path)
+    current = await _registered_research_selection(
+        registration, browser, project_id, path, task=task
+    )
     if current != selected:
         raise ProjectError("AI connection or model changed before admission.")
 
@@ -1902,7 +1919,11 @@ class PaperScoreRequest(OpenRequest):
 
 
 def _registered_paper_auxiliary(
-    request: Request, registration: "ProviderRegistration", browser: "BrowserAuthority"
+    request: Request,
+    registration: "ProviderRegistration",
+    browser: "BrowserAuthority",
+    *,
+    task: str | None = None,
 ) -> "PaperAuxiliaryAdmission":
     from contextlib import asynccontextmanager
 
@@ -1916,7 +1937,9 @@ def _registered_paper_auxiliary(
 
     async def select(project_id: str, path: str) -> PaperSelection:
         nonlocal selected
-        selected = await _registered_research_selection(registration, browser, project_id, path)
+        selected = await _registered_research_selection(
+            registration, browser, project_id, path, task=task
+        )
         return PaperSelection(
             project_id, selected.connection_id, selected.family, selected.model, selected.effort
         )
@@ -1926,7 +1949,7 @@ def _registered_paper_auxiliary(
         if selected is None:
             raise ProjectError("Registered paper selection is unavailable.")
         await _require_unchanged_registered_selection(
-            registration, browser, identity.project_id, identity.path, selected
+            registration, browser, identity.project_id, identity.path, selected, task=task
         )
         budget = await _registered_research_budget(
             request,
@@ -1937,9 +1960,11 @@ def _registered_paper_auxiliary(
             identity.operation_id,
         )
         await _require_unchanged_registered_selection(
-            registration, browser, identity.project_id, identity.path, selected
+            registration, browser, identity.project_id, identity.path, selected, task=task
         )
-        async with registration.paper_auxiliary(browser, budget).lifecycle(identity) as resolver:
+        async with registration.paper_auxiliary(browser, budget, task=task).lifecycle(
+            identity
+        ) as resolver:
             yield resolver
 
     # Cache hits never enter this lifecycle. The domain owns the operation
@@ -2021,7 +2046,9 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
             body.expected_binding, body.expected_project_id, body.path
         )
     auxiliary = (
-        _registered_paper_auxiliary(request, *registered) if registered is not None else None
+        _registered_paper_auxiliary(request, *registered, task="paper_eli5")
+        if registered is not None
+        else None
     )
     try:
         with use_native_selection(native) if native is not None else nullcontext():
@@ -2084,7 +2111,7 @@ async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, re
             "markdown": await format_paper_preview(body.path, paper_id, body.expected_project_id)
         }
     memory_guard.require_capacity()
-    auxiliary = _registered_paper_auxiliary(request, *registered)
+    auxiliary = _registered_paper_auxiliary(request, *registered, task="paper_preview_markdown")
     return {
         "markdown": await format_paper_preview(
             body.path,
@@ -3264,12 +3291,8 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                     "start",
                     body.idempotency_key,
                 )
-                if (
-                    registration.managed_launch_route(selection) != "registered"
-                    and (
-                        budget.cost_scope != "metered"
-                        or budget.cumulative_input_limit is not None
-                    )
+                if registration.managed_launch_route(selection) != "registered" and (
+                    budget.cost_scope != "metered" or budget.cumulative_input_limit is not None
                 ):
                     raise ProjectError(
                         "Mixed native research cannot satisfy an explicit all-provider dollar or cumulative-input cap."
@@ -3453,7 +3476,10 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
             )
             if native is None:
                 saved = research_sessions._read(body.path, session_id)
-                if saved.get("managed_native_execution") is True and "inference_admission_version" not in saved:
+                if (
+                    saved.get("managed_native_execution") is True
+                    and "inference_admission_version" not in saved
+                ):
                     raise ProjectError(
                         "Historical native Session cannot change provider until every original payer liability and receipt is reconciled; the saved native budget has no registered admission proof."
                     )
@@ -4623,14 +4649,16 @@ async def text_view_http(request: Request, path: str, scope: str, strategy_id: s
             registration, browser = registered
             view = inspect_project(path)
             if getattr(registration, "managed_local_candidate", False) is True:
-                selected = await registration.managed_launch_selection(browser)
+                selected = await registration.managed_launch_selection(
+                    browser, task="text_conversion"
+                )
                 if registration.managed_launch_route(selected) == "registered":
                     selected = await _registered_research_selection(
-                        registration, browser, view.project.id, view.path
+                        registration, browser, view.project.id, view.path, task="text_conversion"
                     )
             else:
                 selected = await _registered_research_selection(
-                    registration, browser, view.project.id, view.path
+                    registration, browser, view.project.id, view.path, task="text_conversion"
                 )
             preferences = {
                 "provider": selected.family,
@@ -4735,7 +4763,7 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
         if view.project.id != project_id:
             raise ProjectError("Project identity changed.")
         selected = await _registered_research_selection(
-            registration, browser, project_id, view.path
+            registration, browser, project_id, view.path, task="text_conversion"
         )
         if selected.connection_id != body.expected_binding:
             raise ProjectError("Text conversion selection changed.")
@@ -4746,7 +4774,7 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
                 request, browser, project_id, path, "text_conversion", operation_id
             )
             await _require_unchanged_registered_selection(
-                registration, browser, project_id, path, selected
+                registration, browser, project_id, path, selected, task="text_conversion"
             )
             async with conversion_lifecycle(
                 registration,
@@ -6616,14 +6644,17 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         return
 
     native_ports: (
-        tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation, NativeAuxiliaryClaim] | None
+        tuple[
+            NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation, NativeAuxiliaryClaim
+        ]
+        | None
     ) = None
     if managed:
         from sigma.provider_native_claims import (
             require_native_session_reservation,
             reserve_legacy_project_attempt,
-            reserve_native_workspace,
             reserve_native_auxiliary_attempt,
+            reserve_native_workspace,
         )
 
         native_ports = (

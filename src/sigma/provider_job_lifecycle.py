@@ -689,9 +689,12 @@ def _has_auxiliary_headroom(
     units: int,
 ) -> bool:
     """Count physical calls, retaining all unresolved liability; reject drift."""
-    native_table = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
-    ).fetchone() is not None
+    native_table = (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+        ).fetchone()
+        is not None
+    )
     native_join = (
         "LEFT JOIN native_session_attempts_v1 n ON n.attempt_id=c.call_id "
         "AND n.workspace_id=c.workspace_id AND n.job_id=c.session_id "
@@ -736,7 +739,10 @@ def _has_auxiliary_headroom(
             return False
         if row["registered"] is not None:
             state, hold, held, charge = (
-                row["state"], row["token_hold"], row["held_units"], row["charged_units"]
+                row["state"],
+                row["token_hold"],
+                row["held_units"],
+                row["charged_units"],
             )
             if (
                 row["conflict"] != 0
@@ -749,8 +755,11 @@ def _has_auxiliary_headroom(
                 or type(row["input_bound"]) is not int
                 or type(row["output_bound"]) is not int
                 or min(row["input_bound"], row["output_bound"]) <= 0
-                or (hold != row["input_bound"] + row["output_bound"] if state != "settled"
-                    else hold > row["input_bound"] + row["output_bound"])
+                or (
+                    hold != row["input_bound"] + row["output_bound"]
+                    if state != "settled"
+                    else hold > row["input_bound"] + row["output_bound"]
+                )
             ):
                 return False
             if row["funding"] == "personal":
@@ -769,8 +778,12 @@ def _has_auxiliary_headroom(
             used_tokens += hold
         elif row["native"] is not None:
             if (
-                scope != "metered" or row["native_state"] not in ("intent", "unknown", "settled")
-                or row["status"] != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[row["native_state"]]
+                scope != "metered"
+                or row["native_state"] not in ("intent", "unknown", "settled")
+                or row["status"]
+                != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[
+                    row["native_state"]
+                ]
                 or type(row["token_reservation"]) is not int
                 or row["token_reservation"] <= 0
             ):

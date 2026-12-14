@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 from sigma.paper_native_attempt import claim_native_paper_attempt
@@ -48,7 +49,12 @@ class PaperNativeAttemptTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_claim_uses_exact_job_budget_and_payload(self):
         result = await claim_native_paper_attempt(
-            self.authority, self.context, self.job, self.budget, self.payload, 12000
+            cast(Any, self.authority),
+            self.context,
+            cast(Any, self.job),
+            cast(Any, self.budget),
+            self.payload,
+            12000,
         )
         self.assertIs(result, self.attempt)
         self.authority.claim_auxiliary_attempt.assert_awaited_once_with(
@@ -59,14 +65,24 @@ class PaperNativeAttemptTests(unittest.IsolatedAsyncioTestCase):
         del self.authority.claim_auxiliary_attempt
         with self.assertRaisesRegex(ProjectError, "claim is unavailable"):
             await claim_native_paper_attempt(
-                self.authority, self.context, self.job, self.budget, self.payload, 12000
+                cast(Any, self.authority),
+                self.context,
+                cast(Any, self.job),
+                cast(Any, self.budget),
+                self.payload,
+                12000,
             )
 
     async def test_wrong_job_or_budget_identity_fails_before_claim(self):
         self.job.operation_id = "b" * 32
         with self.assertRaisesRegex(ProjectError, "authority changed"):
             await claim_native_paper_attempt(
-                self.authority, self.context, self.job, self.budget, self.payload, 12000
+                cast(Any, self.authority),
+                self.context,
+                cast(Any, self.job),
+                cast(Any, self.budget),
+                self.payload,
+                12000,
             )
         self.authority.claim_auxiliary_attempt.assert_not_awaited()
 
@@ -74,7 +90,12 @@ class PaperNativeAttemptTests(unittest.IsolatedAsyncioTestCase):
         self.attempt.native_auxiliary_claim = None
         with self.assertRaisesRegex(ProjectError, "receipt authority is invalid"):
             await claim_native_paper_attempt(
-                self.authority, self.context, self.job, self.budget, self.payload, 12000
+                cast(Any, self.authority),
+                self.context,
+                cast(Any, self.job),
+                cast(Any, self.budget),
+                self.payload,
+                12000,
             )
 
 

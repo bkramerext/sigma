@@ -509,9 +509,12 @@ def reserve_intent(
             from sigma.provider_auxiliary_jobs import check_auxiliary_binding
 
             check_auxiliary_binding(db, policy.auxiliary_job, policy, binding)
-            if policy.auxiliary_job.kind == "paper" and db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_auxiliary_claims_v1'"
-            ).fetchone():
+            if (
+                policy.auxiliary_job.kind == "paper"
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_auxiliary_claims_v1'"
+                ).fetchone()
+            ):
                 native = db.execute(
                     "SELECT n.state,c.status,c.workspace_id,c.session_id,n.owner,n.project_id,n.funding,"
                     "n.locator,n.operation_id,n.kind FROM native_auxiliary_claims_v1 n "
@@ -567,9 +570,12 @@ def reserve_intent(
             (policy.job_id, policy.workspace_id),
         ).fetchone():
             raise _ERROR("Provider attempt receipt conflict requires reconciliation.")
-        if policy.job_kind == "research" and db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
-        ).fetchone():
+        if (
+            policy.job_kind == "research"
+            and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+            ).fetchone()
+        ):
             native = db.execute(
                 "SELECT n.state,c.status FROM native_session_attempts_v1 n LEFT JOIN calls c "
                 "ON c.call_id=n.attempt_id AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "

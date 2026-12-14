@@ -327,7 +327,10 @@ async def dispatch_saved_role(
                 payload["max_output_tokens"] = limits.output_tokens
             rs._assert_safe_role_request(payload)
             prepared = prepare_openai(
-                binding, payload, limits, personal_worker=route.personal_worker,
+                binding,
+                payload,
+                limits,
+                personal_worker=route.personal_worker,
                 native_allowance=route.native_allowance,
             )
             raw = await dispatch_openai(

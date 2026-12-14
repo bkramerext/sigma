@@ -590,7 +590,10 @@ async def dispatch_openai(
     binding = wire.binding
     payload = json.loads(wire.body)
     if not isinstance(payload, dict) or prepared != prepare_openai(
-        binding, payload, limits, personal_worker=prepared.personal_worker,
+        binding,
+        payload,
+        limits,
+        personal_worker=prepared.personal_worker,
         native_allowance=prepared.native_allowance,
     ):
         raise ProjectError("Prepared inference policy changed.")

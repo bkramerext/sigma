@@ -41,12 +41,12 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     workspace = cloud_workspaces.Workspace(
         "workspace", "hash", tmp_path, "owner@example.invalid", "owner"
     )
-    quota = FencedQuota(workspace, True, False, None, None, 1000000, None, True)
+    quota = FencedQuota(workspace, True, False, None, None, 20000000, None, True)
     monkeypatch.setattr(cloud_research, "_database", lambda: tmp_path / "ledger.sqlite")
     monkeypatch.setattr(cloud_research, "_ledger_workspace", lambda: workspace)
     limits = Limits(60, 20000, 20000, 1024)
     dollars = Decimal(10)
-    budget = ExecutionBudget(6, 100000, dollars, "metered", limits)
+    budget = ExecutionBudget(6, 2000000, dollars, "metered", limits)
     browser = BrowserAuthority("owner", "generation", "proof")
     selected = SelectedProvider(
         "personal",
@@ -73,7 +73,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         None,
         None,
         "g",
-        "gpt-4.1-mini",
+        "gpt-6.1-sol",
         "high",
     )
     vertex = InferenceBinding(
@@ -115,7 +115,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         db.execute(
             "INSERT INTO provider_job_caps_v1 "
             "(workspace_id,job_id,cost_scope,cost_limit_units,call_limit,token_limit) "
-            "VALUES('workspace','run','metered',?,6,100000)",
+            "VALUES('workspace','run','metered',?,6,2000000)",
             (cloud_research._ceiling_units(dollars),),
         )
         _freeze_input_cap(db, "workspace", "run", None, creating=True)
@@ -133,26 +133,39 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         ).fetchone()
         assert settled["state"] == "settled"
         assert settled["receipt_sha"] is not None
-        assert db.execute(
-            "SELECT COUNT(*) FROM calls WHERE call_id='native-1'"
-        ).fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='native-1'").fetchone()[0] == 1
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
-        "run", "workspace", 100, limits.output_tokens, 6, 100000,
-        dollars, tariff, True, "metered", "generation", "locator", "research",
+        "run",
+        "workspace",
+        100,
+        limits.output_tokens,
+        6,
+        2000000,
+        dollars,
+        tariff,
+        True,
+        "metered",
+        "generation",
+        "locator",
+        "research",
     )
     reserve_intent(admit_wire(vertex, b"{}", limits), "claim-2", policy, quota=quota)
     finish_intent(vertex, receipt, "claim-2")
     second = replace(binding, attempt_id="native-2")
     native._reserve(
         prepare_openai(second, payload, limits, native_allowance=True).admission,
-        "claim-3", quota, "locator",
+        "claim-3",
+        quota,
+        "locator",
     )
     asyncio.run(native.finish(second, AttemptReceipt("unknown"), "claim-3"))
     with pytest.raises(cloud_research.CloudResearchUnavailable, match="requires reconciliation"):
         reserve_intent(
             admit_wire(replace(vertex, attempt_id="vertex-2"), b"{}", limits),
-            "claim-4", policy, quota=quota,
+            "claim-4",
+            policy,
+            quota=quota,
         )
     with cloud_research._transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
@@ -166,4 +179,5 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         assert rows[1]["status"] == "unknown"
         assert rows[1]["token_reservation"] > 30
         assert rows[2]["status"] == "usage_estimated"
-        assert rows[2]["amount_usd"] > 0
+        assert rows[2]["amount_usd"] == 0.0
+        assert db.execute("SELECT charged_units FROM provider_attempts_v1").fetchone()[0] > 0

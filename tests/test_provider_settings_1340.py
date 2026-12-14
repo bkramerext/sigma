@@ -8,8 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
-from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
-from sigma.provider_settings import ProviderSettings, SecondaryUnconfiguredError
+from sigma.provider_routing import (
+    CatalogScope,
+    Kind,
+    ModelEvidence,
+    ReviewedCapability,
+    catalog_dto,
+)
+from sigma.provider_settings import PMTSlot, ProviderSettings, SecondaryUnconfiguredError
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):
@@ -351,9 +357,13 @@ class DualPMTSettingsTests(unittest.TestCase):
         self.path = Path(tmp.name) / "settings.sqlite"
         self.store = ProviderSettings(self.path, explicit_only=True)
         self.store.initialize("owner")
-        self.connections = {"g": "gemini", "p": "chatgpt", "s": "chatgpt_sponsored"}
+        self.connections: dict[str, Kind] = {
+            "g": "gemini",
+            "p": "chatgpt",
+            "s": "chatgpt_sponsored",
+        }
 
-    def select(self, op, connection, slot="primary", *, enabled=True, revision=None):
+    def select(self, op, connection, slot: PMTSlot = "primary", *, enabled=True, revision=None):
         return self.store.mutate(
             "owner",
             "session",
@@ -366,7 +376,7 @@ class DualPMTSettingsTests(unittest.TestCase):
             slot=slot,
         )
 
-    def save(self, op, connection, model, effort, slot="primary", *, revision=None):
+    def save(self, op, connection, model, effort, slot: PMTSlot = "primary", *, revision=None):
         vertex = connection == "g"
         scope = CatalogScope(
             "owner",

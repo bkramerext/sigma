@@ -42,12 +42,8 @@ def test_native_unknown_hold_consumes_original_headroom() -> None:
             attempt_id TEXT, workspace_id TEXT, job_id TEXT, state TEXT
         );
     """)
-    db.execute(
-        "INSERT INTO calls VALUES('n','run','workspace','unknown',500,0.0,0.5)"
-    )
-    db.execute(
-        "INSERT INTO native_session_attempts_v1 VALUES('n','workspace','run','unknown')"
-    )
+    db.execute("INSERT INTO calls VALUES('n','run','workspace','unknown',500,0.0,0.5)")
+    db.execute("INSERT INTO native_session_attempts_v1 VALUES('n','workspace','run','unknown')")
     held = cloud_research._usd_units(0.5)
     assert _has_auxiliary_headroom(
         db, "workspace", "run", scope="metered", calls=2, tokens=500, units=held
@@ -77,12 +73,8 @@ def test_native_auxiliary_headroom_counts_unknown_payer_hold() -> None:
             attempt_id TEXT, workspace_id TEXT, job_id TEXT, state TEXT
         );
     """)
-    db.execute(
-        "INSERT INTO calls VALUES('n','run','workspace','unknown',500,0.0,0.0)"
-    )
-    db.execute(
-        "INSERT INTO native_session_attempts_v1 VALUES('n','workspace','run','unknown')"
-    )
+    db.execute("INSERT INTO calls VALUES('n','run','workspace','unknown',500,0.0,0.0)")
+    db.execute("INSERT INTO native_session_attempts_v1 VALUES('n','workspace','run','unknown')")
     assert _has_auxiliary_headroom(
         db, "workspace", "run", scope="metered", calls=2, tokens=500, units=0
     )

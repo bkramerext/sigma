@@ -6269,6 +6269,7 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
     if previous.get(brainstorm_messages.KEY) != updated.get(brainstorm_messages.KEY):
         raise ProjectError("Brainstorm message protocol cannot change")
     if brainstorm_messages.enabled(previous):
+
         def accepted_messages(record: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
             accepted: dict[str, tuple[Any, ...]] = {}
             slots: set[tuple[str, str, int]] = set()
@@ -6296,7 +6297,9 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
                 ):
                     raise ProjectError("Invalid accepted Brainstorm step identity.")
                 try:
-                    message = brainstorm_messages.BrainstormMessage.model_validate(step.get("output"))
+                    message = brainstorm_messages.BrainstormMessage.model_validate(
+                        step.get("output")
+                    )
                 except ValidationError as exc:
                     raise ProjectError("Invalid accepted Brainstorm message.") from exc
                 slot = (strategy, role, cycle)
@@ -19941,7 +19944,8 @@ def _require_accepted_brainstorm_pair(record: dict[str, Any], branch: dict[str, 
         or [item["speaker"] for item in messages] != ["ai_1", "ai_2"]
         or len({item["step_id"] for item in messages}) != 2
         or any(
-            not isinstance(item.get("step_id"), str) or not item["step_id"]
+            not isinstance(item.get("step_id"), str)
+            or not item["step_id"]
             or item.get("cycle") != cycle
             for item in messages
         )

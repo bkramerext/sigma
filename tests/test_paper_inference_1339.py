@@ -490,9 +490,11 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(cloud_research, "settle_provider_attempt") as settle,
             patch.object(cloud_research, "finish_provider_attempt"),
+            patch("sigma.provider_managed_legacy.require_unfunded_native_paper"),
         ):
             with (
                 use_native_selection(native),
+                papers.paper_run_scope("0123456789abcdef0123456789abcdef"),
                 paper_inference.capture_attempt(accepted),
             ):
                 draft, _ = await papers._provider({}, credential, {}, "project", path)
@@ -502,7 +504,10 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(accepted["funding"], "sponsored")
             self.assertEqual(accepted["model"], sponsor.model)
             original = dict(accepted)
-            with use_native_selection(replace(native, selected=personal)):
+            with (
+                use_native_selection(replace(native, selected=personal)),
+                papers.paper_run_scope("0123456789abcdef0123456789abcdef"),
+            ):
                 result, _ = await papers._provider_structured(
                     {"draft": draft.model_dump()},
                     credential,

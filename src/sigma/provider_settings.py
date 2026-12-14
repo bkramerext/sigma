@@ -32,7 +32,6 @@ class SecondaryUnconfiguredError(ValueError):
     """Raised when a swap is requested without a configured Secondary slot."""
 
 
-
 @dataclass(frozen=True)
 class SavedSelection:
     revision: str
@@ -188,9 +187,7 @@ class ProviderSettings:
             db.close()
 
     @staticmethod
-    def _selection(
-        db: sqlite3.Connection, owner: str, slot: PMTSlot = "primary"
-    ) -> SavedSelection:
+    def _selection(db: sqlite3.Connection, owner: str, slot: PMTSlot = "primary") -> SavedSelection:
         if slot == "primary":
             columns = "requested,unresolved_legacy,last_selected"
         elif slot == "secondary":
@@ -238,8 +235,7 @@ class ProviderSettings:
     ) -> SavedPreference:
         table = cls._preference_table(slot)
         row = db.execute(
-            f"SELECT revision,model_id,thinking_id FROM {table} "
-            "WHERE owner=? AND connection_id=?",
+            f"SELECT revision,model_id,thinking_id FROM {table} WHERE owner=? AND connection_id=?",
             (owner, connection_id),
         ).fetchone()
         if row is None:

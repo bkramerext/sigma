@@ -22,7 +22,7 @@ context-compression = ["tiktoken==0.14.0", "headroom-ai==0.45.0"]
 sigma = "sigma.cli:main"
 
 [dependency-groups]
-dev = ["httpx>=0.27,<1", "ruff>=0.9", "pyright>=1.1.390"]
+dev = ["pytest>=8", "httpx>=0.27,<1", "ruff>=0.9", "pyright>=1.1.390"]
 
 [build-system]
 requires = ["hatchling"]

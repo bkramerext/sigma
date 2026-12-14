@@ -207,6 +207,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                         "reasoning_effort": selected.effort,
                     },
                 )
+                assert choose.await_args is not None
                 self.assertEqual(choose.await_args.kwargs["kind"], "text_conversion")
                 fresh = await client.get(
                     "/api/projects/text", params={"path": path, "scope": "project"}

@@ -129,7 +129,10 @@ async def dispatch_auxiliary(
             payload["stream"] = True
             payload["input"] = [{"role": "user", "content": input_text}]
         prepared = prepare_openai(
-            binding, payload, limits, personal_worker=route.personal_worker,
+            binding,
+            payload,
+            limits,
+            personal_worker=route.personal_worker,
             native_allowance=route.native_allowance,
         )
         raw = await dispatch_openai(

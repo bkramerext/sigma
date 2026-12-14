@@ -350,7 +350,10 @@ async def _respond_admitted_result(
         if route.native_allowance:
             payload.pop("max_output_tokens", None)
         prepared = prepare_openai(
-            binding, payload, limits, personal_worker=route.personal_worker,
+            binding,
+            payload,
+            limits,
+            personal_worker=route.personal_worker,
             native_allowance=route.native_allowance,
         )
         raw = await dispatch_openai(

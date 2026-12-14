@@ -85,7 +85,6 @@ class BrainstormMessagesTests(unittest.TestCase):
             [("ai_1", "0"), ("ai_2", "2")],
         )
 
-
     def test_accepted_messages_are_immutable(self):
         step = {
             "id": "one",
