@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         [FencedRole, SelectedProvider, str, str, dict[str, Any], int],
         ProviderAttempt | None,
     ]
+    NativeSessionReservation = Callable[[FencedRole, SelectedProvider, str, str], None]
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class NativeLegacySelection:
     path: str
     execution: ExecutionIdentity | None = None
     claim_port: NativeProjectClaim | None = None
+    session_reservation_port: NativeSessionReservation | None = None
 
     async def resolve(self) -> AuthContext:
         """Re-read the exact selected native credential; never ambient auth."""
@@ -177,6 +179,12 @@ class NativeLegacySelection:
                     raise projects.ProjectError("Managed native project claim changed.") from exc
         if selected.kind == "chatgpt_sponsored" and (
             attempt is None
+            or attempt.native_project_claim is None
+            or attempt.native_funding != "sponsored"
+            or attempt.native_claim is not None
+            or attempt.native_project_claim.owner != browser.owner
+            or attempt.native_project_claim.project_id != self.project_id
+            or attempt.native_project_claim.locator != locator
             or attempt.model != selected.model
             or attempt.dispatched
             or attempt.settled
@@ -185,6 +193,64 @@ class NativeLegacySelection:
         if selected.kind == "chatgpt" and attempt is not None:
             raise projects.ProjectError("Personal execution cannot use a Sponsored reservation.")
         return attempt
+
+
+    async def require_session_reservation(
+        self, context: Mapping[str, Any], session_id: str, call_id: str
+    ) -> None:
+        """Validate the existing reserved session call, never create a second charge."""
+        from sigma.provider_lifecycle import locked_job_quota, role_fence
+        from sigma.provider_openai_authority import (
+            context_scope,
+            credential_fence,
+            sponsored_plan_credential_fence,
+        )
+        from sigma.provider_project_fence import (
+            ExecutionIdentity,
+            execution_locator,
+            project_admission_fence,
+        )
+
+        registration, browser, selected = self.registration, self.browser, self.selected
+        if self.session_reservation_port is None or not session_id or not call_id:
+            raise projects.ProjectError("Managed native session reservation unavailable.")
+        frozen = await self.verify_context(context)
+        locator = execution_locator(browser, self.path)
+        writer = (
+            sponsored_plan_credential_fence(browser)
+            if selected.kind == "chatgpt_sponsored"
+            else credential_fence(browser, "chatgpt")
+        )
+        async with writer as fresh:
+            if (
+                context_scope(browser, selected.kind, fresh) != selected.scope
+                or fresh["token"] != frozen["token"]
+                or fresh["identity"] != frozen["identity"]
+                or fresh["mode"] != "chatgpt"
+                or fresh["status"] != "connected"
+                or fresh.get("transport") is not None
+            ):
+                raise projects.ProjectError("Managed native session credential changed.")
+            with (
+                project_admission_fence(
+                    browser, self.project_id, self.path,
+                    ExecutionIdentity("session", session_id), locator,
+                ),
+                role_fence(browser) as live,
+            ):
+                locked_job_quota(live, browser.owner, registration.funding_for(selected))
+                try:
+                    with registration.store.dispatch_fence(
+                        browser.owner,
+                        selected.connection_id,
+                        selected.selection_revision,
+                        selected.preference_revision,
+                        selected.model,
+                        selected.effort,
+                    ):
+                        self.session_reservation_port(live, selected, session_id, call_id)
+                except ValueError as exc:
+                    raise projects.ProjectError("Managed native session reservation changed.") from exc
 
 
 _native: ContextVar[NativeLegacySelection | None] = ContextVar(
