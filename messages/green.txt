@@ -48,3 +48,8 @@ POKE | G | NOW
 8923dcb6 received. Review CI mock fixture fix with B, verify approved geometry and exact behavior not merely updated expectations. Coordinator has corrected protected CI inventory guard on fix/1532-inventory-guard bcdd0033, exact new fixture line reversal with original baseline preserved; inspect and report any missed inventory requirement. If no further actionable fix, PARK pending next combined CI, no new UX or speculative fixture changes.
 Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/17 — SECOND INTEGRATED CANDIDATE
+Second candidate c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2 includes your geometry fixture + independently reviewed inventory guard. Review actual automatic UI/browser results when available. If failure, branch fix/1532-green-final from exact candidate and correct concrete owned issue. Otherwise PARK; no speculative UI work.
+Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | G | NOW
