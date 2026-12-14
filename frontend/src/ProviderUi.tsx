@@ -402,7 +402,7 @@ function GeminiDisconnectConfirmation({ target, blocked, onClose, onConfirm }: {
     return () => { element?.close(); };
   }, []);
   return <dialog ref={dialog} className="google-account-dialog hosted-personal-chatgpt-dialog" aria-labelledby={heading}
-    onCancel={event => { event.preventDefault(); onClose(); }}>
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
     <div className="privacy-notice-heading"><h2 id={heading}>Disconnect Gemini?</h2><DialogDismissButton label="Close Gemini disconnect confirmation" onClick={onClose}/></div>
     <p>Disconnect Gemini for {target.connection.account_label ?? 'this Google account'} · {target.connection.project_id ?? 'this project'}? This removes only the selected SIGMA connection. Google authorization, your SIGMA sign-in and other connections are unchanged.</p>
     {blocked && <p className="settings-hint" role="alert">Provider status changed. Close and check status before disconnecting.</p>}
@@ -438,6 +438,11 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [handoff, setHandoff] = useState('');
   const [changing, setChanging] = useState(false);
   const [disconnectTarget, setDisconnectTarget] = useState<GeminiDisconnectTarget | null>(null);
+  const disconnectTrigger = useRef<HTMLButtonElement>(null);
+  const closeDisconnectConfirmation = () => {
+    setDisconnectTarget(null);
+    requestAnimationFrame(() => disconnectTrigger.current?.focus());
+  };
   type StagedAttempt = { id: string; kind: 'attempt' | 'pending'; provider: 'gemini' | 'chatgpt' };
   const attempt = useRef<StagedAttempt | null>(null);
   const personalSupported = inventory.personal_staging_available === true && currentInventory.personal_staging_available === true
@@ -683,14 +688,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           {checking && <p className="settings-hint" role="status">Verifying project access…</p>}
           <p className="settings-hint">Inference charges apply to the selected project.</p>
         </div> : !changing && existing && <p className="settings-hint">Google Cloud project: {existing.project_id}. Inference charges apply to the selected project.{existing.availability !== 'available' && ' Connection unavailable.'}{' '}
-          <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => setDisconnectTarget({ connection: existing, revision: inventory.revision })}>Disconnect Gemini</button></p>}
+          <button ref={disconnectTrigger} className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => setDisconnectTarget({ connection: existing, revision: inventory.revision })}>Disconnect Gemini</button></p>}
       </>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
     {disconnectTarget && <GeminiDisconnectConfirmation target={disconnectTarget} blocked={locked || changing || authorizing || checking || disconnectTarget.revision !== currentInventory.revision}
-      onClose={() => setDisconnectTarget(null)} onConfirm={() => void confirmDisconnect(disconnectTarget)}/>}
+      onClose={closeDisconnectConfirmation} onConfirm={() => void confirmDisconnect(disconnectTarget)}/>}
   </dialog>;
 }
 

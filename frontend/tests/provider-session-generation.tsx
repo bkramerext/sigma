@@ -1,10 +1,11 @@
 /** Browser-only regression: real React provider context, deferred mock HTTP,
  * no inference, no authentication service, and no product UI changes. */
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ProviderUiProvider, useProviderUI } from '../src/provider-ui-transport';
-import type { Inventory } from '../src/provider-ui-contract';
+import { effectiveConnection, type Inventory, type Catalog } from '../src/provider-ui-contract';
+import { ModelProviderDialog, ConnectionModelSelector } from '../src/ProviderUi';
 
 type Context = NonNullable<ReturnType<typeof useProviderUI>>;
 type Pending = {
@@ -13,6 +14,7 @@ type Pending = {
 };
 const requests: Pending[] = [];
 const originalFetch = window.fetch;
+const originalOpen = window.open;
 const journalKey = (generation: string) => 'sigma.provider-operation.' + generation;
 const prefix = 'provider-session-regression-';
 const generations = ['a', 'b', 'c', 'd'].map(x => prefix + x);
@@ -63,11 +65,28 @@ function Probe({ generation }: { generation: string }) {
   return null;
 }
 const root = createRoot(document.getElementById('root')!);
-function render(generation: string) {
+function DialogFixture() {
+  const value = useProviderUI();
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" onClick={() => setOpen(true)}>Open provider fixture</button>
+    {open && value?.inventory && <ModelProviderDialog inventory={value.inventory} transport={value.transport}
+      runMutation={value.mutate} stale={value.stale} onClose={() => setOpen(false)}/>}
+  </>;
+}
+function ModelFixture() {
+  const value = useProviderUI();
+  const connection = value?.inventory && !value.stale ? effectiveConnection(value.inventory) : undefined;
+  return connection && value ? <ConnectionModelSelector key={connection.connection_id + ':' + value.inventory?.revision}
+    connection={connection} transport={value.transport} runMutation={value.mutate} blocked={value.busy}/> : null;
+}
+function render(generation: string, controls?: 'dialog' | 'model') {
   flushSync(() => root.render(<ProviderUiProvider enabled capability={2}
     sessionGeneration={generation} legacyRevision="unchanged"
     connectorAvailable registrationReady>
     <Probe generation={generation}/>
+    {controls === 'dialog' && <DialogFixture/>}
+    {controls === 'model' && <ModelFixture/>}
   </ProviderUiProvider>));
 }
 function verifyNewGeneration(generation: string, previous: Pending) {
@@ -93,6 +112,7 @@ function operationId(request: Pending, generation: string): string {
 }
 async function run() {
   for (const generation of generations) sessionStorage.removeItem(journalKey(generation));
+  window.open = () => null; // No real OAuth navigation in this fixture.
   window.fetch = (input, init) => {
     const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : new URL(input.url).pathname;
     assert(path.startsWith('/api/ai/'), 'Unexpected network request: ' + path);
@@ -215,6 +235,130 @@ async function run() {
   (await next('/api/ai/providers')).respond(disconnected);
   await refresh;
   assert(sessionStorage.getItem(journalKey(d)) === null, 'Old receipt not reconciled');
+  // A missing/unknown receipt is not proof of rejection. Never retry a write.
+  const unknown = mutate(signal => context().transport.disconnectGemini('same-connection', 'inventory-r2', signal));
+  const unknownPost = await next('/api/ai/gemini/disconnect', 'POST');
+  const unknownId = operationId(unknownPost, d);
+  unknownPost.respond({}, 404);
+  (await next('/api/ai/gemini/operations/' + unknownId)).respond({ operation_id: unknownId, status: 'unknown' });
+  assert(await unknown === 'rejected', 'Unknown receipt appeared successful');
+  await until(() => context().uncertain && context().stale && !context().busy, 'Unknown outcome not locked');
+  assert(JSON.parse(sessionStorage.getItem(journalKey(d)) ?? 'null')?.id === unknownId, 'Unknown outcome lost journal');
+  assert(await mutate(signal => context().transport.disconnectGemini('same-connection', 'inventory-r2', signal)) === 'rejected', 'Unknown receipt allowed retry');
+  assert(requests.length === 0, 'Unknown outcome caused another write');
+  const terminal = context().refresh();
+  (await next('/api/ai/gemini/operations/' + unknownId)).respond({ operation_id: unknownId, status: 'rejected', error_code: 'connection_unknown' });
+  (await next('/api/ai/providers')).respond(reconnected);
+  await terminal;
+  await until(() => !context().uncertain && !context().stale && context().inventory?.effective_connection_id === 'same-connection', 'Terminal rejection not reconciled');
+  assert(sessionStorage.getItem(journalKey(d)) === null, 'Terminal rejection journal not cleared');
+
+  render(d, 'dialog');
+  const parent = () => document.querySelector<HTMLDialogElement>('dialog.model-provider-dialog[open]');
+  const confirmation = () => document.querySelector<HTMLDialogElement>('dialog.google-account-dialog[open]');
+  result.dataset.phase = 'dialog-escape';
+  await until(() => !!confirmation(), 'Confirmation did not open');
+  result.dataset.phase = 'escape-confirmation';
+  await until(() => !confirmation(), 'Escape did not close confirmation');
+  assert(parent(), 'Escape also closed parent dialog');
+  await until(() => document.activeElement?.textContent === 'Disconnect Gemini', 'Focus not restored');
+  result.dataset.phase = 'dialog-stale';
+  await until(() => !!confirmation(), 'Second confirmation did not open');
+  const newer = { ...reconnected, revision: 'inventory-r3' };
+  const competing = context().refresh();
+  (await next('/api/ai/providers')).respond(newer);
+  await competing;
+  await until(() => !!confirmation()?.querySelector('button:disabled'), 'Stale confirmation not disabled');
+  assert(requests.length === 0, 'Stale confirmation wrote without approval');
+  result.dataset.phase = 'close-stale';
+  await until(() => !parent(), 'Stale parent did not close');
+
+  result.dataset.phase = 'dialog-disconnect';
+  const clicked = await next('/api/ai/gemini/disconnect', 'POST');
+  assert(clicked.body.expected_revision === 'inventory-r3', 'Dialog used stale revision');
+  const clickedId = operationId(clicked, d);
+  const removed = { ...newer, effective_connection_id: null, connections: [] };
+  clicked.respond({});
+  (await next('/api/ai/gemini/operations/' + clickedId)).respond({ operation_id: clickedId, status: 'applied', connection_id: 'same-connection' });
+  (await next('/api/ai/providers')).respond(removed);
+  (await next('/api/ai/providers')).respond(removed);
+  await until(() => !parent() && !context().busy && context().inventory?.effective_connection_id === null, 'Disconnect dialog did not finish');
+  assert(context().inventory?.requested_connection_id === 'same-connection', 'Dialog disconnect changed selection');
+
+  result.dataset.phase = 'dialog-reconnect';
+  (await next('/api/ai/gemini/start', 'POST')).respond({ attempt_id: 'fixture-attempt', authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth?fixture=1' });
+  (await next('/api/ai/gemini/status', 'POST')).respond({ status: 'project_selection', pending_id: 'fixture-pending', account_label: 'D reconnected again' });
+  (await next('/api/ai/gemini/projects', 'POST')).respond({ confirmation_required: true, manual_allowed: false, discovery_status: 'complete',
+    projects: [{ project_id: 'fixture-project', display_name: 'Fixture project' }] });
+  (await next('/api/ai/gemini/verify', 'POST')).respond({ project_id: 'fixture-project', location: 'global',
+    validation: { iam: 'verified', inference: 'unverified', vertex_api: 'enabled', billing: 'unknown' } });
+  const confirmed = await next('/api/ai/gemini/commit-selection', 'POST');
+  assert(confirmed.body.expected_revision === 'inventory-r3' && confirmed.body.pending_id === 'fixture-pending', 'Reconnect lost revision or identity');
+  const confirmedId = operationId(confirmed, d);
+  const again = { ...inventory('D reconnected again'), revision: 'inventory-r4' };
+  confirmed.respond({});
+  (await next('/api/ai/providers/operations/' + confirmedId)).respond({ operation_id: confirmedId, status: 'applied', connection_id: 'same-connection' });
+  (await next('/api/ai/providers')).respond(again);
+  (await next('/api/ai/providers')).respond(again);
+  await until(() => context().inventory?.revision === 'inventory-r4' && !context().busy, 'Reconnect not published');
+
+  render(d, 'model');
+  const models: Catalog['models'] = [
+    { id: 'fixture-a', label: 'Fixture A', availability: 'available', relative_cost: '
+}
+void run().then(() => {
+  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect, legacy/unknown receipt reconciliation, dialog lifecycle and Minimal';
+  result.dataset.status = 'pass';
+}).catch(error => {
+  result.textContent = 'FAIL: ' + String(error);
+  result.dataset.status = 'fail';
+}).finally(() => {
+  root.unmount();
+  window.fetch = originalFetch;
+  window.open = originalOpen;
+  for (const generation of generations) sessionStorage.removeItem(journalKey(generation));
+});
+,
+      efforts: [{ id: 'high', label: 'High' }, { id: 'minimal', label: 'Minimal' }] },
+    { id: 'fixture-b', label: 'Fixture B', availability: 'available', relative_cost: '
+}
+void run().then(() => {
+  result.textContent = 'PASS: generation replacement, stale GET/write/receipt, exact same revision, journal isolation, explicit None, reconnect, stale/current disconnect and legacy receipt reconciliation';
+  result.dataset.status = 'pass';
+}).catch(error => {
+  result.textContent = 'FAIL: ' + String(error);
+  result.dataset.status = 'fail';
+}).finally(() => {
+  root.unmount();
+  window.fetch = originalFetch;
+  window.open = originalOpen;
+  for (const generation of generations) sessionStorage.removeItem(journalKey(generation));
+});
+,
+      efforts: [{ id: 'minimal', label: 'Minimal' }, { id: 'high', label: 'High' }] },
+  ];
+  const catalog: Catalog = { connection_id: 'same-connection', revision: 'pref-r1', models,
+    selected_model_id: 'fixture-a', selected_thinking_id: 'high' };
+  (await next('/api/ai/providers/same-connection/models')).respond(catalog);
+  result.dataset.phase = 'model-minimal';
+  const pref = await next('/api/ai/providers/same-connection/preferences', 'PUT');
+  assert(pref.body.expected_revision === 'pref-r1' && pref.body.thinking_id === 'minimal', 'Keyboard cycle lost Minimal or preference revision');
+  const prefId = operationId(pref, d);
+  const minimalCatalog = { ...catalog, revision: 'pref-r2', selected_thinking_id: 'minimal' };
+  pref.respond({});
+  (await next('/api/ai/providers/operations/' + prefId)).respond({ operation_id: prefId, status: 'applied' });
+  (await next('/api/ai/providers/same-connection/models')).respond(minimalCatalog);
+  (await next('/api/ai/providers')).respond(again);
+  await until(() => !!document.querySelector('button[aria-label*="Minimal"]:not(:disabled)'), 'Minimal not displayed');
+  result.dataset.phase = 'model-switch';
+  const modelWrite = await next('/api/ai/providers/same-connection/preferences', 'PUT');
+  assert(modelWrite.body.expected_revision === 'pref-r2' && modelWrite.body.model_id === 'fixture-b' && modelWrite.body.thinking_id === 'minimal', 'Model switch lost Minimal or used inventory revision');
+  const modelId = operationId(modelWrite, d);
+  modelWrite.respond({});
+  (await next('/api/ai/providers/operations/' + modelId)).respond({ operation_id: modelId, status: 'applied' });
+  (await next('/api/ai/providers/same-connection/models')).respond({ ...minimalCatalog, revision: 'pref-r3', selected_model_id: 'fixture-b' });
+  (await next('/api/ai/providers')).respond(again);
+  await until(() => !!document.querySelector('button[aria-label*="Fixture B"][aria-label*="Minimal"]:not(:disabled)'), 'Model switch did not retain Minimal');
   assert(requests.length === 0 && mounts === 1, 'Unexpected request or application remount');
 }
 void run().then(() => {
@@ -226,5 +370,6 @@ void run().then(() => {
 }).finally(() => {
   root.unmount();
   window.fetch = originalFetch;
+  window.open = originalOpen;
   for (const generation of generations) sessionStorage.removeItem(journalKey(generation));
 });
