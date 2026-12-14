@@ -649,24 +649,38 @@ class ProviderRegistration:
                 require_intent=lambda binding: verify_checkpoint(),
                 research_auxiliary=intent,
             )
-            native_allowance = self.managed_local_candidate and self.managed_launch_route(selected) != "registered"
+            native_allowance = (
+                self.managed_local_candidate
+                and self.managed_launch_route(selected) != "registered"
+            )
             if native_allowance:
                 from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
                 from sigma.provider_resolver import binding_for
 
+                native_request = AttemptRequest(
+                    intent.project_id,
+                    intent.path,
+                    intent.session_id,
+                    intent.session_id,
+                    budget.call_limit,
+                    budget.token_limit,
+                    budget.cost_limit,
+                    budget.cost_scope,
+                    ExecutionIdentity("session", intent.session_id),
+                    intent.attempt_id,
+                    cumulative_input_limit=budget.cumulative_input_limit,
+                    task=task,
+                )
                 route = AdmittedRoute(
-                    binding_for(browser, selected, AttemptRequest(
-                        intent.project_id, intent.path, intent.session_id, intent.session_id,
-                        budget.call_limit, budget.token_limit, budget.cost_limit, budget.cost_scope,
-                        ExecutionIdentity("session", intent.session_id), intent.attempt_id,
-                        cumulative_input_limit=budget.cumulative_input_limit, task=task,
-                    )),
+                    binding_for(browser, selected, native_request),
                     NativeSessionAllowanceAuthority(
                         browser, self.store, selected, intent.path, budget, verify_checkpoint
                     ),
                 )
                 if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
-                    raise projects.ProjectError("Native auxiliary task cannot prove the requested hard cumulative cap.")
+                    raise projects.ProjectError(
+                        "Native auxiliary task cannot prove the requested hard cumulative cap."
+                    )
             yield research_role_ingress.ResearchRoleRoute(
                 route.binding,
                 route.authority,
