@@ -115,6 +115,11 @@ class CatalogCache:
             if self._inflight.get(scope) is asyncio.current_task():
                 del self._inflight[scope]
 
+    def is_current(self, scope: CatalogScope, rows: CatalogRows) -> bool:
+        """Check the exact discovery evidence without I/O under a claim fence."""
+        entry = self._entries.get(scope)
+        return entry is not None and entry[0] > self._clock() and entry[1] is rows
+
     def invalidate(self, scope: CatalogScope) -> None:
         self._entries.pop(scope, None)
         task = self._inflight.pop(scope, None)
