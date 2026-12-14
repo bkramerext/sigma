@@ -180,6 +180,11 @@ def main():
             assert_unchanged(before, fixture.readback())
             assert len(fixture.mutations) == count + 1
             close_dialog()
+            # The synthetic concurrent writer advanced the authoritative owner
+            # revision outside this tab. Reload the real provider context before
+            # the next accepted write; merely remounting the dialog keeps stale
+            # parent inventory and would correctly reject a second mutation.
+            page.reload()
             open_dialog()
             visible_pair(before.primary)
             ready_slot(secondary, before.secondary)
