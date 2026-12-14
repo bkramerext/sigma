@@ -1820,11 +1820,14 @@ def _reconcile_claimed_unknown(db: sqlite3.Connection) -> None:
 
 def _reject_claimed_provider_call(db: sqlite3.Connection, call_id: str) -> None:
     """Legacy mutators must never release or settle a claim-owned reservation."""
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"
-    ).fetchone() and db.execute(
-        "SELECT 1 FROM native_workspace_claims_v1 WHERE call_id=?", (call_id,)
-    ).fetchone():
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM native_workspace_claims_v1 WHERE call_id=?", (call_id,)
+        ).fetchone()
+    ):
         raise CloudResearchUnavailable("Provider attempt requires its original native claim.")
     if (
         db.execute(

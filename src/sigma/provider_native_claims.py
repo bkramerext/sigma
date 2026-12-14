@@ -72,21 +72,22 @@ def _fingerprint(
     ).hexdigest()
 
 
-def _require_unused(
-    db: sqlite3.Connection, workspace_id: str, operation_id: str
-) -> None:
+def _require_unused(db: sqlite3.Connection, workspace_id: str, operation_id: str) -> None:
     if db.execute(
         "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
         (workspace_id, operation_id),
     ).fetchone():
         raise _ERROR("Native operation was already claimed; it cannot be dispatched again.")
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' "
-        "AND name='admitted_workspace_operations_v1'"
-    ).fetchone() and db.execute(
-        "SELECT 1 FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
-        (workspace_id, operation_id),
-    ).fetchone():
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='admitted_workspace_operations_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
+            (workspace_id, operation_id),
+        ).fetchone()
+    ):
         raise _ERROR("Operation already belongs to registered execution.")
 
 
@@ -108,7 +109,9 @@ def _reserve_allowance(
     if not quota.global_cap_exempt and (
         ledger._global_call_amount_units_for_window(
             db, quota.global_window_start, include_exempt=quota.include_exempt
-        ) + units > global_cap
+        )
+        + units
+        > global_cap
     ):
         raise _ERROR("Native Sponsored global allowance exhausted.")
     if not quota.unlimited_admin and (
@@ -164,9 +167,7 @@ def reserve_native_workspace(
     ):
         raise ProjectError("Verified native authored operation changed.")
     scope = workspace_scope_key(workspace_id)
-    authored = json.dumps(
-        asdict(operation), sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
+    authored = json.dumps(asdict(operation), sort_keys=True, separators=(",", ":"), allow_nan=False)
     fingerprint = _fingerprint(selected, payload, output_tokens, authored)
     # Retain the old standalone estimate (including its rounding/headroom).
     # Never treat this as a hard wire bound or use it for Personal billing.
@@ -197,8 +198,14 @@ def reserve_native_workspace(
                     "created_at,updated_at,project_relpath,process_epoch,session_slot,job_kind)"
                     " VALUES(?,?,?,?,'running',?,?,?,?,0,'auxiliary')",
                     (
-                        job_id, workspace_id, scope, "native:" + operation_id,
-                        now, now, ".", ledger._PROCESS_EPOCH,
+                        job_id,
+                        workspace_id,
+                        scope,
+                        "native:" + operation_id,
+                        now,
+                        now,
+                        ".",
+                        ledger._PROCESS_EPOCH,
                     ),
                 )
                 db.execute(
@@ -207,7 +214,14 @@ def reserve_native_workspace(
                     "maximum_liability_usd,global_cap_exempt)"
                     " VALUES(?,?,?,?,'reserved',?,NULL,NULL,?,?,?,?)",
                     (
-                        call_id, job_id, workspace_id, amount, tokens, now, now, amount,
+                        call_id,
+                        job_id,
+                        workspace_id,
+                        amount,
+                        tokens,
+                        now,
+                        now,
+                        amount,
                         int(quota.global_cap_exempt),
                     ),
                 )
@@ -217,8 +231,16 @@ def reserve_native_workspace(
                 "reserved_units,reserved_tokens)"
                 " VALUES(?,?,?,?,?,?,?,?,?,'reserved',?,?,?)",
                 (
-                    workspace_id, operation_id, owner, funding, fingerprint,
-                    selected.model, ledger._PROCESS_EPOCH, job_id, call_id, authored,
+                    workspace_id,
+                    operation_id,
+                    owner,
+                    funding,
+                    fingerprint,
+                    selected.model,
+                    ledger._PROCESS_EPOCH,
+                    job_id,
+                    call_id,
+                    authored,
                     ledger._usd_units(amount) if funding == "sponsored" else None,
                     tokens if funding == "sponsored" else None,
                 ),
@@ -251,19 +273,31 @@ def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
         or hashlib.sha256(marker["authored_intent"].encode()).hexdigest()
         != attempt.native_authored_sha256
         or (
-            marker["funding"], marker["owner"], marker["fingerprint"], marker["model"],
-            marker["epoch"], marker["job_id"], marker["call_id"],
+            marker["funding"],
+            marker["owner"],
+            marker["fingerprint"],
+            marker["model"],
+            marker["epoch"],
+            marker["job_id"],
+            marker["call_id"],
         )
         != (
-            attempt.native_funding, owner, fingerprint, attempt.model, ledger._PROCESS_EPOCH,
-            attempt.job_id or None, attempt.call_id or None,
+            attempt.native_funding,
+            owner,
+            fingerprint,
+            attempt.model,
+            ledger._PROCESS_EPOCH,
+            attempt.job_id or None,
+            attempt.call_id or None,
         )
     ):
         raise _ERROR("Original native claim identity changed.")
     if attempt.native_funding == "personal":
         if (
-            attempt.job_id or attempt.call_id
-            or marker["reserved_units"] is not None or marker["reserved_tokens"] is not None
+            attempt.job_id
+            or attempt.call_id
+            or marker["reserved_units"] is not None
+            or marker["reserved_tokens"] is not None
         ):
             raise _ERROR("Personal claim cannot own paid billing rows.")
         return marker, None, None
@@ -273,12 +307,20 @@ def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
         job is None
         or call is None
         or (
-            job["workspace_id"], job["idempotency_key"], job["process_epoch"],
-            job["job_kind"], job["project_id"], job["session_slot"],
+            job["workspace_id"],
+            job["idempotency_key"],
+            job["process_epoch"],
+            job["job_kind"],
+            job["project_id"],
+            job["session_slot"],
         )
         != (
-            workspace_id, "native:" + operation_id, ledger._PROCESS_EPOCH,
-            "auxiliary", workspace_scope_key(workspace_id), 0,
+            workspace_id,
+            "native:" + operation_id,
+            ledger._PROCESS_EPOCH,
+            "auxiliary",
+            workspace_scope_key(workspace_id),
+            0,
         )
         or job["project_relpath"] != "."
         or (call["workspace_id"], call["session_id"]) != (workspace_id, attempt.job_id)
@@ -300,7 +342,10 @@ def _closed_projection_matches(
 ) -> bool:
     """Verify saved receipt and financial projection without repricing."""
     raw = marker["usage_json"]
-    if not isinstance(raw, str) or hashlib.sha256(raw.encode()).hexdigest() != marker["receipt_sha"]:
+    if (
+        not isinstance(raw, str)
+        or hashlib.sha256(raw.encode()).hexdigest() != marker["receipt_sha"]
+    ):
         return False
     try:
         state, incoming, outgoing, amount, cached = json.loads(raw)
@@ -310,8 +355,10 @@ def _closed_projection_matches(
         return False
     if state in ("usage_reported", "usage_estimated"):
         if (
-            type(incoming) is not int or incoming < 0
-            or type(outgoing) is not int or outgoing < 0
+            type(incoming) is not int
+            or incoming < 0
+            or type(outgoing) is not int
+            or outgoing < 0
             or (cached is not None and (type(cached) is not int or not 0 <= cached <= incoming))
         ):
             return False
@@ -327,18 +374,23 @@ def _closed_projection_matches(
         if type(amount) not in (int, float) or amount < 0:
             return False
         return (
-            call["input_tokens"], call["output_tokens"], call["token_reservation"],
+            call["input_tokens"],
+            call["output_tokens"],
+            call["token_reservation"],
             call["amount_usd"],
         ) == (incoming, outgoing, incoming + outgoing, amount)
     if state == "unknown":
         return (
-            call["input_tokens"] is None and call["output_tokens"] is None
+            call["input_tokens"] is None
+            and call["output_tokens"] is None
             and call["token_reservation"] == marker["reserved_tokens"]
             and ledger._usd_units(call["amount_usd"]) == marker["reserved_units"]
         )
     return state == "not_dispatched" and (
-        call["input_tokens"] is None and call["output_tokens"] is None
-        and call["token_reservation"] == 0 and call["amount_usd"] == 0
+        call["input_tokens"] is None
+        and call["output_tokens"] is None
+        and call["token_reservation"] == 0
+        and call["amount_usd"] == 0
     )
 
 
@@ -391,9 +443,13 @@ def _close(
             "UPDATE calls SET status=?,amount_usd=?,token_reservation=?,input_tokens=?,"
             "output_tokens=?,updated_at=? WHERE call_id=?",
             (
-                state, amount if known else 0 if unsent else call["amount_usd"],
-                token_hold, input_tokens if known else None, output_tokens if known else None,
-                now, attempt.call_id,
+                state,
+                amount if known else 0 if unsent else call["amount_usd"],
+                token_hold,
+                input_tokens if known else None,
+                output_tokens if known else None,
+                now,
+                attempt.call_id,
             ),
         )
         db.execute(
@@ -431,7 +487,8 @@ def settle_native_workspace(
         and output_tokens >= 0
         and (
             cached_input_tokens is None
-            or type(cached_input_tokens) is int and 0 <= cached_input_tokens <= input_tokens
+            or type(cached_input_tokens) is int
+            and 0 <= cached_input_tokens <= input_tokens
         )
         and (personal or estimated_cost_usd is not None)
     )
@@ -442,12 +499,18 @@ def settle_native_workspace(
         elif not personal:
             assert estimated_cost_usd is not None
             ledger._usd_units(estimated_cost_usd)
-    state: NativeState = ("usage_reported" if personal else "usage_estimated") if known else "unknown"
+    state: NativeState = (
+        ("usage_reported" if personal else "usage_estimated") if known else "unknown"
+    )
     with ledger._transaction() as db:
         _close(
-            db, attempt, state,
-            input_tokens if known else None, output_tokens if known else None,
-            estimated_cost_usd if known else None, cached_input_tokens if known else None,
+            db,
+            attempt,
+            state,
+            input_tokens if known else None,
+            output_tokens if known else None,
+            estimated_cost_usd if known else None,
+            cached_input_tokens if known else None,
         )
 
 

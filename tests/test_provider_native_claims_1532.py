@@ -30,15 +30,24 @@ class NativeClaimsTests(unittest.TestCase):
         self.auth = sqlite3.connect(":memory:")
         self.addCleanup(self.auth.close)
         self.auth.execute("BEGIN IMMEDIATE")
-        self.live = FencedRole(cloud_auth.Principal("owner", "owner@example.invalid", "member"), self.auth)
+        self.live = FencedRole(
+            cloud_auth.Principal("owner", "owner@example.invalid", "member"), self.auth
+        )
         workspace = cloud_workspaces.Workspace(
             "workspace", "hash", Path(directory.name), "owner@example.invalid", "owner"
         )
         self.quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 200, None, True)
         scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
         self.selected = SelectedProvider(
-            "connection", "chatgpt_sponsored", "openai", "model", "high", scope,
-            "1", "1", "chatgpt",
+            "connection",
+            "chatgpt_sponsored",
+            "openai",
+            "model",
+            "high",
+            scope,
+            "1",
+            "1",
+            "chatgpt",
         )
         self.payload = {"model": "model", "instructions": "fixture", "input": "fixture"}
         for mock in (
@@ -51,7 +60,9 @@ class NativeClaimsTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def claim(self, operation, selected=None, *, workspace_id="workspace", resource_id="conversation"):
+    def claim(
+        self, operation, selected=None, *, workspace_id="workspace", resource_id="conversation"
+    ):
         with patch(
             "sigma.provider_native_claims.locked_job_quota", return_value=self.quota
         ) as quota:
@@ -66,7 +77,8 @@ class NativeClaimsTests(unittest.TestCase):
                 ),
             )
             quota.assert_called_once_with(
-                self.live, "owner",
+                self.live,
+                "owner",
                 "personal" if selected is not None and selected.kind == "chatgpt" else "sponsored",
             )
             return attempt
@@ -74,7 +86,8 @@ class NativeClaimsTests(unittest.TestCase):
     def calls(self):
         with cloud_research._transaction() as db:
             return [
-                tuple(row) for row in db.execute(
+                tuple(row)
+                for row in db.execute(
                     "SELECT status,amount_usd,token_reservation FROM calls ORDER BY created_at"
                 )
             ]
@@ -96,11 +109,15 @@ class NativeClaimsTests(unittest.TestCase):
         with self.assertRaises(cloud_research.CloudResearchUnavailable):
             self.claim(str(uuid4()))
         for _ in range(2):
-            settle_native_workspace(second, input_tokens=12, output_tokens=3, estimated_cost_usd=0.02)
+            settle_native_workspace(
+                second, input_tokens=12, output_tokens=3, estimated_cost_usd=0.02
+            )
         finish_native_workspace(second)
         self.assertEqual(self.calls(), [("unknown", 0.1, 100), ("usage_estimated", 0.02, 15)])
         with self.assertRaises(cloud_research.CloudResearchUnavailable):
-            settle_native_workspace(second, input_tokens=1, output_tokens=1, estimated_cost_usd=0.01)
+            settle_native_workspace(
+                second, input_tokens=1, output_tokens=1, estimated_cost_usd=0.01
+            )
 
     def test_personal_has_no_sponsored_liability_and_registered_collision_denied(self):
         personal = replace(self.selected, kind="chatgpt")
