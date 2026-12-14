@@ -23,3 +23,7 @@ POKE | Y | NOW
 Review exact R bb00fae1cdee0066880cc6348d6d6e4f265cd7a2 test successor and C b04567b3914430f63ef1b701429d3566898f018f, with M 87b21776. Your aggregate finding corrected. Focus remaining native dispatch feasibility and verified transport claim boundary, frozen effective budget producer/consumer contract from C /10, and prepare exact file-level integration plan for R/C overlapping provider_registration.py and provider_resolver.py. Read-only, no repeat audit of unchanged gaps; review new R/C successor as available during this turn.
 No discretionary CI, paid calls or merge. Report exact head and actual evidence on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/12 — CONTINUE
+Review C 54002de2, R 13eee04c, M fc770576 exact successors: effective cap consumer/idempotent paths, receipt consistency, native claim progress; review C rekeyed proof successor when available. Update integration plan only for actual changed overlaps. Scoped acceptance or concrete new issue, not repeat audit. Read-only. Prior scope and narrow authorization persist. No discretionary CI, paid calls or merge. Exact evidence on #1535.
+POKE | Y | NOW
