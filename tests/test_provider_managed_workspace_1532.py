@@ -735,9 +735,13 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(workspace_inference_ingress, "execute", new_callable=AsyncMock)
             )
             for patcher in (
-                patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+                patch.object(
+                    api, "_provider_execution_context", return_value=(registration, browser)
+                ),
                 patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
-                patch.object(registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()),
+                patch.object(
+                    registration.store, "dispatch_fence", side_effect=lambda *args: nullcontext()
+                ),
                 patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
                 patch.object(
                     provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
@@ -749,24 +753,36 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(provider_native_claims, "verified_workspace", return_value=workspace),
                 patch.object(provider_native_claims, "role_fence", return_value=nullcontext(live)),
                 patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
-                patch.object(provider_workspace_operations, "verified_workspace", return_value=workspace),
-                patch.object(provider_workspace_operations, "role_fence", return_value=nullcontext(live)),
-                patch.object(workspace_inference_ingress, "verified_workspace", return_value=workspace),
+                patch.object(
+                    provider_workspace_operations, "verified_workspace", return_value=workspace
+                ),
+                patch.object(
+                    provider_workspace_operations, "role_fence", return_value=nullcontext(live)
+                ),
+                patch.object(
+                    workspace_inference_ingress, "verified_workspace", return_value=workspace
+                ),
                 patch.object(cloud_research, "_database", return_value=database),
-                patch.object(cloud_research, "standalone_call_reservation", return_value=(0.1, 100)),
+                patch.object(
+                    cloud_research, "standalone_call_reservation", return_value=(0.1, 100)
+                ),
                 patch.object(research_sessions, "_estimate_cost", return_value=0.02),
                 patch.object(login_activity, "require_execution_access"),
                 patch.object(chat.httpx, "AsyncClient", side_effect=provider_client),
                 patch.object(chat, "completed", return_value=raw),
                 patch.object(
-                    chat, "models", return_value={
+                    chat,
+                    "models",
+                    return_value={
                         "connection": {"status": "connected"},
                         "models": [{"id": model, "availability": "available"}],
                     },
                 ),
                 patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
                 patch.object(
-                    cloud_research, "start_provider_attempt", side_effect=AssertionError("legacy reserve")
+                    cloud_research,
+                    "start_provider_attempt",
+                    side_effect=AssertionError("legacy reserve"),
                 ),
             ):
                 stack.enter_context(patcher)
@@ -870,8 +886,17 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             model,
             native_funding="sponsored",
             native_project_claim=cloud_research.NativeProjectClaimIdentity(
-                "job", "call", workspace.workspace_id, browser.owner, "project", "fixture",
-                "epoch", "a" * 64, 100, 100, False,
+                "job",
+                "call",
+                workspace.workspace_id,
+                browser.owner,
+                "project",
+                "fixture",
+                "epoch",
+                "a" * 64,
+                100,
+                100,
+                False,
             ),
         )
         claim = Mock(side_effect=[None, sponsored_attempt])
@@ -935,9 +960,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(api, "inspect_project", return_value=view),
                 patch.object(projects, "inspect_project", return_value=view),
                 patch.object(paper_preview_markdown, "inspect_project", return_value=view),
-                patch.object(
-                    paper_preview_markdown, "_source", return_value=({}, "Fixture body")
-                ),
+                patch.object(paper_preview_markdown, "_source", return_value=({}, "Fixture body")),
                 patch.object(cloud_auth, "config", return_value=SimpleNamespace(local=True)),
                 patch.object(provider_openai_authority, "credential_fence", side_effect=writer),
                 patch.object(
@@ -948,7 +971,8 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     provider_workspace_operations, "verified_workspace", return_value=workspace
                 ),
                 patch.object(
-                    provider_lifecycle, "locked_job_quota",
+                    provider_lifecycle,
+                    "locked_job_quota",
                     return_value=SimpleNamespace(workspace=workspace),
                 ),
                 patch.object(provider_lifecycle, "role_fence", return_value=nullcontext(live)),
@@ -957,11 +981,13 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.object(provider_project_fence, "execution_locator", return_value="fixture"),
                 patch.object(
-                    provider_project_fence, "project_admission_fence",
+                    provider_project_fence,
+                    "project_admission_fence",
                     side_effect=lambda *args: nullcontext(),
                 ),
                 patch.object(
-                    proposals, "models",
+                    proposals,
+                    "models",
                     return_value={
                         "connection": {"status": "connected", "mode": "chatgpt", "guidance": ""},
                         "models": [{"id": model, "availability": "available"}],
@@ -970,11 +996,13 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(login_activity, "require_execution_access"),
                 patch.object(papers, "completed", return_value=raw),
                 patch.object(
-                    papers.httpx, "AsyncClient",
+                    papers.httpx,
+                    "AsyncClient",
                     side_effect=lambda **kwargs: client_type(transport=httpx.MockTransport(send)),
                 ),
                 patch.object(
-                    cloud_research, "start_provider_attempt",
+                    cloud_research,
+                    "start_provider_attempt",
                     side_effect=AssertionError("ambient allowance"),
                 ),
             ):

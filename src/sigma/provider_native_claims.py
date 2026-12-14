@@ -1140,3 +1140,119 @@ def complete_native_domain(
             return result
     except (sqlite3.Error, ledger.CloudResearchUnavailable, ValueError, TypeError) as exc:
         raise ProjectError("Native domain publication could not be verified.") from exc
+
+
+def require_native_session_reservation(
+    live: FencedRole, selected: SelectedProvider, session_id: str, call_id: str
+) -> None:
+    """Check the original legacy Session reservation immediately before send.
+
+    The caller holds the actual credential/project/role/selection fences.
+    The existing exclusive Session worker owns dispatch and settlement.
+    This is a read-only allowance check, not a new claim or hard wire bound.
+    """
+    proof = current_project_admission()
+    owner = live.principal.subject
+    if (
+        not session_id
+        or not call_id
+        or proof is None
+        or proof.execution.kind != "session"
+        or proof.execution.run_id != session_id
+        or proof.owner != owner
+        or not proof.locator
+        or not live.database.in_transaction
+        or selected.scope.owner != owner
+        or selected.scope.connection_id != selected.connection_id
+        or selected.family != "openai"
+        or selected.scope.family != "openai"
+        or selected.transport_mode != "chatgpt"
+        or selected.kind not in ("chatgpt", "chatgpt_sponsored")
+        or not selected.scope.authorization_generation
+    ):
+        raise ProjectError("Verified native Session reservation changed.")
+    funding = "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
+    quota = locked_job_quota(live, owner, funding)
+    if quota.workspace.workspace_id != proof.workspace_id:
+        raise ProjectError("Verified native Session workspace changed.")
+    try:
+        path = ledger._database()
+        if not path.exists():
+            if funding == "personal":
+                return
+            raise _ERROR("Original Sponsored Session reservation unavailable.")
+        uri = path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            if (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='admitted_research_jobs_v1'"
+                ).fetchone()
+                and db.execute(
+                    "SELECT 1 FROM admitted_research_jobs_v1 WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+            ):
+                raise _ERROR("Original Session requires bounded execution authority.")
+            job = db.execute("SELECT * FROM jobs WHERE session_id=?", (session_id,)).fetchone()
+            call = db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone()
+            if job is not None and (
+                job["workspace_id"],
+                job["project_id"],
+                job["project_relpath"],
+                job["job_kind"],
+            ) != (proof.workspace_id, proof.project_id, proof.locator, "research"):
+                raise _ERROR("Original native Session job identity changed.")
+            # Personal calls have no paid reservation. Earlier Sponsored
+            # history may still exist, but never pay for a fresh Personal call.
+            if funding == "personal":
+                if call is not None:
+                    raise _ERROR("Personal Session call conflicts with paid evidence.")
+                if job is not None and db.execute(
+                    "SELECT 1 FROM calls WHERE session_id=? AND status='reserved' LIMIT 1",
+                    (session_id,),
+                ).fetchone():
+                    raise _ERROR("Original Sponsored reservation requires reconciliation.")
+                return
+            if (
+                job is None
+                or call is None
+                or job["status"] != "running"
+                or job["process_epoch"] != ledger._PROCESS_EPOCH
+                or (call["workspace_id"], call["session_id"], call["status"])
+                != (proof.workspace_id, session_id, "reserved")
+                or call["input_tokens"] is not None
+                or call["output_tokens"] is not None
+                or type(call["token_reservation"]) is not int
+                or call["token_reservation"] <= 0
+                or ledger._usd_units(call["amount_usd"]) <= 0
+                or ledger._usd_units(call["maximum_liability_usd"])
+                < ledger._usd_units(call["amount_usd"])
+                or bool(call["global_cap_exempt"]) != quota.global_cap_exempt
+            ):
+                raise _ERROR("Original Sponsored Session reservation unavailable.")
+            ledger._reject_claimed_provider_call(db, call_id)
+            global_cap, user_cap = quota.global_cap_units, quota.user_cap_units
+            if (
+                type(global_cap) is not int
+                or type(user_cap) is not int
+                or (
+                    not quota.global_cap_exempt
+                    and ledger._global_call_amount_units_for_window(
+                        db, quota.global_window_start, include_exempt=quota.include_exempt
+                    )
+                    > global_cap
+                )
+                or (
+                    not quota.unlimited_admin
+                    and (
+                        ledger._user_call_amount_units(db, proof.workspace_id) > user_cap
+                        or ledger._user_call_tokens(db, proof.workspace_id) > quota.user_token_budget
+                    )
+                )
+            ):
+                raise _ERROR("Original Sponsored Session allowance exhausted.")
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        raise _ERROR("Original native Session reservation could not be verified.") from exc
