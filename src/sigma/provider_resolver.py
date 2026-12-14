@@ -72,6 +72,7 @@ class AttemptRequest:
     execution: ExecutionIdentity | None = None
     attempt_id: str | None = None
     workspace_job: WorkspaceJob | None = None
+    cumulative_input_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -525,4 +526,5 @@ def reviewed_policy(
         True,
         request.cost_scope,
         browser.generation,
+        cumulative_input_limit=request.cumulative_input_limit,
     )

@@ -109,6 +109,60 @@ class AdmissionTests(unittest.TestCase):
             effort="high",
         )
 
+    def test_cumulative_input_serializes_claims_and_retains_unknown_hold(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        policy = replace(self.policy, cumulative_input_limit=150)
+        bindings = (self.binding, replace(self.binding, attempt_id="competing"))
+        barrier = Barrier(2)
+
+        def claim(binding):
+            barrier.wait(timeout=5)
+            try:
+                reserve_intent(self.wire(binding), binding.attempt_id, policy)
+            except cloud_research.CloudResearchUnavailable as exc:
+                self.assertIn("cumulative input cap", str(exc))
+                return None
+            return binding
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = [binding for binding in pool.map(claim, bindings) if binding is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        loser = next(binding for binding in bindings if binding != winner)
+        finish_intent(winner, AttemptReceipt("unknown"), winner.attempt_id)
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "cumulative input cap"
+        ):
+            reserve_intent(self.wire(loser), loser.attempt_id, policy)
+
+        # Each attempt reopens the database; omitting or changing a saved cap fails.
+        for new_limit in (None, 151):
+            with self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "explicit reconciliation"
+            ):
+                reserve_intent(
+                    self.wire(loser),
+                    loser.attempt_id,
+                    replace(policy, cumulative_input_limit=new_limit),
+                )
+        finish_intent(
+            winner,
+            AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200),
+            winner.attempt_id,
+        )
+        reserve_intent(self.wire(loser), loser.attempt_id, policy)
+        self.assertEqual(self.rows(loser.attempt_id)[0]["state"], "intent")
+
+    def test_cumulative_input_rejects_retroactive_caps(self):
+        reserve_intent(self.wire(), "original", self.policy)
+        second = replace(self.binding, attempt_id="second")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "no verified"):
+            reserve_intent(
+                self.wire(second), "second", replace(self.policy, cumulative_input_limit=200)
+            )
+
     def test_legacy_binding_digest_and_explicit_sponsor_mode(self):
         legacy = asdict(self.binding)
         self.assertIsNone(legacy.pop("openai_mode"))
