@@ -370,6 +370,8 @@ def reserve_native_auxiliary_attempt(
     ).hexdigest()
     try:
         with ledger._transaction() as db:
+            from sigma.provider_admission import _schema as admission_schema
+            admission_schema(db)
             _native_auxiliary_schema(db)
             marker = db.execute(
                 "SELECT a.owner,a.workspace_id,a.project_id,a.locator,a.operation_id,a.kind,"
