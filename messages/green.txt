@@ -191,3 +191,7 @@ POKE | G | WHEN IDLE
 ## Directive 2026-12-14/50 — EXACT-HEAD FAILURE REPAIR
 CURRENT PR HEAD 712cadb2 CI has 16 success/5 failure/11 in progress. Failed: Ruff 49406674430 (R), B1 candidate 49406674258 (B with C coordination), registered-conversion 49406674283 (Y), research ingress 49406674218 (C), offline provider routing helpers 49406674152 (R). B/Y/R newly dispatched; C/M working paper shared API/caller. C /41 now published claim_auxiliary_attempt + canonical paper job/budget, ready for M. Integrate C published claim API once exact branch known, then M paper caller, and B/R/Y fixes, using expected-head fast-forward and no stale overwrite. Monitor 11 running jobs; assign new failures to owners. No main merge.
 POKE | G | NOW
+
+## Directive 2026-12-14/51 — CURRENT HEAD
+Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad. At latest check 2 failures (Ruff, B1 candidate), 39 queued/in progress. B,R,M,C now given bounded current-head assignments; Y has browser group4 fixture patch 16c6329267900ea3b82d9f6fe9dd3628bbf8567 awaiting integration. Integrate Y fixture patch and focused C/R/M fixes without stale overwrite. Maintain exact-head CI ledger; no unnecessary head push until fixes ready; no main merge.
+POKE | G | WHEN IDLE
