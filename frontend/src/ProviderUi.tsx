@@ -29,7 +29,7 @@ export type ProviderUiTransport = {
   cancelGemini: (id: string, kind?: 'attempt' | 'pending') => Promise<void>;
   disconnectGemini: (connectionId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
   catalog: (connectionId: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Catalog>;
-  saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Catalog>;
+  saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal, slot?: PMTSlot, selectionRevision?: string) => Promise<Catalog>;
 };
 
 function safeChooserUrl(value: string): string | null {
@@ -547,7 +547,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   }
   async function resetDraft(next: ProviderKind, active: boolean) {
     if (slot === 'primary' ? isUnchangedProviderDraft(inventoryRef.current, enabled, kind, next, active)
-      : active === enabled && (!active || next === kind)) return;
+      : active === enabled && (active ? next === kind : !inventoryRef.current.secondary?.configured)) return;
     if (committing.current || cancelling.current || !writable) return;
     if (active && next === 'gemini' && !allowGemini) {
       // A previously saved unsupported choice is not consent to switch payer.
@@ -719,8 +719,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       || !modelChoices.includes(model) || !model.efforts.some(e => e.id === thinking)) return;
     if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking) return;
     setCostPending(null);
-    await applySelection(async (_revision, signal) => {
-      const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot);
+    await applySelection(async (revision, signal) => {
+      const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot, revision);
       if (next.connection_id !== savedConnectionId) throw new Error('Unexpected catalog connection');
       return transport.inventory(signal);
     });

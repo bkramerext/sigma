@@ -253,10 +253,11 @@ return {
   async catalog(connectionId, signal, slot = 'primary') {
     return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models' + slotQuery(slot), signal), connectionId);
   },
-  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary') {
+  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary', selectionRevision) {
     const path = 'providers/' + encodeURIComponent(connectionId);
     await journal.execute('providers', path + '/preferences', {
       expected_revision: revision, model_id: modelId, thinking_id: thinkingId, ...slotBody(slot),
+      ...(selectionRevision ? {expected_selection_revision: selectionRevision} : {}),
     }, signal, 'PUT');
     try { return catalogValue(await request(path + '/models' + slotQuery(slot), signal), connectionId); }
     catch { throw new OperationAppliedReadUnavailable(); }

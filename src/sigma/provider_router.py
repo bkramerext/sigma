@@ -46,6 +46,7 @@ class PreferenceBody(BaseModel):
     model_id: str = Field(min_length=1, max_length=512)
     thinking_id: str = Field(min_length=1, max_length=128)
     slot: PMTSlot = "primary"
+    expected_selection_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class SwapBody(BaseModel):
@@ -563,6 +564,7 @@ def make_provider_router(
                     capability=pair[0],
                     evidence=pair[1],
                     slot=body.slot,
+                    expected_selection_revision=body.expected_selection_revision,
                 )
             except ValueError:
                 raise HTTPException(400, "Conflicting operation identity.") from None

@@ -398,6 +398,7 @@ class ProviderSettings:
         model_selection_enabled: bool = True,
         staged_binding: str | None = None,
         slot: PMTSlot = "primary",
+        expected_selection_revision: str | None = None,
     ) -> dict:
         """Atomic settings change + receipt, not a network operation.
 
@@ -407,7 +408,7 @@ class ProviderSettings:
         """
         for value in (owner, session_generation, operation_id, expected_revision):
             _identifier(value)
-        for optional in (connection_id, model_id, thinking_id):
+        for optional in (connection_id, model_id, thinking_id, expected_selection_revision):
             if optional is not None:
                 _identifier(optional)
         if action not in ("select", "preference"):
@@ -419,6 +420,10 @@ class ProviderSettings:
         # Preserve old Primary operation receipts across schema migration.
         if slot != "primary":
             payload.extend(("slot", slot))
+        if expected_selection_revision is not None:
+            if action != "preference":
+                raise ValueError("Selection revision is only valid for a preference mutation")
+            payload.extend(("selection_revision", expected_selection_revision))
         if not model_selection_enabled:
             payload.append(False)
         if staged_binding is not None:
@@ -537,7 +542,14 @@ class ProviderSettings:
                 except ValueError:
                     error = "preference_unavailable"
                 current_pref = self._preference(db, owner, connection_id, slot)
-                if current_pref.revision != expected_revision:
+                selected = self._selection(db, owner, slot)
+                if current_pref.revision != expected_revision or (
+                    expected_selection_revision is not None
+                    and (
+                        selected.revision != expected_selection_revision
+                        or selected.requested != connection_id
+                    )
+                ):
                     error = "stale_revision"
                 if error is None:
                     revision = self._save_preference(
