@@ -4972,7 +4972,7 @@ def _replay_workspace_result(
         resource_id=resource_id,
         semantic_input=semantic_input,
     )
-    if kind == "chat_turn":
+    if kind in ("chat_turn", "chat_supervisor"):
         from sigma.provider_native_claims import replay_native_workspace
 
         # Native history is independent of today's selected payer and the
@@ -5154,24 +5154,69 @@ async def chat_supervisor_view(body: ChatSupervisorRequest, request: Request):
         )
         if previous is not None:
             return JSONResponse(previous, headers={"Cache-Control": "no-store"})
-        selected = await workspace_inference_ingress.selection(
-            *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
-        )
+        claim_port = getattr(request.app.state, "managed_native_workspace_claim", None)
+        registration, browser = context
+        if claim_port is not None:
+            if (
+                not callable(claim_port)
+                or getattr(request.app.state, "local_provider_connector", False) is not True
+                or not cloud_auth.config().local
+            ):
+                raise HTTPException(503, "Managed native claim authority is unavailable.")
+            selected = await registration.managed_launch_selection(browser)
+            if (selected.connection_id, selected.model, selected.effort) != (
+                body.expected_binding,
+                body.model,
+                body.reasoning_effort,
+            ):
+                raise ProjectError("Workspace provider selection changed.")
+        else:
+            selected = await workspace_inference_ingress.selection(
+                *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+            )
         assert body.operation_id is not None
-        result = await workspace_inference_ingress.execute(
-            request,
-            *context,
-            selected,
-            kind="chat_supervisor",
-            operation_id=body.operation_id,
-            resource_id=str(UUID(body.conversation_id)),
-            semantic_input=body.model_dump(),
-            speaker="supervisor",
-            messages=[item.model_dump() for item in body.messages],
-            research_objective=body.research_objective,
-            supervisor_latched=body.milestone_latched,
-            publish=chat_supervisor.parse_assessment,
-        )
+        operation_id = body.operation_id
+        resource_id = str(UUID(body.conversation_id))
+        semantic_input = body.model_dump()
+        messages = [item.model_dump() for item in body.messages]
+
+        async def registered_handler() -> dict[str, Any]:
+            return await workspace_inference_ingress.execute(
+                request,
+                registration,
+                browser,
+                selected,
+                kind="chat_supervisor",
+                operation_id=operation_id,
+                resource_id=resource_id,
+                semantic_input=semantic_input,
+                speaker="supervisor",
+                messages=messages,
+                research_objective=body.research_objective,
+                supervisor_latched=body.milestone_latched,
+                publish=chat_supervisor.parse_assessment,
+            )
+
+        if claim_port is not None:
+            result = await registration.managed_workspace_domain(
+                browser,
+                selected,
+                operation=workspace_inference_ingress.operation_intent(
+                    browser,
+                    kind="chat_supervisor",
+                    operation_id=operation_id,
+                    resource_id=resource_id,
+                    semantic_input=semantic_input,
+                ),
+                speaker="supervisor",
+                messages=messages,
+                research_objective=body.research_objective,
+                supervisor_latched=body.milestone_latched,
+                native_claim=cast("NativeWorkspaceClaim", claim_port),
+                registered_handler=registered_handler,
+            )
+        else:
+            result = await registered_handler()
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     config = await chat.configuration()
     if not config["available"]:
