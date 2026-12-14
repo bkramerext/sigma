@@ -180,7 +180,23 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
     cached = _count(usage, "cachedContentTokenCount")
     outgoing = candidates + reasoning if candidates is not None and reasoning is not None else None
     total = _count(usage, "totalTokenCount")
+    tool_tokens = _count(usage, "toolUsePromptTokenCount")
+    tool_details = usage.get("toolUsePromptTokensDetails", [])
     cache_details = usage.get("cacheTokensDetails", [])
+    # Vertex's documented total includes prompt, candidate, thought and
+    # tool-result input tokens. Our reviewed wire admits no tools. A complete
+    # total can establish inclusive output even when one output child is
+    # omitted; do not invent a reasoning child count.
+    if (
+        outgoing is None
+        and incoming is not None
+        and total is not None
+        and (candidates is not None or reasoning is not None)
+        and tool_tokens in (None, 0)
+        and not tool_details
+        and total >= incoming
+    ):
+        outgoing = total - incoming
     invalid = (
         any(
             _invalid_count(usage, key)
@@ -190,10 +206,18 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
                 "thoughtsTokenCount",
                 "cachedContentTokenCount",
                 "totalTokenCount",
+                "toolUsePromptTokenCount",
             )
         )
         or (cached is not None and incoming is not None and cached > incoming)
         or ("usageMetadata" in raw and not isinstance(raw["usageMetadata"], Mapping))
+        # Tool input is outside the reviewed ordinary text tariff.
+        or tool_tokens not in (None, 0)
+        or not isinstance(tool_details, list)
+        or bool(tool_details)
+        or (total is not None and incoming is not None and total < incoming)
+        or (candidates is not None and outgoing is not None and candidates > outgoing)
+        or (reasoning is not None and outgoing is not None and reasoning > outgoing)
         or (
             cached is None
             and (

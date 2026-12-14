@@ -74,6 +74,9 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
         optimization = optimization if optimization is not None else OptimizationConfig()
         fixture = make_gemini_fixture()
         fixture.bounded_first_call = ordinary
+        if ordinary:
+            fixture.selected_model = "gemini-3.7-flash"
+            fixture.selected_effort = "low"
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.google.tmp.cleanup)
@@ -229,6 +232,10 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     "thoughtsTokenCount": 0,
                     "cachedContentTokenCount": 0,
                 }
+                if ordinary:
+                    self.assertEqual(binding.model, fixture.selected_model)
+                    self.assertEqual(binding.effort, fixture.selected_effort)
+                    del usage["cachedContentTokenCount"]
                 if unknown_vertex and routes[binding.attempt_id].role == "skeptic":
                     # Terminal scientific delivery, incomplete billable categories.
                     # Keep the original conservative liability, not a zero charge.
@@ -278,7 +285,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     "operation_id": str(uuid4()),
                     "expected_revision": catalog.json()["revision"],
                     "model_id": model,
-                    "thinking_id": "high",
+                    "thinking_id": fixture.selected_effort if connection == vertex else "high",
                 },
             )
             self.assertEqual(preference.status_code, 200, preference.text)
@@ -322,7 +329,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     run_id = started.json()["id"]
                     task = rs._tasks[run_id]
                     await asyncio.wait_for(ready.wait(), timeout=15)
-                    await select(client, vertex, "gemini-3.5-flash")
+                    await select(client, vertex, fixture.selected_model)
                     proceed.set()
                     await asyncio.wait_for(restart.wait(), timeout=30)
                     control = f"{url}/{run_id}/control"

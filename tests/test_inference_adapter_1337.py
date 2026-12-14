@@ -94,6 +94,28 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(usage.cached_input_tokens)
         self.assertTrue(usage.invalid)
 
+    def test_vertex_inclusive_output_from_complete_tool_free_total(self):
+        metadata = {
+            "promptTokenCount": 119,
+            "candidatesTokenCount": 30,
+            "totalTokenCount": 149,
+            "cachedContentTokenCount": 0,
+        }
+        self.assertEqual(
+            vertex_usage({"usageMetadata": metadata}), UsageObservation(119, 30, 0, None)
+        )
+        for extra in (
+            {"totalTokenCount": 120},
+            {"totalTokenCount": 118},
+            {"toolUsePromptTokenCount": 3},
+            {"toolUsePromptTokenCount": None},
+            {"toolUsePromptTokensDetails": [{"modality": "TEXT", "tokenCount": 3}]},
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(vertex_usage({"usageMetadata": {**metadata, **extra}}).invalid)
+        del metadata["totalTokenCount"]
+        self.assertIsNone(vertex_usage({"usageMetadata": metadata}).output_tokens)
+
     async def test_wrong_lease_and_forged_wire(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()

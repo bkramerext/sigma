@@ -321,6 +321,9 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
 class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_preview_http(self):
         fixture = gemini_fixture.make_gemini_fixture()
+        fixture.bounded_first_call = True
+        fixture.selected_model = "gemini-3.7-flash"
+        fixture.selected_effort = "low"
         environment = dict(os.environ)
         try:
             await fixture.asyncSetUp()
@@ -364,7 +367,11 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
 
                 async def handler(request):
                     digest = hashlib.sha256(request.content).hexdigest()
-                    self.assertIn((binding.attempt_id, digest), fixture.entitlements)
+                    self.assertEqual(fixture.entitlements, [])
+                    self.assertGreater(fixture.iam_checks, fixture.native_iam_checks)
+                    fixture.native_iam_checks = fixture.iam_checks
+                    self.assertEqual(binding.model, fixture.selected_model)
+                    self.assertEqual(binding.effort, fixture.selected_effort)
                     self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                     with cloud_research._transaction() as db:
                         row = db.execute(
@@ -392,7 +399,6 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                                 "promptTokenCount": 100,
                                 "candidatesTokenCount": 50,
                                 "thoughtsTokenCount": 0,
-                                "cachedContentTokenCount": 0,
                                 "totalTokenCount": 150,
                             },
                         },
@@ -462,7 +468,7 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 rows = db.execute(
                     "SELECT a.operation_id,j.status,p.state,p.funding,"
-                    "r.input_tokens,r.output_tokens "
+                    "r.input_tokens,r.output_tokens,r.cached_input_tokens,p.charged_units "
                     "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON j.session_id=a.job_id "
                     "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
                     "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
@@ -473,7 +479,10 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(rows), 2)
                 for row in rows:
                     self.assertEqual(
-                        tuple(row)[1:], ("terminal", "settled", "google_project", 100, 50)
+                        tuple(row)[1:7], ("terminal", "settled", "google_project", 100, 50, None)
+                    )
+                    self.assertEqual(
+                        row[7], cloud_research._money_units(Decimal("0.000525"), upward=True)
                     )
         finally:
             try:
