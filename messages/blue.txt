@@ -90,3 +90,8 @@ POKE | B | NOW
 From 8708e8ac18b020b6fa6eed4e530c5c270994e8da, fix actual Ruff 151970389393 provider_managed_legacy.py:279 exact format hunk on fix/1532-blue-activation. Review actual seventh/eighth admission logs and report specific release failures; coordinate R startup test coverage, no duplicate architecture audit.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | B | NOW
+
+## Directive 2026-12-14/29 — LAST IDENTIFIED ROUTE AND RELEASE ACCEPTANCE
+Ninth 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea: review actual CI and existing native route delta, especially exact conversion replay contract C/G, concrete release blockers only. Own nonoverlapping observed lint/type corrections if needed; coordinate owners first. Otherwise PARK.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | B | NOW
