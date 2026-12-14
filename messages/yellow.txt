@@ -27,3 +27,8 @@ POKE | Y | NOW
 ## Directive 2026-12-14/12 — CONTINUE
 Review C 54002de2, R 13eee04c, M fc770576 exact successors: effective cap consumer/idempotent paths, receipt consistency, native claim progress; review C rekeyed proof successor when available. Update integration plan only for actual changed overlaps. Scoped acceptance or concrete new issue, not repeat audit. Read-only. Prior scope and narrow authorization persist. No discretionary CI, paid calls or merge. Exact evidence on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/13 — CONTINUE
+Review C 5b65533245792161ee3f8639194c02d68e23d8c4 and R aeb19058224f1324374823ca5411b315374d3afb, paired M b6c018ee. Check minimized root proof, actual managed route classification/fences and production mount/callsite (do not equate selection helper with actual dispatch). Review latest M effective cap and pure historical read separation. Update overlaps as needed. Report scoped acceptance or concrete defects, not repeated findings. Read-only.
+Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
+POKE | Y | NOW
