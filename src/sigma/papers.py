@@ -12388,8 +12388,22 @@ async def _provider_structured(
         logging.getLogger("sigma.lifecycle").info(
             "paper.proofread_admission_start project_id=%s", project_id or "unknown"
         )
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
     route = await paper_inference.route_for(project_id, project_path_value, schema_name)
-    if route is None:
+    if native is not None and route is not None:
+        raise ProjectError("Managed native and registered paper authorities cannot be combined.")
+    if native is not None:
+        binding = await native.verify_context(binding)
+        if (
+            project_id != native.project_id
+            or project_path_value != native.path
+            or config.get("model") != native.selected.model
+            or config.get("reasoning_effort") != native.selected.effort
+        ):
+            raise ProjectError("Managed native paper intent changed.")
+    elif route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
         config = route.configuration(config)
@@ -12567,10 +12581,14 @@ async def _provider_structured(
         # SSE stream. Do not claim provider headers or reasoning were observed.
         if model_dispatch.uses_personal_worker(binding):
             transport_phase("Waiting for Personal scoring worker")
-        personal_raw = await model_dispatch.private_response_if_selected(
-            binding,
-            payload,
-            timeout_seconds=stage_timeout_seconds,
+        personal_raw = (
+            None
+            if native is not None
+            else await model_dispatch.private_response_if_selected(
+                binding,
+                payload,
+                timeout_seconds=stage_timeout_seconds,
+            )
         )
         if personal_raw is not None:
             raw = personal_raw
@@ -12579,7 +12597,11 @@ async def _provider_structured(
             if binding["mode"] == "chatgpt":
                 headers["Accept"] = "text/event-stream"
             transport_phase("Admitting scoring request")
-            if cloud_workspaces.enabled():
+            if native is not None:
+                attempt = await native.claim_project_attempt(
+                    binding, project_id, project_path_value, payload, max_output_tokens
+                )
+            elif cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
                     raise ProjectError("Sponsored cloud inference is not configured.")
                 attempt = cloud_research.start_provider_attempt(
