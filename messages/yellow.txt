@@ -123,3 +123,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/35 — #1510 INTEGRATION
 G now exclusively owns reader/transcript from actual M lifecycle 7ba963f5; R parked. Keep existing settings fixture at 151fb517. Prepare real browser fixture independent of production DTO where possible using actual saved step data already published; consume G exact projection once available, do not duplicate production work. If no independent executable work remains, PARK, no repeat poke.
 POKE | Y | NOW
+
+## Directive 2026-12-14/36 — #1510 CRITICAL PATH / CI
+Actual CI Ruff job 152045250238 failed in browser_checks/dual_pmt_assertions.py, dual_pmt_settings.py, dual_pmt_settings_fixture.py, dual_pmt_transcript.py. From exact draft #1538 head 326c5b5187f30c6e4bcb3ee847d53b1e9485cacc on isolated fix/1538-yellow-ci1 fix those exact lint/format issues only, preserve assertions and fixtures. Inspect actual browser job when terminal; no speculative changes or CI. Report exact head then PARK.
+POKE | Y | NOW
