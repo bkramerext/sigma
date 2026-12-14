@@ -704,7 +704,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         ):
             from research_sessions_part1 import investigation, skeptic, wait_for
 
-            view = projects.initialize_project(path, "Native session fixture", "Check a recurrence")
+            view = projects.initialize_project(
+                path, "Native session fixture", "Check a recurrence", research_mode="mathematical"
+            )
             strategy = projects.create_strategy(
                 path, "Saved approach", "Derive and check boundary conditions."
             ).project.strategies[0]
