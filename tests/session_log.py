@@ -2227,3 +2227,80 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+def test_versioned_brainstorm_reader_export_and_recorded_pmt():
+    from sigma.provider_pmt import PMT, format_pmt
+
+    pmt = PMT("openai", "gpt-6.2", "high", True)
+    expected = format_pmt(pmt)
+    message = "**Substantive idea.** Test the boundary case."
+    session = {
+        "steps": [
+            {
+                "id": "a",
+                "role": "investigator",
+                "status": "completed",
+                "cycle": 1,
+                "request_id": "r",
+                "brainstorm_message_version": 1,
+                "output": {"message": message},
+                "pmt": {
+                    "provider": pmt.provider,
+                    "model": pmt.model,
+                    "thinking": pmt.thinking,
+                    "sponsored": True,
+                },
+            },
+            {
+                "id": "b",
+                "role": "skeptic",
+                "status": "completed",
+                "cycle": 1,
+                "brainstorm_message_version": 1,
+                "output": {"message": "Alternative."},
+            },
+            {
+                "id": "old",
+                "role": "investigator",
+                "status": "completed",
+                "cycle": 2,
+                "output": {"message": "Historical structure."},
+            },
+        ]
+    }
+    rows = session_log.transcript_saved_steps(session)
+    assert rows[0]["text"] == message
+    assert rows[0]["brainstorm_message_version"] == 1
+    assert rows[0].get("pmt_label") == expected
+    assert "pmt_label" not in rows[1]
+    assert "brainstorm_message_version" not in rows[2]
+    assert "#### Message" in rows[2]["text"]
+    events = [
+        {
+            "seq": 1,
+            "type": "provider_request",
+            "request_id": "r",
+            "step_id": "a",
+            "role": "investigator",
+        },
+        {
+            "seq": 2,
+            "type": "provider_response",
+            "request_id": "r",
+            "step_id": "a",
+            "role": "investigator",
+            "response": {"output_text": json.dumps({"message": message})},
+        },
+    ]
+    export = session_log.transcript_markdown_export(events, [], {}, "Project", rows)
+    assert "### AI #1" in export
+    assert "### AI #2" in export
+    assert export.count(message) == 1
+    assert "Raw event #2" not in export
+    if expected is not None:
+        assert expected in export
+    conversion_sources: dict[int, str] = {}
+    session_log.transcript_markdown_export(
+        events, [], {}, "Project", rows, conversion_sources=conversion_sources
+    )
+    assert not conversion_sources
