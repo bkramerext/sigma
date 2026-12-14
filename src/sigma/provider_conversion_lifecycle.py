@@ -45,7 +45,7 @@ async def conversion_lifecycle(
     if budget.call_limit != 1:
         raise ProjectError("Registered text conversion requires a single-call budget.")
     resolver = registration._resolver(browser)
-    if await resolver.selection(project_id, path) != selected:
+    if await resolver.selection(project_id, path, task="text_conversion") != selected:
         raise ProjectError("text conversion provider selection changed.")
     funding = registration.funding_for(selected)
     execution = ExecutionIdentity("text_conversion", operation_id)
@@ -101,6 +101,7 @@ async def conversion_lifecycle(
                 budget.cost_scope,
                 execution,
                 attempt_id,
+                task="text_conversion",
             ),
             require_intent=require_intent,
             auxiliary_job=job,

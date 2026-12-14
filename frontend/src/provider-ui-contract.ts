@@ -1,14 +1,23 @@
 /** UI-facing logical contract; HTTP adapter belongs at the agreed API boundary. */
+export type PMTSlot = 'primary' | 'secondary';
+export type SecondarySelection = {
+  configured: boolean; requested_connection_id: string | null; effective_connection_id: string | null;
+  unavailable_reason: string | null;
+};
+export type PMTSwap = {
+  expected_revision: string; primary_connection_id: string; secondary_connection_id: string;
+  primary_preference_revision: string; secondary_preference_revision: string;
+};
 export type ProviderKind = 'chatgpt' | 'chatgpt_sponsored' | 'gemini';
 export type Connection = {
-  connection_id: string; provider: ProviderKind; account_label?: string; project_id?: string;
+  connection_id: string; provider: ProviderKind; account_label?: string; project_id?: string; sponsored?: boolean;
   availability: 'available' | 'unavailable' | 'temporarily_throttled';
 };
 export type Inventory = {
   provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit' | 'browse';
   explicit_selection?: true; model_selection_enabled?: boolean; personal_staging_available?: boolean;
   requested_connection_id: string | null; effective_connection_id: string | null;
-  unavailable_reason?: string; connections: Connection[];
+  unavailable_reason?: string; connections: Connection[]; secondary?: SecondarySelection;
 };
 export const explicitProviderKinds = ['chatgpt_sponsored', 'chatgpt', 'gemini'] as const;
 export const providerKinds = ['chatgpt_sponsored', 'chatgpt', 'gemini', 'claude'] as const;
@@ -23,8 +32,9 @@ export function effectiveConnection(inventory: Inventory): Connection | undefine
 /** A dialog draft is not a persisted browse-only choice. Preserve a server
  * resolved automatic selection, and permit explicit None from unchosen or
  * unresolved states without ever inferring a fallback connection. */
-export function dialogInitialConnection(inventory: Inventory): Connection | undefined {
+export function dialogInitialConnection(inventory: Inventory, slot: PMTSlot = 'primary'): Connection | undefined {
   if (inventory.mode === 'browse' || inventory.model_selection_enabled === false) return undefined;
+  if (slot === 'secondary') return inventory.connections.find(c => c.connection_id === inventory.secondary?.requested_connection_id);
   if (inventory.mode === 'auto' && inventory.requested_connection_id === null) return effectiveConnection(inventory);
   return inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
 }

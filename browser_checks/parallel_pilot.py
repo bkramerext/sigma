@@ -65,6 +65,7 @@ EXPECTED = {
             "project_title_hover.py",
             "pane_collapse_autosave.py",
             "provider_session_generation.py",
+            "dual_pmt_settings.py",
         ),
     ),
 }
@@ -105,8 +106,8 @@ def inventory(workflow: str) -> list[Fixture]:
     }
     if actual != EXPECTED or len(fixtures) != 16:
         raise ValueError("Browser inventory changed: reconcile all fixture groups/scripts first")
-    if len({script for item in fixtures for script in item.scripts}) != 25:
-        raise ValueError("Browser script inventory is not exactly 25 unique scripts")
+    if len({script for item in fixtures for script in item.scripts}) != 26:
+        raise ValueError("Browser script inventory is not exactly 26 unique scripts")
     return fixtures
 
 

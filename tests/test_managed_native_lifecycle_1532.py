@@ -471,6 +471,7 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                     provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
                 ),
                 patch.object(NativeLegacySelection, "resolve", return_value=self.credential),
+                patch.object(NativeLegacySelection, "refresh_for_attempt", return_value=authority),
                 patch(
                     "sigma.cloud_sponsor.inference_provider",
                     side_effect=AssertionError("ambient provider"),
@@ -739,7 +740,13 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 output = investigation(1) if role == "investigator" else skeptic(1, "stop")
                 return output, {"input_tokens": 120, "output_tokens": 80}
 
-            with patch.object(rs, "_call", side_effect=provider):
+            async def refresh(native, **_kwargs):
+                return native
+
+            with (
+                patch.object(rs, "_call", side_effect=provider),
+                patch.object(NativeLegacySelection, "refresh_for_attempt", new=refresh),
+            ):
                 try:
                     with use_native_selection(authority):
                         started = await rs.start_session(

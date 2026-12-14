@@ -740,14 +740,7 @@ def _legacy_session_quota() -> Iterator[FencedQuota | None]:
             quota = locked_job_quota(live, browser.owner, "sponsored")
             if quota.workspace != _ledger_workspace():
                 raise CloudResearchUnavailable("Managed native workspace identity changed.")
-            with native.registration.store.dispatch_fence(
-                browser.owner,
-                selected.connection_id,
-                selected.selection_revision,
-                selected.preference_revision,
-                selected.model,
-                selected.effort,
-            ):
+            with selected.dispatch_fence(native.registration.store, browser.owner):
                 yield quota
     except (ValueError, ProjectError) as exc:
         raise CloudResearchUnavailable("Managed native session authority changed.") from exc

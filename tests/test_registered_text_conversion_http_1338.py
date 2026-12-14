@@ -6,7 +6,7 @@ import json
 import unittest
 from dataclasses import replace
 from decimal import Decimal
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -20,6 +20,7 @@ from sigma import (
     cloud_research,
     cloud_workspaces,
     login_sessions,
+    openai_connection,
     project_collaboration,
     projects,
     research_auxiliary_ingress,
@@ -60,8 +61,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         selected.kind = "chatgpt"
         selected.family = "openai"
         selected.connection_id = "fixture-native-personal"
-        selected.model = "gpt-6.1-sol"
-        selected.effort = "high"
+        selected.model = "gpt-6-luna"
+        selected.effort = "medium"
+        selected.task = "text_conversion"
         operation = uuid4().hex
         source = text_views.inspect_text(path, "project")
         body = {
@@ -79,6 +81,8 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         app.state.provider_registration_enabled = True
         app.middleware("http")(cloud_auth.middleware)
         registration = Mock(managed_local_candidate=True)
+        registration.managed_launch_selection = AsyncMock(return_value=selected)
+        registration.managed_launch_route.return_value = "native_personal"
         credential = {
             "mode": "chatgpt",
             "status": "connected",
@@ -203,6 +207,16 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                         "reasoning_effort": selected.effort,
                     },
                 )
+                self.assertEqual(choose.await_args.kwargs["task"], "text_conversion")
+                fresh = await client.get(
+                    "/api/projects/text", params={"path": path, "scope": "project"}
+                )
+                self.assertEqual(fresh.status_code, 200, fresh.text)
+                self.assertTrue(fresh.json()["markdown"]["current"])
+                registration.managed_launch_selection.assert_awaited_once_with(
+                    fixture.browser, task="text_conversion"
+                )
+                self.assertEqual(len(sends), 1)
                 choose.side_effect = AssertionError("Historical replay consulted current selection")
                 replay = await client.post(
                     endpoint, json={**body, "expected_binding": "another-provider"}
@@ -276,6 +290,11 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         )
         project_collaboration.register_owner(fixture.view)
         fixture.configure_source()
+        # Expand only the synthetic checked API credential catalog. The real
+        # resolver must intersect its reviewed capabilities and this evidence.
+        for state in openai_connection._credential_states.values():
+            if "gpt-6.1-sol" in state.known:
+                state.known.add("gpt-6-luna")
         await fixture.select_gemini()
         path, project_id = fixture.view.path, fixture.view.project.id
         vertex = fixture.connection
@@ -295,6 +314,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         )
         policies = []
         sends = []
+        catalog_fault = None
+        exercised_faults = []
+        rejected_operations = []
         unknown = False
         held_request = None
         claimed = asyncio.Event()
@@ -393,6 +415,37 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
+            if catalog_fault is not None:
+                cache = registration.cache
+                # The resolver has already frozen the effective pair and its
+                # exact cache evidence. Change only that evidence before the
+                # real authority.before_dispatch, without changing preferences.
+                matching = [
+                    (scope, entry)
+                    for scope, entry in cache._entries.items()
+                    if scope.connection_id == binding.connection_id
+                    and scope.authorization_generation == binding.authorization_generation
+                ]
+                self.assertEqual(len(matching), 1)
+                scope, (expires, rows) = matching[0]
+                self.assertTrue(cache.is_current(scope, rows))
+                exercised_faults.append(catalog_fault)
+                if catalog_fault == "expired":
+                    with patch.object(cache, "_clock", return_value=expires):
+                        return await dispatch_openai(
+                            prepared, **kwargs, transport=httpx.MockTransport(handler)
+                        )
+                cache.invalidate(scope)
+                if catalog_fault == "replaced":
+
+                    async def replacement():
+                        return tuple(row for row in rows)
+
+                    newer = await cache.get(scope, replacement)
+                    self.assertEqual(newer, rows)
+                    self.assertIsNot(newer, rows)
+                    self.assertTrue(cache.is_current(scope, newer))
+                self.assertFalse(cache.is_current(scope, rows))
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         async def vertex_adapter(binding, **kwargs):
@@ -572,11 +625,53 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(config.status_code, 200, config.text)
                 self.assertTrue(config.json()["available"])
+                self.assertEqual(
+                    (config.json()["model"], config.json()["reasoning_effort"]),
+                    ("gpt-6-luna", "medium"),
+                )
+                # Exercise the real registered claim fence with unchanged
+                # saved selection and three different stale-evidence states.
+                initial_ledger = ledger()
+                for fault in ("revoked", "expired", "replaced"):
+                    catalog_fault = fault
+                    rejected = await payload(sponsored)
+                    rejected_operations.append(rejected["request_id"])
+                    try:
+                        denied = await client.post(endpoint, json=rejected)
+                    finally:
+                        catalog_fault = None
+                    self.assertGreaterEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(exercised_faults[-1], fault)
+                    self.assertEqual(sends, [])
+                    self.assertEqual(ledger(), initial_ledger)
+                    self.assertIsNone(journal(rejected["request_id"])[1])
+                    with cloud_research._transaction() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+                self.assertEqual(exercised_faults, ["revoked", "expired", "replaced"])
                 first = await payload(sponsored)
                 accepted = await client.post(endpoint, json=first)
                 self.assertEqual(accepted.status_code, 200, accepted.text)
                 answer = accepted.json()
                 assert_paid(answer, "markdown", "openai", "sponsored", 0)
+                provenance = answer["markdown"]["provenance"]
+                self.assertEqual(
+                    (provenance["model"], provenance["reasoning_effort"]),
+                    ("gpt-6-luna", "medium"),
+                )
+                fresh = await client.get(
+                    "/api/projects/text", params={"path": path, "scope": "project"}
+                )
+                self.assertEqual(fresh.status_code, 200, fresh.text)
+                self.assertTrue(fresh.json()["markdown"]["current"])
+                self.assertEqual(fresh.json()["markdown"]["provenance"], provenance)
+                with cloud_research._transaction() as db:
+                    actual = db.execute(
+                        "SELECT model,effort,funding,state FROM provider_attempts_v1 "
+                        "WHERE attempt_id=?",
+                        (provenance["attempt_id"],),
+                    ).fetchone()
+                    self.assertEqual(tuple(actual), ("gpt-6-luna", "medium", "sponsored", "settled"))
                 before = ledger()
                 self.assertEqual(len(before), 1)
                 replay = await client.post(endpoint, json=first)
@@ -588,7 +683,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hit.status_code, 200, hit.text)
                 self.assertEqual(hit.json(), answer)
                 self.assertEqual(journal(cache["request_id"])[2], 0)
-                self.assertEqual(policies, [first["request_id"]])
+                self.assertEqual(policies, [*rejected_operations, first["request_id"]])
                 self.assertEqual(ledger(), before)
                 # The free cache journal must fail closed if its original paid
                 # physical receipt later becomes inconsistent; never send again.
@@ -773,7 +868,8 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(source_view("strategy", missing)["markdown"])
                 self.assertIsNone(journal(fifth["request_id"])[1])
                 self.assertEqual(
-                    policies, [p["request_id"] for p in (first, second, third, fourth, fifth)]
+                    policies,
+                    [*rejected_operations, *[p["request_id"] for p in (first, second, third, fourth, fifth)]],
                 )
 
 

@@ -34,6 +34,7 @@ from sigma.inference_adapter import (
 )
 from sigma.projects import ProjectError, inspect_project, project_write_lock
 from sigma.provider_accounting import covers_requested_cost
+from sigma.provider_pmt import pmt_for_binding
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
@@ -1368,6 +1369,7 @@ async def admitted_supervisor_call(
                     "started_at": rs._now(),
                     "model": binding.model,
                     "reasoning_effort": binding.effort,
+                    "pmt": asdict(pmt_for_binding(binding)),
                     "backend_build_commit": rs.build_commit(),
                     "execution_settings": rs._steering_execution_settings(record),
                     "input_observation": frozen.observation,
@@ -1687,6 +1689,7 @@ async def _admitted_role_with_capacity(
                 "strategy_title": branch["strategy_title"],
                 "model": binding.model,
                 "reasoning_effort": binding.effort,
+                "pmt": asdict(pmt_for_binding(binding)),
                 "status": "running",
                 "started_at": rs._now(),
                 "call_number": record["calls_used"],

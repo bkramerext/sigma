@@ -10,10 +10,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from sigma import projects
+from sigma.provider_pmt import PMTSlot
 
 if TYPE_CHECKING:
     from sigma.cloud_research import ProviderAttempt
@@ -41,6 +42,28 @@ class NativeLegacySelection:
     claim_port: NativeProjectClaim | None = None
     session_reservation_port: NativeSessionReservation | None = None
 
+    async def refresh_for_attempt(
+        self, *, slot: PMTSlot = "primary", task: str | None = None
+    ) -> NativeLegacySelection:
+        """Resolve future work without changing an already frozen attempt.
+
+        Cross-funding changes require a separately admitted continuation.
+        """
+        registration = self.registration
+        selected = await registration.managed_launch_selection(
+            self.browser, slot=slot, task=task
+        )
+        if (
+            registration.managed_launch_route(selected)
+            != registration.managed_launch_route(self.selected)
+            or selected.scope.owner != self.browser.owner
+            or selected.connection_id != self.selected.connection_id
+        ):
+            raise projects.ProjectError(
+                "Provider or payer change requires a newly admitted continuation."
+            )
+        return replace(self, selected=selected)
+
     async def resolve(self) -> AuthContext:
         """Re-read the exact selected native credential; never ambient auth."""
         from sigma import cloud_auth
@@ -60,7 +83,10 @@ class NativeLegacySelection:
             or registration.managed_launch_route(selected) == "registered"
             or selected.scope.owner != browser.owner
             or projects.inspect_project(self.path).project.id != self.project_id
-            or await registration.managed_launch_selection(browser) != selected
+            or await registration.managed_launch_selection(
+                browser, slot=selected.requested_slot, task=selected.task
+            )
+            != selected
         ):
             raise projects.ProjectError("Managed native project selection changed.")
         workspace = verified_workspace(browser)
@@ -83,14 +109,7 @@ class NativeLegacySelection:
                 if quota.workspace != workspace:
                     raise projects.ProjectError("Managed native workspace changed.")
                 try:
-                    with registration.store.dispatch_fence(
-                        browser.owner,
-                        selected.connection_id,
-                        selected.selection_revision,
-                        selected.preference_revision,
-                        selected.model,
-                        selected.effort,
-                    ):
+                    with selected.dispatch_fence(registration.store, browser.owner):
                         return AuthContext(
                             token=fresh["token"],
                             mode=fresh["mode"],
@@ -164,14 +183,7 @@ class NativeLegacySelection:
             ):
                 quota = locked_job_quota(live, browser.owner, registration.funding_for(selected))
                 try:
-                    with registration.store.dispatch_fence(
-                        browser.owner,
-                        selected.connection_id,
-                        selected.selection_revision,
-                        selected.preference_revision,
-                        selected.model,
-                        selected.effort,
-                    ):
+                    with selected.dispatch_fence(registration.store, browser.owner):
                         attempt = self.claim_port(
                             live, selected, self.project_id, self.path, payload, output_tokens
                         )
@@ -245,14 +257,7 @@ class NativeLegacySelection:
             ):
                 locked_job_quota(live, browser.owner, registration.funding_for(selected))
                 try:
-                    with registration.store.dispatch_fence(
-                        browser.owner,
-                        selected.connection_id,
-                        selected.selection_revision,
-                        selected.preference_revision,
-                        selected.model,
-                        selected.effort,
-                    ):
+                    with selected.dispatch_fence(registration.store, browser.owner):
                         self.session_reservation_port(live, selected, session_id, call_id)
                 except ValueError as exc:
                     raise projects.ProjectError(
@@ -306,6 +311,27 @@ def use_native_selection(authority: NativeLegacySelection) -> Iterator[None]:
     if _native.get() is not None:
         raise projects.ProjectError("Nested managed native execution authority.")
     token = _native.set(authority)
+    try:
+        yield
+    finally:
+        _native.reset(token)
+
+
+@contextmanager
+def use_native_attempt(
+    parent: NativeLegacySelection, attempt: NativeLegacySelection
+) -> Iterator[None]:
+    """Replace only the selected PMT for this task, never its domain authority."""
+    if (
+        _native.get() is not parent
+        or replace(attempt, selected=parent.selected) != parent
+        or attempt.selected.connection_id != parent.selected.connection_id
+        or attempt.selected.kind != parent.selected.kind
+        or attempt.selected.family != parent.selected.family
+        or attempt.selected.transport_mode != parent.selected.transport_mode
+    ):
+        raise projects.ProjectError("Managed native attempt authority changed.")
+    token = _native.set(attempt)
     try:
         yield
     finally:
