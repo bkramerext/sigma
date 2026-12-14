@@ -104,7 +104,11 @@ from sigma.text_views import inspect_text, save_source
 if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
-    from sigma.provider_managed_legacy import NativeLegacySelection, NativeProjectClaim
+    from sigma.provider_managed_legacy import (
+        NativeLegacySelection,
+        NativeProjectClaim,
+        NativeSessionReservation,
+    )
     from sigma.provider_registration import (
         ExecutionBudget,
         NativeWorkspaceClaim,
@@ -328,8 +332,9 @@ async def _managed_native_project_authority(
     if registration.managed_launch_route(selected) == "registered":
         return None
     claim = getattr(request.app.state, "managed_legacy_project_claim", None)
+    session_port = getattr(request.app.state, "managed_native_session_reservation", None)
     if (
-        not callable(claim)
+        not callable(session_port if kind == "session" else claim)
         or getattr(request.app.state, "local_provider_connector", False) is not True
         or not cloud_auth.config().local
     ):
@@ -344,7 +349,10 @@ async def _managed_native_project_authority(
         project_id,
         view.path,
         execution=ExecutionIdentity(kind, run_id),
-        claim_port=cast("NativeProjectClaim", claim),
+        claim_port=cast("NativeProjectClaim", claim) if kind != "session" else None,
+        session_reservation_port=(
+            cast("NativeSessionReservation", session_port) if kind == "session" else None
+        ),
     )
 
 
@@ -3132,41 +3140,70 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 return historical
             if body.expected_binding is None:
                 raise ProjectError("Select an AI connection before starting research.")
-            selection = await _registered_research_selection(
-                registration, browser, body.expected_project_id, body.path
+            from sigma.provider_managed_legacy import use_native_selection
+
+            native = await _managed_native_project_authority(
+                request,
+                registered,
+                path=body.path,
+                project_id=body.expected_project_id,
+                expected_binding=body.expected_binding,
+                kind="session",
+                run_id=body.idempotency_key,
             )
-            if selection.connection_id != body.expected_binding:
-                raise ProjectError("AI account or billing mode changed before admission.")
-            budget = await _registered_research_budget(
-                request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
-            )
-            try:
-                await _require_unchanged_registered_selection(
-                    registration, browser, body.expected_project_id, body.path, selection
+            if native is not None:
+                if body.continuation_source_session_id is not None:
+                    raise ProjectError("Continuation requires a new authorized research segment.")
+                credential = await native.resolve()
+                with use_native_selection(native):
+                    result = await research_sessions.start_session(
+                        native.path,
+                        body.strategy_id,
+                        body.idempotency_key,
+                        body.expected_project_id,
+                        credential["identity"],
+                        body.expected_limits,
+                        body.strategy_ids,
+                        body.continue_using_saved_type_settings,
+                        body.browser_presence_required,
+                        body.session_settings,
+                    )
+            else:
+                selection = await _registered_research_selection(
+                    registration, browser, body.expected_project_id, body.path
                 )
-            except ProjectError as exc:
-                # Selection changed during trusted funding: no session or diagnostic mutation.
-                raise HTTPException(409, "AI selection changed before admission.") from exc
-            result = await research_role_scheduler.start_admitted_session(
-                body.path,
-                body.strategy_id,
-                body.idempotency_key,
-                body.expected_project_id,
-                body.expected_binding,
-                selection=research_role_scheduler.AdmittedSelection(
-                    selection.connection_id, selection.model, selection.effort
-                ),
-                resolver=registration.research_resolver(browser, budget),
-                lifecycle=registration.research_jobs(
-                    browser, budget=budget, funding=registration.funding_for(selection)
-                ),
-                expected_limits=body.expected_limits,
-                strategy_ids=body.strategy_ids,
-                continue_using_saved_type_settings=body.continue_using_saved_type_settings,
-                browser_presence_required=body.browser_presence_required,
-                session_settings=body.session_settings,
-                continuation_source_session_id=body.continuation_source_session_id,
-            )
+                if selection.connection_id != body.expected_binding:
+                    raise ProjectError("AI account or billing mode changed before admission.")
+                budget = await _registered_research_budget(
+                    request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
+                )
+                try:
+                    await _require_unchanged_registered_selection(
+                        registration, browser, body.expected_project_id, body.path, selection
+                    )
+                except ProjectError as exc:
+                    # Selection changed during trusted funding: no session or diagnostic mutation.
+                    raise HTTPException(409, "AI selection changed before admission.") from exc
+                result = await research_role_scheduler.start_admitted_session(
+                    body.path,
+                    body.strategy_id,
+                    body.idempotency_key,
+                    body.expected_project_id,
+                    body.expected_binding,
+                    selection=research_role_scheduler.AdmittedSelection(
+                        selection.connection_id, selection.model, selection.effort
+                    ),
+                    resolver=registration.research_resolver(browser, budget),
+                    lifecycle=registration.research_jobs(
+                        browser, budget=budget, funding=registration.funding_for(selection)
+                    ),
+                    expected_limits=body.expected_limits,
+                    strategy_ids=body.strategy_ids,
+                    continue_using_saved_type_settings=body.continue_using_saved_type_settings,
+                    browser_presence_required=body.browser_presence_required,
+                    session_settings=body.session_settings,
+                    continuation_source_session_id=body.continuation_source_session_id,
+                )
     except ProjectError as exc:
         safe_message = project_diagnostics.sanitize(str(exc))
         try:
@@ -3298,6 +3335,36 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
                 browser_presence_required=body.browser_presence_required,
                 acknowledge_only=body.request_only,
             )
+        elif body.action == "resume" and getattr(
+            registration, "managed_local_candidate", False
+        ) is True:
+            from sigma.provider_managed_legacy import use_native_selection
+
+            project_id = checkpoint.get("project_id")
+            if not isinstance(project_id, str) or not project_id:
+                raise ProjectError("Research project identity is unavailable.")
+            selected = await registration.managed_launch_selection(browser)
+            native = await _managed_native_project_authority(
+                request,
+                registered,
+                path=body.path,
+                project_id=project_id,
+                expected_binding=selected.connection_id,
+                kind="session",
+                run_id=session_id,
+            )
+            if native is None:
+                raise ProjectError("Resume requires a compatible authorized research segment.")
+            await native.resolve()
+            with use_native_selection(native):
+                result = await research_sessions.control_session(
+                    native.path,
+                    session_id,
+                    body.action,
+                    additional_calls=body.additional_calls,
+                    browser_presence_required=body.browser_presence_required,
+                    acknowledge_only=body.request_only,
+                )
         else:
             raise HTTPException(503, "Registered research admission is unavailable.")
     else:
