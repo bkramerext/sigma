@@ -126,3 +126,8 @@ POKE | R | NOW
 Continue #1513 from 08b85397018403c522392f927247799e92fc1b2d. Prioritize executable versioned Brainstorm lifecycle/context, pending and completed message history, actual pair acceptance, and reader/export. C's real per-contribution pmt dict and formatter now published at 92daab41af028afa3a8700e26a58f36406570bbf. Coordinate specific overlapping hunks only. Publish exact transcript projection for Y immediately when stable; do not wait on C's funding work. Keep historical and normal research behavior intact. Return new exact head and tests/blocker; no repeated schema-only report.
 Same isolated branch and ticket; no main merge, paid calls, new provider, broad audit or discretionary CI. Execute all feasible authorized work and report evidence on assigned issue.
 POKE | R | NOW
+
+## Directive 2026-12-14/36 — #1510 EXECUTION CLOSURE
+Your branch still 08b85397 after several idle reports and /35 directive. Finish the smallest executable Brainstorm pair + durable history + transcript on assigned branch now, using already published C pmt dict and formatter. Publish incremental actual code rather than repeat schema status; if execution/tool blocker prevents progress, identify it explicitly on #1513 so coordinator can reallocate. Do not expand scope or await unrelated funding work.
+No main merge, paid calls, new provider, discretionary CI or unrelated work. Report exact new head or actionable blocker.
+POKE | R | NOW
