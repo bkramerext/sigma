@@ -79,3 +79,67 @@ test('Minimal is retained by identity, not by provider-specific effort index', (
   assert.equal(compatibleEffort({ efforts: [high] }, 'minimal'), 'high');
   assert.equal(compatibleEffort({ efforts: [] }, 'minimal'), null);
 });
+
+import { createProviderSessionFence } from '../src/provider-session-fence.ts';
+const deferred = () => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+};
+test('provider generation replacement rejects late inventory and old cleanup before dispatch', async () => {
+  const old = createProviderSessionFence();
+  old.activate();
+  const pending = deferred();
+  let oldSignal;
+  const read = old.run(undefined, signal => { oldSignal = signal; return pending.promise; });
+  old.deactivate();
+  const replacement = createProviderSessionFence();
+  replacement.activate();
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(await replacement.run(undefined, async () => 'new inventory'), 'new inventory');
+  let dispatched = false;
+  await assert.rejects(old.run(undefined, async () => { dispatched = true; }), { name: 'AbortError' });
+  assert.equal(dispatched, false);
+  pending.resolve('old inventory');
+  await assert.rejects(read, { name: 'AbortError' });
+  assert.equal(replacement.isActive(), true);
+});
+
+test('generation replacement fences a delayed write receipt and never clears the old journal', async () => {
+  const old = createProviderSessionFence();
+  old.activate();
+  const pending = deferred();
+  const journal = new Map([['old', 'pending'], ['new', 'pending']]);
+  const controller = new AbortController();
+  const receipt = old.run(controller.signal, async scoped => {
+    await pending.promise;
+    scoped.throwIfAborted();
+    journal.delete('old');
+    return 'applied';
+  });
+  old.deactivate();
+  const replacement = createProviderSessionFence();
+  replacement.activate();
+  await replacement.run(undefined, async scoped => { scoped.throwIfAborted(); journal.delete('new'); });
+  pending.resolve();
+  await assert.rejects(receipt, { name: 'AbortError' });
+  assert.deepEqual([...journal.entries()], [['old', 'pending']]);
+  assert.equal(controller.signal.aborted, false);
+});
+
+test('session fence honors caller abort and keeps prior effect activation retired', async () => {
+  const fence = createProviderSessionFence();
+  fence.activate();
+  const pending = deferred();
+  const old = fence.run(undefined, () => pending.promise);
+  fence.deactivate();
+  fence.activate();
+  pending.resolve('old');
+  await assert.rejects(old, { name: 'AbortError' });
+  const caller = new AbortController();
+  caller.abort();
+  let called = false;
+  await assert.rejects(fence.run(caller.signal, async () => { called = true; }), { name: 'AbortError' });
+  assert.equal(called, false);
+  assert.equal(await fence.run(undefined, async () => 'current'), 'current');
+});
