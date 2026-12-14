@@ -365,6 +365,32 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.initialize("sigma-owner-a").requested, identifier)
         self.assertEqual(self.revoke_calls, 0)
 
+        unknown_operation = str(uuid4())
+        # The first registered rejection and an exact retry have the same
+        # durable structured receipt, without a second removal.
+        unknown = await self.service.disconnect(
+            identifier,
+            self.browser,
+            operation_id=unknown_operation,
+            expected_revision=renewed["revision"],
+            selection_store=store,
+            commit_fence=nullcontext,
+        )
+        self.assertEqual(unknown["status"], "rejected")
+        self.assertEqual(unknown["error_code"], "connection_unknown")
+        self.assertEqual(
+            await self.service.disconnect(
+                identifier,
+                self.browser,
+                operation_id=unknown_operation,
+                expected_revision=renewed["revision"],
+                selection_store=store,
+                commit_fence=nullcontext,
+            ),
+            unknown,
+        )
+        self.assertEqual(self.service.operation(unknown_operation, self.browser), unknown)
+
     async def test_transactional_confirmation_receipt_and_recovery(self):
         store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)
         initial = store.initialize("sigma-owner-a")
