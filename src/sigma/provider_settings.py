@@ -22,9 +22,10 @@ from sigma.provider_routing import (
     validate_choice,
 )
 
-_SCHEMA = 5
+_SCHEMA = 6
 _APPLICATION_ID = 0x53475052
 _MAX_OWNER_RECEIPTS = 4096
+PMTSlot = Literal["primary", "secondary"]
 
 
 @dataclass(frozen=True)
@@ -70,13 +71,15 @@ class ProviderSettings:
                 )
             }
             expected = {"provider_selection", "provider_preferences"}
-            if version in (2, 3, 4, 5):
+            if version in (2, 3, 4, 5, 6):
                 expected.add("provider_mutations")
-            if version == 5:
+            if version in (5, 6):
                 expected.add("provider_store_identity")
+            if version == 6:
+                expected.add("provider_secondary_preferences")
             if (
                 app_id not in (0, _APPLICATION_ID)
-                or version not in (0, 1, 2, 3, 4, _SCHEMA)
+                or version not in (0, 1, 2, 3, 4, 5, _SCHEMA)
                 or tables != (expected if version else set())
             ):
                 raise ValueError("Database is not an isolated provider settings store")
@@ -132,8 +135,24 @@ class ProviderSettings:
                 db.execute(
                     "INSERT INTO provider_store_identity VALUES (1,?)", (secrets.token_hex(32),)
                 )
+            if version < 6:
+                db.execute("ALTER TABLE provider_selection ADD COLUMN secondary_requested TEXT")
+                db.execute(
+                    "ALTER TABLE provider_selection ADD COLUMN secondary_last_selected "
+                    "TEXT NOT NULL DEFAULT '{}'"
+                )
+                db.execute(
+                    """CREATE TABLE provider_secondary_preferences (
+                        owner TEXT NOT NULL,
+                        connection_id TEXT NOT NULL,
+                        revision INTEGER NOT NULL,
+                        model_id TEXT NOT NULL,
+                        thinking_id TEXT NOT NULL,
+                        PRIMARY KEY(owner, connection_id)
+                    )"""
+                )
             self._identity = self._read_identity(db)
-            db.execute("PRAGMA user_version = 5")
+            db.execute(f"PRAGMA user_version = {_SCHEMA}")
 
     @staticmethod
     def _read_identity(db: sqlite3.Connection) -> str:
@@ -164,10 +183,17 @@ class ProviderSettings:
             db.close()
 
     @staticmethod
-    def _selection(db: sqlite3.Connection, owner: str) -> SavedSelection:
+    def _selection(
+        db: sqlite3.Connection, owner: str, slot: PMTSlot = "primary"
+    ) -> SavedSelection:
+        if slot == "primary":
+            columns = "requested,unresolved_legacy,last_selected"
+        elif slot == "secondary":
+            columns = "secondary_requested,NULL,secondary_last_selected"
+        else:
+            raise ValueError("Invalid PMT slot")
         row = db.execute(
-            "SELECT revision,requested,unresolved_legacy,last_selected,model_selection_enabled "
-            "FROM provider_selection WHERE owner=?",
+            f"SELECT revision,{columns},model_selection_enabled FROM provider_selection WHERE owner=?",
             (owner,),
         ).fetchone()
         if row is None:
@@ -188,10 +214,26 @@ class ProviderSettings:
             )
             return self._selection(db, owner)
 
+    def selection(self, owner: str, *, slot: PMTSlot = "primary") -> SavedSelection:
+        _identifier(owner)
+        with self._write() as db:
+            return self._selection(db, owner, slot)
+
     @staticmethod
-    def _preference(db: sqlite3.Connection, owner: str, connection_id: str) -> SavedPreference:
+    def _preference_table(slot: PMTSlot) -> str:
+        if slot == "primary":
+            return "provider_preferences"
+        if slot == "secondary":
+            return "provider_secondary_preferences"
+        raise ValueError("Invalid PMT slot")
+
+    @classmethod
+    def _preference(
+        cls, db: sqlite3.Connection, owner: str, connection_id: str, slot: PMTSlot = "primary"
+    ) -> SavedPreference:
+        table = cls._preference_table(slot)
         row = db.execute(
-            "SELECT revision,model_id,thinking_id FROM provider_preferences "
+            f"SELECT revision,model_id,thinking_id FROM {table} "
             "WHERE owner=? AND connection_id=?",
             (owner, connection_id),
         ).fetchone()
@@ -199,11 +241,32 @@ class ProviderSettings:
             return SavedPreference("0", None, None)
         return SavedPreference(str(row[0]), row[1], row[2])
 
-    def preference(self, owner: str, connection_id: str) -> SavedPreference:
+    def preference(
+        self, owner: str, connection_id: str, *, slot: PMTSlot = "primary"
+    ) -> SavedPreference:
         _identifier(owner)
         _identifier(connection_id)
         with self._write() as db:
-            return self._preference(db, owner, connection_id)
+            return self._preference(db, owner, connection_id, slot)
+
+    @classmethod
+    def _save_preference(
+        cls,
+        db: sqlite3.Connection,
+        owner: str,
+        connection_id: str,
+        model_id: str,
+        thinking_id: str,
+        slot: PMTSlot,
+    ) -> SavedPreference:
+        table = cls._preference_table(slot)
+        db.execute(
+            f"INSERT INTO {table} VALUES (?,?,1,?,?) "
+            "ON CONFLICT(owner,connection_id) DO UPDATE SET revision=revision+1,"
+            "model_id=excluded.model_id,thinking_id=excluded.thinking_id",
+            (owner, connection_id, model_id, thinking_id),
+        )
+        return cls._preference(db, owner, connection_id, slot)
 
     @contextmanager
     def disconnect_revision_fence(self, owner: str, expected_revision: str):
@@ -226,15 +289,25 @@ class ProviderSettings:
         *,
         auto_authorized: Callable[[], bool] | None = None,
         auto_selection: Callable[[SavedSelection], bool] | None = None,
+        slot: PMTSlot = "primary",
+        require_secondary_absent: bool = False,
     ):
-        """Hold saved intent stable through the durable dispatch claim."""
+        """Hold the exact resolved slot stable through the durable dispatch claim."""
         with self._write() as db:
-            selection = self._selection(db, owner)
-            preference = self._preference(db, owner, connection_id)
+            selection = self._selection(db, owner, slot)
+            preference = self._preference(db, owner, connection_id, slot)
             if (
                 selection.revision != selection_revision
                 or selection.revision == "0"
                 or not selection.model_selection_enabled
+                or (slot == "secondary" and selection.requested != connection_id)
+                or (
+                    require_secondary_absent
+                    and (
+                        slot != "primary"
+                        or self._selection(db, owner, "secondary").requested is not None
+                    )
+                )
                 or (self.explicit_only and selection.requested != connection_id)
                 or selection.unresolved_legacy is not None
                 or selection.requested not in (None, connection_id)
@@ -324,6 +397,7 @@ class ProviderSettings:
         require_streaming: bool = False,
         model_selection_enabled: bool = True,
         staged_binding: str | None = None,
+        slot: PMTSlot = "primary",
     ) -> dict:
         """Atomic settings change + receipt, not a network operation.
 
@@ -338,16 +412,20 @@ class ProviderSettings:
                 _identifier(optional)
         if action not in ("select", "preference"):
             raise ValueError("Invalid mutation")
+        self._preference_table(slot)  # Validate before reading or writing receipts.
         if type(model_selection_enabled) is not bool:
             raise ValueError("Invalid model selection state")
         payload = [action, expected_revision, connection_id, model_id, thinking_id]
-        # Preserve old enabled-operation receipts across schema migration.
+        # Preserve old Primary operation receipts across schema migration.
+        if slot != "primary":
+            payload.extend(("slot", slot))
         if not model_selection_enabled:
             payload.append(False)
         if staged_binding is not None:
             _identifier(staged_binding)
             if (
                 not self.explicit_only
+                or slot != "primary"
                 or action != "select"
                 or not model_selection_enabled
                 or connection_id is None
@@ -379,14 +457,23 @@ class ProviderSettings:
             error = None
             revision = None
             if action == "select":
-                current = self._selection(db, owner)
+                current = self._selection(db, owner, slot)
                 if current.revision == "0" or current.revision != expected_revision:
                     error = "stale_revision"
                 elif (
                     model_id is not None
                     or thinking_id is not None
                     or (not model_selection_enabled and connection_id is not None)
-                    or (self.explicit_only and model_selection_enabled and connection_id is None)
+                    or (
+                        slot == "secondary"
+                        and (not model_selection_enabled or not current.model_selection_enabled)
+                    )
+                    or (
+                        slot == "primary"
+                        and self.explicit_only
+                        and model_selection_enabled
+                        and connection_id is None
+                    )
                 ):
                     error = "invalid_selection"
                 elif connection_id is not None and verified_connections.get(connection_id) not in (
@@ -395,6 +482,16 @@ class ProviderSettings:
                     "chatgpt_sponsored",
                 ):
                     error = "connection_unavailable"
+                elif slot == "secondary":
+                    last = dict(current.last_selected)
+                    if connection_id is not None:
+                        last[verified_connections[connection_id]] = connection_id
+                    db.execute(
+                        "UPDATE provider_selection SET revision=revision+1,"
+                        "secondary_requested=?,secondary_last_selected=? WHERE owner=?",
+                        (connection_id, json.dumps(last, sort_keys=True), owner),
+                    )
+                    revision = self._selection(db, owner, slot).revision
                 elif not model_selection_enabled:
                     db.execute(
                         "UPDATE provider_selection SET revision=revision+1,"
@@ -440,17 +537,13 @@ class ProviderSettings:
                     )
                 except ValueError:
                     error = "preference_unavailable"
-                current_pref = self._preference(db, owner, connection_id)
+                current_pref = self._preference(db, owner, connection_id, slot)
                 if current_pref.revision != expected_revision:
                     error = "stale_revision"
                 if error is None:
-                    db.execute(
-                        "INSERT INTO provider_preferences VALUES (?,?,1,?,?) "
-                        "ON CONFLICT(owner,connection_id) DO UPDATE SET revision=revision+1,"
-                        "model_id=excluded.model_id,thinking_id=excluded.thinking_id",
-                        (owner, connection_id, model_id, thinking_id),
-                    )
-                    revision = self._preference(db, owner, connection_id).revision
+                    revision = self._save_preference(
+                        db, owner, connection_id, model_id, thinking_id, slot
+                    ).revision
             status = "rejected" if error is not None else "applied"
             staged_connection = connection_id if staged_binding is not None else None
             row = (
