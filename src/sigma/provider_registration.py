@@ -203,6 +203,41 @@ class ProviderRegistration:
                     return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
 
+    async def prefer_registered_research_start(
+        self,
+        browser: BrowserAuthority,
+        project_id: str,
+        path: str,
+        expected_binding: str,
+    ) -> bool:
+        """Use one funded scheduler for a new mixed, independently bounded session.
+
+        Native-only sessions retain their original allowance semantics. The
+        Personal scope proof is not inferred from catalog availability; the
+        physical attempt still verifies the exact output bound and payer.
+        """
+        if not self.managed_local_candidate or self._personal_source is None:
+            return False
+        primary = await self.managed_launch_selection(browser)
+        if primary.connection_id != expected_binding:
+            raise projects.ProjectError("AI connection changed before research admission.")
+        if self.managed_launch_route(primary) != "native_personal":
+            return False
+        if not self._personal_source.verifies_scope(
+            primary.scope, project_id, primary.model, primary.effort
+        ):
+            return False
+        secondary = await self.managed_launch_selection(browser, slot="secondary")
+        if secondary.require_secondary_absent or self.managed_launch_route(secondary) != "registered":
+            return False
+        resolver = self._resolver(browser)
+        if (
+            await resolver.selection(project_id, path) != primary
+            or await resolver.selection(project_id, path, slot="secondary") != secondary
+        ):
+            raise projects.ProjectError("AI role selection changed before research admission.")
+        return True
+
     async def managed_workspace_response(
         self,
         browser: BrowserAuthority,
