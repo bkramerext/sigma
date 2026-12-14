@@ -58,9 +58,7 @@ async def configuration(
             "mode": "",
             "status": "unavailable",
         }
-    native_chat_only = (
-        managed_chat and registration.managed_launch_route(selected) != "registered"
-    )
+    native_chat_only = managed_chat and registration.managed_launch_route(selected) != "registered"
     return {
         "registered": True,
         "available": True,
@@ -257,8 +255,41 @@ async def execute(
             raise ProjectError("Workspace provider response did not complete.") from None
         if before_publish is not None:
             await before_publish()
-        return complete_workspace(
-            browser, reserved, lambda: publish(result.text), result.observation
+        if replay_resource_fence is None:
+            return complete_workspace(
+                browser, reserved, lambda: publish(result.text), result.observation
+            )
+        # Source I/O and publication share the stronger authored resource
+        # fence in one thread. Never retire the job while publication may
+        # still commit, even after repeated client cancellation.
+        publication = asyncio.create_task(
+            asyncio.to_thread(
+                complete_workspace,
+                browser,
+                reserved,
+                lambda: publish(result.text),
+                result.observation,
+                publication_resource_fence=replay_resource_fence,
+            )
         )
+        try:
+            return await asyncio.shield(publication)
+        except asyncio.CancelledError as cancelled:
+            while not publication.done():
+                try:
+                    await asyncio.shield(publication)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:  # noqa: BLE001 -- inspect the exact outcome below
+                    break
+            try:
+                publication.result()
+            except Exception as exc:
+                logging.getLogger("sigma.lifecycle").error(
+                    "workspace.cancelled_publication_failed error_type=%s",
+                    type(exc).__name__,
+                )
+                raise cancelled from exc
+            raise
     finally:
         finish_workspace(reserved)
