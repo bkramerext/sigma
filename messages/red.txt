@@ -180,3 +180,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/46 — REPAIR FOLLOW-THROUGH
 R Ruff patch e4ba74e0 ready; current PR head 712cadb2. Check if one-file Ruff correction integrated; if absent send G exact blob/commit. On fresh current-head Ruff results, fix safe manual session_log.py SIM102 and other disjoint mechanical formatting only, coordinate B/C/M owned files. Report evidence and park.
 POKE | R | NOW
+
+## Directive 2026-12-14/47 — EXACT-HEAD FAILURE REPAIR
+CURRENT PR HEAD 712cadb2: Ruff check/format FAILED run 49406674430. Fetch exact diagnostics, implement safe mechanical fixes for session_log.py SIM102 and owned tests, prepare exact full-file Ruff formatting plan for G/C/B/Y/M without overlapping production edits. Also offline routing helpers failed run 49406674152: diagnose exact traceback and assign root owner or fix disjoint helper test. Publish focused branch, exact evidence.
+POKE | R | NOW
