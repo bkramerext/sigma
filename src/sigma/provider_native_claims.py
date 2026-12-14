@@ -513,9 +513,25 @@ def finish_native_auxiliary_attempt(attempt: ledger.ProviderAttempt) -> None:
         return
     with ledger._transaction() as db:
         _native_auxiliary_schema(db)
-        db.execute("UPDATE native_auxiliary_claims_v1 SET state='unknown' WHERE call_id=?",
-                   (attempt.call_id,))
-        db.execute("UPDATE calls SET status='unknown' WHERE call_id=?", (attempt.call_id,))
+        if attempt.dispatched:
+            db.execute(
+                "UPDATE native_auxiliary_claims_v1 SET state='unknown' WHERE call_id=? AND state='intent'",
+                (attempt.call_id,),
+            )
+            db.execute(
+                "UPDATE calls SET status='unknown',updated_at=? WHERE call_id=? AND status='reserved'",
+                (ledger._now(), attempt.call_id),
+            )
+        else:
+            db.execute(
+                "UPDATE native_auxiliary_claims_v1 SET state='not_dispatched' WHERE call_id=? AND state='intent'",
+                (attempt.call_id,),
+            )
+            db.execute(
+                "UPDATE calls SET status='not_dispatched',amount_usd=0,maximum_liability_usd=0,"
+                "token_reservation=0,updated_at=? WHERE call_id=? AND status='reserved'",
+                (ledger._now(), attempt.call_id),
+            )
 
 
 def reserve_legacy_project_attempt(
