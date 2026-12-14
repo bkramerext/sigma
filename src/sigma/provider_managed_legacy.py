@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from sigma.provider_registration import ProviderRegistration
     from sigma.provider_router import SelectedProvider
 
-
     NativeProjectClaim = Callable[
         [FencedRole, SelectedProvider, str, str, dict[str, Any], int],
         ProviderAttempt | None,
@@ -110,7 +109,6 @@ class NativeLegacySelection:
         ):
             raise projects.ProjectError("Managed native credential changed.")
         return fresh
-
 
     async def claim_project_attempt(
         self,
