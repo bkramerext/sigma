@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
@@ -321,11 +321,38 @@ def _verify_result_proof(db, marker, result, paid, cache_origin):
         raise ProjectError("Conversion result proof kind changed.")
 
 
+@contextmanager
+def _native_journal_role(path, marker, *, required=False):
+    """Hold live role for native journal mutation or same-route replay."""
+    from sigma.provider_lifecycle import role_fence
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is None:
+        if required:
+            raise ProjectError("Native conversion execution authority unavailable.")
+        yield False
+        return
+    if (
+        native.execution is None
+        or native.execution.kind != "text_conversion"
+        or native.execution.run_id != marker["operation_id"]
+        or native.project_id != marker["project_id"]
+        or native.path != path
+    ):
+        raise ProjectError("Native conversion journal identity changed.")
+    with role_fence(native.browser) as live:
+        _check_live_creator(native.browser, live, marker)
+        yield True
+
+
 def reserve(path: str, operation_id: str, marker: dict[str, Any], verify_source, *, native=False):
     _marker(marker)
     if operation_id != marker["operation_id"]:
         raise ProjectError("Conversion request identity changed.")
-    with project_write_lock(path):
+    with project_write_lock(path), _native_journal_role(path, marker, required=native) as scoped:
+        if scoped != native:
+            raise ProjectError("Conversion journal route changed.")
         _check_owner(path, marker)
         verify_source()
         with cloud_research._transaction() as db:
@@ -410,7 +437,7 @@ def complete(
     paid_provenance: dict[str, Any] | None = None,
     cache_origin: str | None = None,
 ):
-    with project_write_lock(path):
+    with project_write_lock(path), _native_journal_role(path, marker) as scoped:
         _check_owner(path, marker)
         verify_source()
         with cloud_research._transaction() as db:
@@ -423,6 +450,7 @@ def complete(
                 pending is None
                 or pending["marker"] != _encode(marker)
                 or pending["result"] is not None
+                or _native_mode(pending) != int(scoped)
                 or (
                     _native_mode(pending) == 1
                     and (
@@ -760,7 +788,8 @@ def complete_native(
     except (TypeError, ValueError, KeyError, AttributeError) as exc:
         raise ProjectError("Native conversion terminal output invalid.") from exc
     funding = "sponsored" if selected.kind == "chatgpt_sponsored" else "personal"
-    with project_write_lock(path), role_fence(browser):
+    with project_write_lock(path), role_fence(browser) as live:
+        _check_live_creator(browser, live, marker)
         _check_owner(path, marker)
         verify_source()
         with cloud_research._transaction() as db:
