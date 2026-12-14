@@ -206,6 +206,15 @@ class ProviderSettings:
             return self._preference(db, owner, connection_id)
 
     @contextmanager
+    def disconnect_revision_fence(self, owner: str, expected_revision: str):
+        """Hold inventory intent stable during a connection-scoped local removal."""
+        _identifier(owner)
+        _identifier(expected_revision)
+        with self._write() as db:
+            selection = self._selection(db, owner)
+            yield selection.revision != "0" and selection.revision == expected_revision
+
+    @contextmanager
     def dispatch_fence(
         self,
         owner: str,
