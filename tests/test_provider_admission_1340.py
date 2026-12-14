@@ -22,7 +22,7 @@ from sigma.inference_adapter import (
     UsageObservation,
     WireAdmission,
 )
-from sigma.provider_accounting import Tariff
+from sigma.provider_accounting import Tariff, receipt_usage_cost, settlement_cache_tokens
 from sigma.provider_admission import (
     AdmissionPolicy,
     _binding_json,
@@ -189,6 +189,67 @@ class AdmissionTests(unittest.TestCase):
         finish_intent(self.binding, AttemptReceipt("unknown"), "winning")
         finish_intent(self.binding, receipt, "winning")
         self.assertEqual(self.rows()[0], settled)
+
+    def test_short_gemini_terminal_settlement_preserves_raw_omission(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        policy = replace(self.policy, input_bound=200)
+        reserve_intent(self.wire(binding), "claim", policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
+        # Reproduce the historical hold, then reconcile the same receipt without
+        # another physical dispatch or a fabricated provider count.
+        with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
+            finish_intent(binding, receipt, "claim")
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+        finish_intent(binding, receipt, "claim")
+        settled, projected = self.rows()
+        self.assertEqual(settled["state"], "settled")
+        self.assertEqual(projected["token_reservation"], 149)
+        self.assertEqual(
+            settled["charged_units"],
+            cloud_research._money_units(Decimal("0.000538"), upward=True),
+        )
+        finish_intent(binding, receipt, "claim")
+        self.assertEqual(self.rows()[0], settled)
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT cached_input_tokens,digest FROM provider_receipt_evidence_v1"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(None, settled["receipt_digest"])])
+
+    def test_short_gemini_cache_rule_is_narrow(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        receipt = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
+        self.assertEqual(settlement_cache_tokens(binding, receipt), 0)
+        self.assertEqual(receipt_usage_cost(self.tariff, binding, receipt), Decimal("0.000538"))
+        for other_binding, other_receipt in (
+            (self.binding, receipt),
+            (binding, replace(receipt, state="unknown")),
+            (binding, replace(receipt, http_status=404)),
+            (binding, replace(receipt, usage=UsageObservation(6144, 30, None, 28))),
+            (binding, replace(receipt, usage=UsageObservation(None, 30, None, 28))),
+            (binding, replace(receipt, usage=UsageObservation(119, None, None, 28))),
+            (binding, replace(receipt, usage=UsageObservation(119, 30, None, 28, True))),
+        ):
+            with self.subTest(receipt=other_receipt, model=other_binding.model):
+                self.assertIsNone(receipt_usage_cost(self.tariff, other_binding, other_receipt))
+        explicit = replace(receipt, usage=UsageObservation(119, 30, 5, 28))
+        self.assertEqual(settlement_cache_tokens(binding, explicit), 5)
+        self.assertEqual(receipt_usage_cost(self.tariff, binding, explicit), Decimal("0.000533"))
+
+    def test_short_gemini_conflicting_cache_receipts_hold(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        omitted = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
+        with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
+            finish_intent(binding, omitted, "claim")
+        finish_intent(
+            binding, replace(omitted, usage=UsageObservation(119, 30, 5, 28)), "claim"
+        )
+        row, projection = self.rows()
+        self.assertEqual(row["state"], "unknown")
+        self.assertEqual(row["conflict"], 1)
+        self.assertIsNone(row["charged_units"])
+        self.assertEqual(projection["token_reservation"], 250)
 
     def test_bulk_recovery_keeps_full_liability(self):
         reserve_intent(self.wire(), "claim", self.policy)

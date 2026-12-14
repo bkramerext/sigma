@@ -1,7 +1,13 @@
 """Pure B4 rate/usage arithmetic; no funding ledger or dispatch side effects."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sigma.inference_adapter import AttemptReceipt, InferenceBinding
 
 _MILLION = Decimal(1_000_000)
 
@@ -107,3 +113,51 @@ def usage_cost(
         if input_cost is None or output_cost is None:
             return None
         return (input_cost + output_cost) / _MILLION
+
+# Reviewed 2026-12-13, Vertex context caching limits and UsageMetadata:
+# https://docs.cloud.google.com/gemini/platform/models/capabilities/context-caching
+# https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1beta1/GenerateContentResponse
+# The prompt total includes cached input. Gemini 3.7 Flash requires at least
+# 6,144 tokens for caching. Keep this model-specific rule stable for historical
+# proof reconstruction; do not generalize it to other models or missing totals.
+_GEMINI_37_CACHE_MINIMUM = 6144
+
+
+def settlement_cache_tokens(binding: InferenceBinding, receipt: AttemptReceipt) -> int | None:
+    """Use an observed count, or derive zero for a proven ineligible prompt.
+
+    This is a billing derivation, not a modification of provider evidence.
+    Raw observations and their digests must retain the original absent count.
+    """
+    usage = receipt.usage
+    if (
+        usage.cached_input_tokens is None
+        and binding.family == "vertex"
+        and binding.model == "gemini-3.7-flash"
+        and receipt.state == "terminal"
+        and receipt.http_status == 200
+        and not usage.invalid
+        and _tokens(usage.input_tokens)
+        and _tokens(usage.output_tokens)
+        and usage.input_tokens is not None
+        and usage.input_tokens < _GEMINI_37_CACHE_MINIMUM
+    ):
+        return 0
+    return usage.cached_input_tokens
+
+
+def receipt_usage_cost(
+    tariff: Tariff | None, binding: InferenceBinding, receipt: AttemptReceipt
+) -> Decimal | None:
+    """Calculate identical charges at admission and independent proof checks."""
+    if receipt.state != "terminal":
+        return None
+    usage = receipt.usage
+    return usage_cost(
+        tariff,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cached_input_tokens=settlement_cache_tokens(binding, receipt),
+        reasoning_output_tokens=usage.reasoning_output_tokens,
+        invalid_usage=usage.invalid,
+    )

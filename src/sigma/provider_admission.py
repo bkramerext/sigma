@@ -17,8 +17,19 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 
 from sigma import cloud_research, cloud_workspaces
-from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
-from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    UsageObservation,
+    WireAdmission,
+)
+from sigma.provider_accounting import (
+    Tariff,
+    maximum_liability,
+    receipt_usage_cost,
+    settlement_cache_tokens,
+)
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
@@ -494,18 +505,18 @@ def historical_binding(attempt_id: str) -> InferenceBinding | None:
 
 
 def _record_observation(
-    db: sqlite3.Connection, attempt_id: str, receipt: AttemptReceipt
+    db: sqlite3.Connection, binding: InferenceBinding, receipt: AttemptReceipt
 ) -> tuple[str, bool]:
     """Append bounded credential-free facts; conflicting terminals never reprice."""
+    attempt_id = binding.attempt_id
     digest = hashlib.sha256(
         json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     prior = db.execute(
         "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
     ).fetchall()
-    if any(row["digest"] == digest for row in prior):
-        return digest, False
-    if len(prior) >= 16:
+    recorded = any(row["digest"] == digest for row in prior)
+    if not recorded and len(prior) >= 16:
         return digest, True
     usage = receipt.usage
     fields = (
@@ -515,10 +526,11 @@ def _record_observation(
         usage.cached_input_tokens,
         usage.reasoning_output_tokens,
     )
+    comparison = (*fields[:3], settlement_cache_tokens(binding, receipt), fields[4])
     contradiction = False
     if receipt.state == "terminal":
         for row in prior:
-            if row["state"] != "terminal":
+            if row["state"] != "terminal" or row["digest"] == digest:
                 continue
             old = tuple(
                 row[key]
@@ -530,19 +542,26 @@ def _record_observation(
                     "reasoning_output_tokens",
                 )
             )
+            old_receipt = AttemptReceipt(
+                "terminal", UsageObservation(*old[1:], bool(row["invalid"])), old[0]
+            )
+            old_comparison = (
+                *old[:3], settlement_cache_tokens(binding, old_receipt), old[4]
+            )
             if (
                 row["invalid"]
                 or usage.invalid
                 or any(
                     before is not None and after is not None and before != after
-                    for before, after in zip(old, fields, strict=True)
+                    for before, after in zip(old_comparison, comparison, strict=True)
                 )
             ):
                 contradiction = True
-    db.execute(
-        "INSERT INTO provider_receipt_evidence_v1 VALUES (?,?,?,?,?,?,?,?,?)",
-        (attempt_id, digest, receipt.state, *fields, int(usage.invalid)),
-    )
+    if not recorded:
+        db.execute(
+            "INSERT INTO provider_receipt_evidence_v1 VALUES (?,?,?,?,?,?,?,?,?)",
+            (attempt_id, digest, receipt.state, *fields, int(usage.invalid)),
+        )
     return digest, contradiction
 
 
@@ -583,7 +602,7 @@ def finish_intent(binding: InferenceBinding, receipt: AttemptReceipt, claim_id: 
             or projection["status"] == "not_dispatched"
         ):
             raise _ERROR("Provider attempt projection conflicts with durable intent.")
-        digest, contradiction = _record_observation(db, binding.attempt_id, receipt)
+        digest, contradiction = _record_observation(db, binding, receipt)
         if row["state"] == "settled":
             if contradiction or (receipt.state == "terminal" and row["receipt_digest"] != digest):
                 db.execute(
@@ -627,14 +646,7 @@ def finish_intent(binding: InferenceBinding, receipt: AttemptReceipt, claim_id: 
         )
         charge = None
         if known and binding.funding != "personal":
-            charge = usage_cost(
-                _read_tariff(row["tariff"]),
-                input_tokens=incoming,
-                output_tokens=outgoing,
-                cached_input_tokens=usage.cached_input_tokens,
-                reasoning_output_tokens=usage.reasoning_output_tokens,
-                invalid_usage=usage.invalid,
-            )
+            charge = receipt_usage_cost(_read_tariff(row["tariff"]), binding, receipt)
             known = charge is not None
         if not known:
             db.execute(

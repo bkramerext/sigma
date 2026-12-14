@@ -16,7 +16,7 @@ from typing import Literal
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
-from sigma.provider_accounting import maximum_liability, usage_cost
+from sigma.provider_accounting import maximum_liability, receipt_usage_cost
 from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
@@ -187,13 +187,7 @@ def _read(
             return None
     else:
         tariff = _read_tariff(row["tariff"])
-        measured = usage_cost(
-            tariff,
-            input_tokens=incoming,
-            output_tokens=outgoing,
-            cached_input_tokens=cached,
-            reasoning_output_tokens=reasoning,
-        )
+        measured = receipt_usage_cost(tariff, binding, receipt)
         if (
             measured is None
             or type(charge) is not int

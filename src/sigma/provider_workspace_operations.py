@@ -26,7 +26,7 @@ from sigma.inference_adapter import (
     UsageObservation,
 )
 from sigma.projects import ProjectError
-from sigma.provider_accounting import maximum_liability, usage_cost
+from sigma.provider_accounting import maximum_liability, receipt_usage_cost
 from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 
@@ -484,13 +484,7 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
     tariff = _read_tariff(row["tariff"])
     if tariff is None:
         raise ProjectError("Workspace settlement tariff unavailable.")
-    measured = usage_cost(
-        tariff,
-        input_tokens=incoming,
-        output_tokens=outgoing,
-        cached_input_tokens=cached,
-        reasoning_output_tokens=reasoning,
-    )
+    measured = receipt_usage_cost(tariff, binding, settled)
     if (
         measured is None
         or saved["cost_limit_units"] is None

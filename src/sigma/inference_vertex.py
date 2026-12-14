@@ -48,6 +48,7 @@ from sigma.inference_adapter import (
     vertex_usage,
 )
 from sigma.projects import ProjectError
+from sigma.provider_accounting import settlement_cache_tokens
 
 T = TypeVar("T", bound=BaseModel)
 _IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
@@ -399,11 +400,16 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             and model in self.capability.response_models
             and not invalid_terminal
         )
-        return (
-            AttemptReceipt("terminal" if terminal else "unknown", usage, self.status),
-            reason,
-            model,
-        )
+        receipt = AttemptReceipt("terminal" if terminal else "unknown", usage, self.status)
+        if (
+            usage.cached_input_tokens is None
+            and high_water.get("cached", 0) > 0
+            and settlement_cache_tokens(self.binding, receipt) == 0
+        ):
+            # A final omission cannot justify derived zero after a positive
+            # cache observation in this same response.
+            receipt = replace(receipt, usage=replace(usage, invalid=True))
+        return receipt, reason, model
 
 
 def _text(response: ModelResponse) -> str:

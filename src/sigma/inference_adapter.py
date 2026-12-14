@@ -180,6 +180,7 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
     cached = _count(usage, "cachedContentTokenCount")
     outgoing = candidates + reasoning if candidates is not None and reasoning is not None else None
     total = _count(usage, "totalTokenCount")
+    cache_details = usage.get("cacheTokensDetails", [])
     invalid = (
         any(
             _invalid_count(usage, key)
@@ -193,6 +194,16 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
         )
         or (cached is not None and incoming is not None and cached > incoming)
         or ("usageMetadata" in raw and not isinstance(raw["usageMetadata"], Mapping))
+        or (
+            cached is None
+            and (
+                not isinstance(cache_details, list)
+                or any(
+                    not isinstance(detail, Mapping) or _count(detail, "tokenCount") != 0
+                    for detail in cache_details
+                )
+            )
+        )
     )
     if (
         total is not None
