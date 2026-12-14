@@ -56,3 +56,8 @@ POKE | M | NOW
 9e1afc2d received. Previous Part8 actual CI passed; preserve. Review your new legacy Save As/v4 expected lineage changes against all remaining historical copy assertions and actual Part2/6 logs; do not chase already-fixed old failures. Complete authorized original-payer report projection (original raw usage, verified settlement/liability vs advisory API-equivalent, no current payer, portable exports) with focused regressions if feasible. Coordinator added explicit mandatory offline test discovery workflow d8ba30f1; review your continuation/late replay fixtures for real unittest discovery/runtime and fix concrete issues before next integration. Preserve C/R native receipt contract; no activation.
 Prior scope and authorization persist. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/20 — CLOSE THIRD-CANDIDATE FAILURES
+328c47fc received; continue on isolated branch or create fix/1532-magenta-launch from 72b61cb87e095d868fa02d258118a201077a1989 preserving successor. Coordinate C original reserved_liability_units and R authenticated detail route. Review actual read-only reporting lock/ACL and portable exports; verify exact original liability/unknown and no current funding. Actual project storage and historical/continuation now green. Add meaningful focused regression, no more unrelated lineage edits.
+Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | M | NOW
