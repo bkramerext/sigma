@@ -17899,11 +17899,45 @@ async def _portfolio_role_call(
     semaphore: asyncio.Semaphore,
     state_lock: asyncio.Lock,
 ) -> bool | Literal["retry", "funding_wait"]:
+    from sigma.provider_managed_legacy import use_native_attempt
+    from sigma.provider_pmt import role_slot
+
+    record = _read(path, session_id)
+    native = _native_session_authority(
+        path, record.get("project_id"), required=record.get("managed_native_execution") is True
+    )
+    if native is None or "inference_admission_version" in record:
+        return await _portfolio_role_call_scoped(
+            session_id, path, strategy_id, role, cycle, semaphore, state_lock
+        )
+    if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+        return False
+    attempt = await native.refresh_for_attempt(slot=role_slot(role))
+    with use_native_attempt(native, attempt):
+        return await _portfolio_role_call_scoped(
+            session_id, path, strategy_id, role, cycle, semaphore, state_lock
+        )
+
+
+async def _portfolio_role_call_scoped(
+    session_id: str,
+    path: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    semaphore: asyncio.Semaphore,
+    state_lock: asyncio.Lock,
+) -> bool | Literal["retry", "funding_wait"]:
     initial_record = _read(path, session_id)
     if "inference_admission_version" in initial_record:
         from sigma.research_role_scheduler import admitted_role_call
 
         return await admitted_role_call(session_id, path, strategy_id, role, cycle, state_lock)
+    native = _native_session_authority(
+        path,
+        initial_record.get("project_id"),
+        required=initial_record.get("managed_native_execution") is True,
+    )
     arm_marker = rq_bounded_admission.validate_execution_record(initial_record, path)
     if role == "skeptic":
         await _complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
@@ -18218,6 +18252,10 @@ async def _portfolio_role_call(
                     "Selected model is unavailable; session paused before a new call: "
                     + config.get("message", "model access is unavailable")
                 )
+            if native is not None and (
+                config["model"], config["reasoning_effort"]
+            ) != (native.selected.model, native.selected.effort):
+                raise ProjectError("Managed native role selection changed before reservation.")
             _apply_live_model_selection(record, config)
             if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
                 record["deadline_at"]
@@ -18539,6 +18577,10 @@ async def _portfolio_role_call(
                 else None,
                 "token_reservation": token_reserve if cloud_research.billing_enabled() else None,
             }
+            if native is not None:
+                from dataclasses import asdict
+
+                step["pmt"] = asdict(native.selected.pmt)
             if record.get("iteration_contract_version") == CONTRACT_VERSION:
                 step["iteration_dispatch"] = dispatch_checkpoint(
                     Scope(session_id, strategy_id, cycle),
@@ -21740,6 +21782,39 @@ async def _portfolio_supervisor_call(
     cycle: int,
     state_lock: asyncio.Lock,
 ) -> None:
+    from sigma.provider_managed_legacy import use_native_attempt
+
+    async with state_lock:
+        record = _read(path, session_id)
+        native = _native_session_authority(
+            path,
+            record.get("project_id"),
+            required=record.get("managed_native_execution") is True,
+        )
+        if native is not None and any(
+            item.get("pair_key") == f"{strategy_id}:{cycle}"
+            for item in record.get("supervisor_reviews", [])
+        ):
+            return
+    if native is None or "inference_admission_version" in record:
+        await _portfolio_supervisor_call_scoped(
+            session_id, path, strategy_id, cycle, state_lock
+        )
+        return
+    attempt = await native.refresh_for_attempt(slot="secondary")
+    with use_native_attempt(native, attempt):
+        await _portfolio_supervisor_call_scoped(
+            session_id, path, strategy_id, cycle, state_lock
+        )
+
+
+async def _portfolio_supervisor_call_scoped(
+    session_id: str,
+    path: str,
+    strategy_id: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+) -> None:
     """Safely meter and checkpoint one independent process review per accepted pair.
 
     An interrupted or uncertain review is never replayed. Review failure cannot
@@ -21774,11 +21849,6 @@ async def _portfolio_supervisor_call(
                 record.get("project_id"),
                 required=record.get("managed_native_execution") is True,
             )
-            if native is not None and (record["model"], record["reasoning_effort"]) != (
-                native.selected.model,
-                native.selected.effort,
-            ):
-                raise ProjectError("Managed native Supervisor selection changed.")
             if rq_bounded_admission.validate_execution_record(record, path) != arm_marker:
                 raise ProjectError("Bounded arm changed before Supervisor reservation")
             settings = record.get("session_settings")
@@ -21814,8 +21884,8 @@ async def _portfolio_supervisor_call(
                 _save(path, record)
                 return
             objective = session_supervisor.research_objective(record)
-            model = record["model"]
-            effort = record["reasoning_effort"]
+            model = native.selected.model if native is not None else record["model"]
+            effort = native.selected.effort if native is not None else record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.
             versioned = _effective_steering_v2(record)
             if arm_marker is not None and versioned:
@@ -21983,6 +22053,10 @@ async def _portfolio_supervisor_call(
                 "budget_reservation": reservation,
                 "cost_reserve": cost_reserve if cost_cap is not None else None,
             }
+            if native is not None:
+                from dataclasses import asdict
+
+                review["pmt"] = asdict(native.selected.pmt)
             reviews.append(review)
             record["calls_used"] += 1
             record["tokens_reserved"] = int(record.get("tokens_reserved") or 0) + token_reserve

@@ -315,3 +315,24 @@ def use_native_selection(authority: NativeLegacySelection) -> Iterator[None]:
         yield
     finally:
         _native.reset(token)
+
+
+@contextmanager
+def use_native_attempt(
+    parent: NativeLegacySelection, attempt: NativeLegacySelection
+) -> Iterator[None]:
+    """Replace only the selected PMT for this task, never its domain authority."""
+    if (
+        _native.get() is not parent
+        or replace(attempt, selected=parent.selected) != parent
+        or attempt.selected.connection_id != parent.selected.connection_id
+        or attempt.selected.kind != parent.selected.kind
+        or attempt.selected.family != parent.selected.family
+        or attempt.selected.transport_mode != parent.selected.transport_mode
+    ):
+        raise projects.ProjectError("Managed native attempt authority changed.")
+    token = _native.set(attempt)
+    try:
+        yield
+    finally:
+        _native.reset(token)
