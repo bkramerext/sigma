@@ -641,3 +641,144 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(len(supervisor_sends), 1)
                 self.assertEqual(len(calls()), 2)
+
+    async def test_native_start_stop_resume_keeps_scope_and_saved_attempts(self):
+        import os
+        import tempfile
+        from dataclasses import replace
+        from pathlib import Path
+        from uuid import uuid4
+
+        from sigma import cloud_auth, cloud_research, cloud_workspaces, projects
+        from sigma.provider_lifecycle import BrowserAuthority
+        from sigma.provider_project_fence import ExecutionIdentity
+        from sigma.provider_router import SelectedProvider
+        from sigma.provider_routing import CatalogScope
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        path = root / "worker.sigma"
+        entered = asyncio.Event()
+        attempts = []
+        session_id = None
+        key = str(uuid4())
+        selected = SelectedProvider(
+            "connection",
+            "chatgpt",
+            "openai",
+            "gpt-6-luna",
+            "low",
+            CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v"),
+            "1",
+            "1",
+            "chatgpt",
+        )
+        configuration = {
+            "available": True,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
+        select_sources = rs.select_method_sources
+
+        def offline_sources(*args, **kwargs):
+            return select_sources(*args, **{**kwargs, "fetch_content": False})
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_PROJECTS_ROOT": str(root),
+                    "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                },
+            ),
+            patch.object(cloud_workspaces, "current", return_value=None),
+            patch.object(cloud_workspaces, "enabled", return_value=False),
+            patch.object(cloud_auth, "local_sponsored_principal", return_value=None),
+            patch.object(NativeLegacySelection, "resolve", return_value=self.credential),
+            patch.object(rs, "configuration", return_value=configuration),
+            patch.object(rs, "select_method_sources", side_effect=offline_sources),
+            patch.object(rs, "_require_current_local_backend"),
+            patch.object(rs, "execution_capabilities", return_value=[]),
+            patch("sigma.memory_guard.require_capacity"),
+        ):
+            from research_sessions_part1 import investigation, skeptic, wait_for
+
+            view = projects.initialize_project(path, "Native session fixture", "Check a recurrence")
+            strategy = projects.create_strategy(
+                path, "Saved approach", "Derive and check boundary conditions."
+            ).project.strategies[0]
+            limits = rs.save_limits(
+                str(path), {**rs.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 4}
+            )
+            authority = NativeLegacySelection(
+                cast(Any, object()),
+                BrowserAuthority("owner", "generation", "proof"),
+                selected,
+                view.project.id,
+                view.path,
+                execution=ExecutionIdentity("session", key),
+            )
+
+            async def provider(record, role, context, timeout_seconds=None, step_id=None):
+                native = current_native_selection()
+                self.assertIsNotNone(native)
+                assert native is not None
+                self.assertIsNotNone(native.execution)
+                assert native.execution is not None
+                self.assertEqual(native.selected, selected)
+                self.assertEqual(record["project_id"], authority.project_id)
+                self.assertEqual(record["model"], selected.model)
+                self.assertFalse(cloud_research.billing_enabled())
+                self.assertIsInstance(step_id, str)
+                attempts.append((native.execution.run_id, role, step_id))
+                if len(attempts) == 1:
+                    entered.set()
+                    await asyncio.Event().wait()
+                output = investigation(1) if role == "investigator" else skeptic(1, "stop")
+                return output, {"input_tokens": 120, "output_tokens": 80}
+
+            with patch.object(rs, "_call", side_effect=provider):
+                try:
+                    with use_native_selection(authority):
+                        started = await rs.start_session(
+                            view.path,
+                            strategy.id,
+                            key,
+                            view.project.id,
+                            self.credential["identity"],
+                            expected_limits=limits,
+                        )
+                    session_id = started["id"]
+                    self.assertIsNone(current_native_selection())
+                    await asyncio.wait_for(entered.wait(), 5)
+                    self.assertEqual(attempts[0][:2], (key, "investigator"))
+                    stopped = await rs.control_session(view.path, session_id, "stop")
+                    self.assertEqual(stopped["status"], "stopped")
+                    old = rs._read(view.path, session_id)
+                    self.assertIs(old["managed_native_execution"], True)
+                    self.assertEqual(old["steps"][0]["id"], attempts[0][2])
+                    with self.assertRaisesRegex(ProjectError, "explicit managed native"):
+                        await rs.control_session(view.path, session_id, "resume")
+                    self.assertEqual(len(attempts), 1)
+                    resumed_authority = replace(
+                        authority, execution=ExecutionIdentity("session", session_id)
+                    )
+                    with use_native_selection(resumed_authority):
+                        resumed = await rs.control_session(view.path, session_id, "resume")
+                    self.assertEqual(resumed["status"], "queued")
+                    self.assertIsNone(current_native_selection())
+                    result = await asyncio.wait_for(wait_for(path, session_id), 15)
+                    self.assertEqual(result["status"], "ended", result.get("message"))
+                    saved = rs._read(view.path, session_id)
+                    self.assertEqual(len(saved["artifacts"]), 1)
+                    self.assertEqual(saved["steps"][0], old["steps"][0])
+                    self.assertEqual(len(attempts), 3)
+                    self.assertTrue(all(item[0] == session_id for item in attempts[1:]))
+                    self.assertEqual(len({item[2] for item in attempts}), 3)
+                finally:
+                    if session_id is not None:
+                        task = rs._tasks.get(session_id)
+                        if task is not None and not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
