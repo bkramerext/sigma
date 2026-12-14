@@ -454,11 +454,23 @@ def _original_project_rows(
         marker is None
         or job is None
         or call is None
-        or tuple(marker[key] for key in (
-            "job_id", "workspace_id", "owner", "project_id", "locator", "epoch",
-            "fingerprint", "model", "funding", "reserved_units", "reserved_tokens",
-            "global_cap_exempt",
-        ))
+        or tuple(
+            marker[key]
+            for key in (
+                "job_id",
+                "workspace_id",
+                "owner",
+                "project_id",
+                "locator",
+                "epoch",
+                "fingerprint",
+                "model",
+                "funding",
+                "reserved_units",
+                "reserved_tokens",
+                "global_cap_exempt",
+            )
+        )
         != (
             attempt.job_id,
             claim.workspace_id,
@@ -473,10 +485,18 @@ def _original_project_rows(
             claim.reserved_tokens,
             int(claim.global_cap_exempt),
         )
-        or tuple(job[key] for key in (
-            "workspace_id", "project_id", "project_relpath", "process_epoch",
-            "idempotency_key", "job_kind", "session_slot",
-        ))
+        or tuple(
+            job[key]
+            for key in (
+                "workspace_id",
+                "project_id",
+                "project_relpath",
+                "process_epoch",
+                "idempotency_key",
+                "job_kind",
+                "session_slot",
+            )
+        )
         != (
             claim.workspace_id,
             claim.project_id,

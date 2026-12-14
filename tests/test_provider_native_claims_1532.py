@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from sigma import chat_supervisor, cloud_auth, cloud_research, cloud_workspaces
+from sigma import chat_supervisor, cloud_auth, cloud_research, cloud_workspaces, projects
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole
@@ -19,9 +19,11 @@ from sigma.provider_native_claims import (
     complete_native_workspace,
     finish_native_workspace,
     replay_native_workspace,
+    reserve_legacy_project_attempt,
     reserve_native_workspace,
     settle_native_workspace,
 )
+from sigma.provider_project_fence import ExecutionIdentity, ProjectAdmission
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
 from sigma.provider_workspace_operations import WorkspaceOperation
@@ -510,3 +512,161 @@ class NativeClaimsTests(unittest.TestCase):
                         replay_native_workspace(browser, operation, resource_fence=source_fence)
             self.assertEqual(self.calls(), [("usage_estimated", 0.02, 15)])
         self.assertTrue(entered)
+
+    def _project_claim_fixture(self):
+        path = str(self.quota.workspace.path / "fixture.sigma")
+        proof = ProjectAdmission(
+            "owner",
+            "workspace",
+            "project-id",
+            path,
+            "fixture.sigma",
+            ExecutionIdentity("preview", str(uuid4())),
+            projects._file_lock_owner(),
+        )
+        payload = {
+            **self.payload,
+            "reasoning": {"effort": self.selected.effort},
+            "stream": True,
+        }
+        return proof, payload
+
+    def test_native_project_claim_requires_original_live_fence_and_exact_payer(self):
+        proof, payload = self._project_claim_fixture()
+        with (
+            patch("sigma.provider_native_claims.current_project_admission") as current,
+            patch(
+                "sigma.provider_native_claims.locked_job_quota", return_value=self.quota
+            ) as quota,
+        ):
+            for invalid in (
+                None,
+                replace(proof, owner="other"),
+                replace(proof, project_id="other"),
+                replace(proof, path="/unrelated.sigma"),
+                replace(proof, locator=""),
+                replace(proof, execution=ExecutionIdentity("session", str(uuid4()))),
+            ):
+                current.return_value = invalid
+                with self.assertRaises(ProjectError):
+                    reserve_legacy_project_attempt(
+                        self.live, self.selected, proof.project_id, proof.path, payload, 50
+                    )
+            quota.assert_not_called()
+            current.return_value = proof
+            for invalid in (
+                replace(self.selected, model="other"),
+                replace(self.selected, scope=replace(self.selected.scope, owner="other")),
+                replace(
+                    self.selected,
+                    scope=replace(self.selected.scope, authorization_generation=""),
+                ),
+            ):
+                with self.assertRaises(ProjectError):
+                    reserve_legacy_project_attempt(
+                        self.live, invalid, proof.project_id, proof.path, payload, 50
+                    )
+            with self.assertRaises(ProjectError):
+                reserve_legacy_project_attempt(
+                    self.live,
+                    self.selected,
+                    proof.project_id,
+                    proof.path,
+                    {**payload, "max_output_tokens": 50},
+                    50,
+                )
+            current.return_value = replace(proof, workspace_id="other")
+            with self.assertRaises(ProjectError):
+                reserve_legacy_project_attempt(
+                    self.live, self.selected, proof.project_id, proof.path, payload, 50
+                )
+            current.return_value = proof
+            self.assertIsNone(
+                reserve_legacy_project_attempt(
+                    self.live,
+                    replace(self.selected, kind="chatgpt"),
+                    proof.project_id,
+                    proof.path,
+                    payload,
+                    50,
+                )
+            )
+            quota.assert_called_with(self.live, "owner", "personal")
+            self.assertFalse(self.path.exists())
+            self.auth.rollback()
+            with self.assertRaises(ProjectError):
+                reserve_legacy_project_attempt(
+                    self.live, self.selected, proof.project_id, proof.path, payload, 50
+                )
+            self.assertFalse(self.path.exists())
+
+    def test_native_project_claim_settles_without_current_scope_or_workspace(self):
+        proof, payload = self._project_claim_fixture()
+        with (
+            patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
+        ):
+            attempt = reserve_legacy_project_attempt(
+                self.live, self.selected, proof.project_id, proof.path, payload, 50
+            )
+            unknown = reserve_legacy_project_attempt(
+                self.live, self.selected, proof.project_id, proof.path, payload, 50
+            )
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                reserve_legacy_project_attempt(
+                    self.live, self.selected, proof.project_id, proof.path, payload, 50
+                )
+        assert attempt is not None and unknown is not None
+        assert attempt.native_project_claim is not None
+        self.assertIsNone(attempt.native_claim)
+        self.assertEqual(attempt.native_project_claim.locator, proof.locator)
+        self.assertEqual(attempt.native_funding, "sponsored")
+        with cloud_research._transaction() as db:
+            jobs = db.execute(
+                "SELECT workspace_id,project_id,project_relpath,job_kind,session_slot FROM jobs"
+            ).fetchall()
+            self.assertEqual(
+                [tuple(row) for row in jobs],
+                [("workspace", proof.project_id, proof.locator, "auxiliary", 0)] * 2,
+            )
+            self.assertIsNone(
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='native_workspace_claims_v1'"
+                ).fetchone()
+            )
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                cloud_research._reject_claimed_provider_call(db, attempt.call_id)
+        # No scope/role/credential or ambient workspace may be consulted.
+        self.auth.rollback()
+        attempt.dispatched = unknown.dispatched = True
+        response = {"usage": {"input_tokens": 12, "output_tokens": 3}}
+        with (
+            patch(
+                "sigma.provider_native_claims.locked_job_quota",
+                side_effect=AssertionError("current quota lookup"),
+            ),
+            patch("sigma.research_sessions._estimate_cost", return_value=0.02),
+        ):
+            for _ in range(2):
+                cloud_research.settle_provider_attempt(attempt, response)
+                cloud_research.finish_provider_attempt(attempt)
+            cloud_research.finish_provider_attempt(unknown)
+            changed = replace(
+                attempt,
+                native_project_claim=replace(attempt.native_project_claim, locator="other"),
+            )
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                cloud_research.finish_provider_attempt(changed)
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                cloud_research.settle_provider_attempt(
+                    attempt, {"usage": {"input_tokens": 13, "output_tokens": 3}}
+                )
+        self.assertEqual(
+            sorted(self.calls()), [("unknown", 0.1, 100), ("usage_estimated", 0.02, 15)]
+        )
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE jobs SET project_relpath='tampered' WHERE session_id=?", (attempt.job_id,)
+            )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            cloud_research.finish_provider_attempt(attempt)
