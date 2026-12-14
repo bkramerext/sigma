@@ -177,3 +177,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/48 — REPAIR FOLLOW-THROUGH
 Current PR head 712cadb2 fixes SecondaryUnconfiguredError; fresh CI running. Check whether your entitlement Ruff-only patch a8c0bafc is integrated; if not, publish disjoint formatting hunks based on current PR head and tell G exact SHA. Diagnose only current-head Personal staged authorization/local composition failures after completion. No duplicate settings fix.
 POKE | B | NOW
+
+## Directive 2026-12-14/49 — EXACT-HEAD FAILURE REPAIR
+CURRENT PR HEAD 712cadb2 CI has 5 failures, including B1 inference adapter candidate job run 49406674258. Diagnose actual failed job logs/steps for B1 candidate and implement smallest compatible repair in your owned router/resolver/adapter scope; coordinate C ownership before touching shared inference_adapter. Preserve original project authorization. Your earlier Ruff patch a8c0bafc should be sent to G for integration. No stale failure work.
+POKE | B | NOW
