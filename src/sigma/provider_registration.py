@@ -378,10 +378,11 @@ class ProviderRegistration:
         # Transport has completed and finalized the original attempt. Publish
         # synchronously under the native receipt/role transaction before returning
         # a successful result to the client, without querying today's payer.
-        from sigma.provider_native_claims import complete_native_domain, complete_native_workspace
+        from sigma.provider_native_claims import complete_native_workspace
 
         if operation.kind == "chat_supervisor":
             from sigma.chat_supervisor import parse_assessment
+            from sigma.provider_native_claims import complete_native_domain
 
             # Validate before publication as well as inside the native journal.
             assessment = parse_assessment(text)
