@@ -46,3 +46,8 @@ POKE | M | NOW
 a4d29421 received. PRIORITY actual runtime failures: Part6 job 151886493944 historical_restore + historical integration HISTORICAL_REBIND_REJECTED (2+5), inspect historical canonical projection, rebind and added root lineage; diagnose root cause and fix without weakening custody or hiding lineage. Part8 151886493921 actual paired Start/Resume proof None/not clean, coordinate C to pinpoint mismatched evidence, no bypass. Add reciprocal native_workspace_claims_v1 check inside registered reservation transaction, author/intent identity with R/C. R owns shared terminal Start test; preserve richer exact coverage and avoid editing same test now. Verify cancellation correction and narrow copy test; actual regression fixes over more isolated estimates.
 Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/17 — SECOND INTEGRATED CANDIDATE
+Branch fix/1532-magenta-final from c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2. Coordinator included explicit cached_tokens=0 success supervisor fixture + your actual proof diagnostics; preserve missing-cache negative regression. Work with C/R native historical replay and author/resource fences, terminal result publication and original payer projection. Diagnose actual historical restore or paired continuation failures if new CI red. No guard relaxation.
+Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | M | NOW
