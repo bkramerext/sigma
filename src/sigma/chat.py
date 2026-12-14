@@ -283,8 +283,8 @@ class NativeChatLaunch:
     model: str
     effort: str
     sponsored: bool
-    claim: Callable[[dict[str, Any], int], Awaitable[cloud_research.ProviderAttempt | None]] = field(
-        repr=False
+    claim: Callable[[dict[str, Any], int], Awaitable[cloud_research.ProviderAttempt | None]] = (
+        field(repr=False)
     )
 
 
@@ -621,20 +621,19 @@ async def respond(
         )
         return await _respond_admitted(admitted_route, conversation_id, payload)
 
-    if native_launch is not None:
-        if (
-            session_supervision
-            or external_session_billing
-            or reserved_wire is not None
-            or expected_mode is not None
-            or expected_identity_hash is not None
-            or return_raw_response
-            or model != native_launch.model
-            or reasoning_effort != native_launch.effort
-            or native_launch.credential["mode"] != "chatgpt"
-            or model_dispatch.uses_personal_worker(native_launch.credential)
-        ):
-            raise ProjectError("Managed native chat selection changed.")
+    if native_launch is not None and (
+        session_supervision
+        or external_session_billing
+        or reserved_wire is not None
+        or expected_mode is not None
+        or expected_identity_hash is not None
+        or return_raw_response
+        or model != native_launch.model
+        or reasoning_effort != native_launch.effort
+        or native_launch.credential["mode"] != "chatgpt"
+        or model_dispatch.uses_personal_worker(native_launch.credential)
+    ):
+        raise ProjectError("Managed native chat selection changed.")
     credential = native_launch.credential if native_launch is not None else await auth_context()
     if session_supervision and (
         credential["mode"] != expected_mode
