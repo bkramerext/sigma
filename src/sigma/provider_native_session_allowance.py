@@ -38,15 +38,17 @@ def _schema(db) -> None:
             attempt_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
             job_id TEXT NOT NULL, binding_json TEXT NOT NULL,
             claim_id TEXT NOT NULL, wire_sha TEXT NOT NULL,
-            state TEXT NOT NULL, receipt_sha TEXT
+            state TEXT NOT NULL, receipt_sha TEXT, receipt_json TEXT
         )
     """)
 
 
+def _receipt_json(receipt: AttemptReceipt) -> str:
+    return json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":"))
+
+
 def _receipt_digest(receipt: AttemptReceipt) -> str:
-    return hashlib.sha256(
-        json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    return hashlib.sha256(_receipt_json(receipt).encode()).hexdigest()
 
 
 def _known(receipt: AttemptReceipt) -> bool:
@@ -88,6 +90,7 @@ class NativeSessionAllowanceAuthority:
             or self.budget.cumulative_input_limit is not None
             or binding.effective_openai_mode() != "chatgpt"
             or self.selected.transport_mode != "chatgpt"
+            or self.selected.kind not in ("chatgpt", "chatgpt_sponsored")
             or binding.kind != self.selected.kind
             or (binding.model, binding.effort) != (self.selected.model, self.selected.effort)
             or fresh["mode"] != "chatgpt"
@@ -181,10 +184,12 @@ class NativeSessionAllowanceAuthority:
                 raise ProjectError("Original ordinary Session allowance is unavailable.")
             # All prior native/registered attempts remain on the same logical job.
             rows = db.execute(
-                "SELECT c.*,p.held_units,p.charged_units,p.conflict,p.attempt_id AS registered,"
-                "n.attempt_id AS native,n.state AS native_state "
+                "SELECT c.*,p.held_units,p.charged_units,p.conflict,p.state AS registered_state,"
+                "p.attempt_id AS registered,n.attempt_id AS native,n.state AS native_state "
                 "FROM calls c LEFT JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
+                "AND p.workspace_id=c.workspace_id AND p.job_id=c.session_id "
                 "LEFT JOIN native_session_attempts_v1 n ON n.attempt_id=c.call_id "
+                "AND n.workspace_id=c.workspace_id AND n.job_id=c.session_id "
                 "WHERE c.session_id=? AND c.workspace_id=?", (run, owner)
             ).fetchall()
             used_units = used_tokens = 0
@@ -193,6 +198,7 @@ class NativeSessionAllowanceAuthority:
                     row["status"] != "usage_estimated"
                     or (row["registered"] is None) == (row["native"] is None)
                     or row["conflict"]
+                    or (row["registered"] is not None and row["registered_state"] != "settled")
                     or (row["native"] is not None and row["native_state"] != "settled")
                 ):
                     raise ProjectError("Prior Session attempt requires reconciliation.")
@@ -221,7 +227,7 @@ class NativeSessionAllowanceAuthority:
                  int(quota.global_cap_exempt)),
             )
             db.execute(
-                "INSERT INTO native_session_attempts_v1 VALUES (?,?,?,?,?,?,'intent',NULL)",
+                "INSERT INTO native_session_attempts_v1 VALUES (?,?,?,?,?,?,'intent',NULL,NULL)",
                 (binding.attempt_id, owner, run, _binding_json(binding), claim_id, wire.body_sha256),
             )
 
@@ -250,7 +256,12 @@ class NativeSessionAllowanceAuthority:
             digest = _receipt_digest(receipt)
             if row["state"] == "settled":
                 if receipt.state == "terminal" and row["receipt_sha"] != digest:
-                    raise ProjectError("Native Session terminal receipt conflicts.")
+                    db.execute(
+                        "UPDATE native_session_attempts_v1 SET state='conflict' WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    )
+                return
+            if row["state"] == "conflict":
                 return
             usage = receipt.usage
             amount = (
@@ -267,6 +278,7 @@ class NativeSessionAllowanceAuthority:
                     (binding.attempt_id,),
                 )
                 return
+            assert usage.input_tokens is not None and usage.output_tokens is not None
             db.execute(
                 "UPDATE calls SET status='usage_estimated',amount_usd=?,token_reservation=?,"
                 "input_tokens=?,output_tokens=?,updated_at=? WHERE call_id=?",
@@ -274,6 +286,6 @@ class NativeSessionAllowanceAuthority:
                  usage.output_tokens, ledger._now(), binding.attempt_id),
             )
             db.execute(
-                "UPDATE native_session_attempts_v1 SET state='settled',receipt_sha=? "
-                "WHERE attempt_id=?", (digest, binding.attempt_id)
+                "UPDATE native_session_attempts_v1 SET state='settled',receipt_sha=?,receipt_json=? "
+                "WHERE attempt_id=?", (digest, _receipt_json(receipt), binding.attempt_id)
             )
