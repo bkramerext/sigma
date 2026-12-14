@@ -51,3 +51,8 @@ POKE | M | NOW
 Branch fix/1532-magenta-final from c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2. Coordinator included explicit cached_tokens=0 success supervisor fixture + your actual proof diagnostics; preserve missing-cache negative regression. Work with C/R native historical replay and author/resource fences, terminal result publication and original payer projection. Diagnose actual historical restore or paired continuation failures if new CI red. No guard relaxation.
 Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/18 — FINAL CI AND NATIVE RECEIPT REVIEW
+9e1afc2d received. Previous Part8 actual CI passed; preserve. Review your new legacy Save As/v4 expected lineage changes against all remaining historical copy assertions and actual Part2/6 logs; do not chase already-fixed old failures. Complete authorized original-payer report projection (original raw usage, verified settlement/liability vs advisory API-equivalent, no current payer, portable exports) with focused regressions if feasible. Coordinator added explicit mandatory offline test discovery workflow d8ba30f1; review your continuation/late replay fixtures for real unittest discovery/runtime and fix concrete issues before next integration. Preserve C/R native receipt contract; no activation.
+Prior scope and authorization persist. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | M | NOW
