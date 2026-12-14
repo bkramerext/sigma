@@ -97,3 +97,8 @@ POKE | R | NOW
 Branch fix/1532-red-release from 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea. Own final normal startup acceptance and release readiness. Coordinate G/C conversion (last identified route gap). Review actual integrated existing native/registered HTTP cases, update conservative native_chat_only status when existing coverage proves readiness. Fix actual ninth CI, no new architecture. Readiness gate stays false until actual integrated acceptance; no release flip before verified conversion and existing-feature evidence.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | R | NOW
+
+## Directive 2026-12-14/30 — EXACT TYPE-CHECK CLOSURE
+Continue fix/1532-red-release at b5f17d4b (or newer own head). Actual ninth SIGMA Part4 151984661709: api.py:6580–6582 three possibly unbound native port variables. Fix exact typed initialization/preflight without changing release readiness or native-only behavior; do not touch G conversion hunks. Existing startup acceptance already received. Return exact successor, then PARK.
+No paid calls, discretionary CI, main merge, new architecture or Lean. Report exact head on #1535.
+POKE | R | NOW
