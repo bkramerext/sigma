@@ -394,12 +394,19 @@ def reserve_native_auxiliary_attempt(
                 "WHERE session_id=? AND workspace_id=?",
                 (job.job_id, job.workspace_id),
             ).fetchone()
-            used = db.execute(
-                "SELECT COALESCE(SUM(CASE WHEN status IN ('reserved','unknown') "
-                "THEN maximum_liability_usd ELSE amount_usd END),0) FROM calls "
+            used_rows = db.execute(
+                "SELECT status,amount_usd,maximum_liability_usd FROM calls "
                 "WHERE session_id=? AND workspace_id=?",
                 (job.job_id, job.workspace_id),
-            ).fetchone()[0]
+            ).fetchall()
+            used_units = sum(
+                ledger._usd_units(
+                    row["maximum_liability_usd"]
+                    if row["status"] in ("reserved", "unknown")
+                    else row["amount_usd"]
+                )
+                for row in used_rows
+            )
             registered_bad = db.execute(
                 "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
                 "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id AND c.session_id=p.job_id "
@@ -428,7 +435,7 @@ def reserve_native_auxiliary_attempt(
             if prior[0] + 1 > budget.call_limit or prior[1] + max_tokens > budget.token_limit:
                 raise ProjectError("Original paper attempt allowance exhausted.")
             if (
-                ledger._usd_units(float(used) + liability)
+                used_units + ledger._usd_units(liability)
                 > ledger._ceiling_units(budget.cost_limit)
             ):
                 raise ProjectError("Original paper all-provider cost ceiling exhausted.")
