@@ -312,6 +312,15 @@ async def explain(
     if not isinstance(sha, str) or not record.get("pdf_available"):
         raise ProjectError("A valid saved paper PDF is required.")
     key = (str(project_path(path).resolve()), paper_id, sha)
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    flight_binding = (
+        f"native:{native.browser.owner}:{native.selected.connection_id}:"
+        f"{native.selected.selection_revision}:{native.selected.preference_revision}"
+        if native is not None
+        else expected_binding if auxiliary is not None else None
+    )
     async with _lock:
         task = _tasks.get(key)
         if task is None or task.done():
@@ -368,13 +377,11 @@ async def explain(
             task = asyncio.create_task(generate())
             memory_guard.track_task(task)
             _tasks[key] = task
-            if auxiliary is not None:
-                _auxiliary_tasks[key] = expected_binding
+            if flight_binding is not None:
+                _auxiliary_tasks[key] = flight_binding
             else:
                 _auxiliary_tasks.pop(key, None)
-        elif (key in _auxiliary_tasks) != (auxiliary is not None) or (
-            auxiliary is not None and _auxiliary_tasks.get(key) != expected_binding
-        ):
+        elif _auxiliary_tasks.get(key) != flight_binding:
             raise ProjectError("Explanation is active under another execution.")
     try:
         return await asyncio.shield(task)
