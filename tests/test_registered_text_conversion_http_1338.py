@@ -314,6 +314,8 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         )
         policies = []
         sends = []
+        catalog_fault = None
+        rejected_operations = []
         unknown = False
         held_request = None
         claimed = asyncio.Event()
@@ -412,6 +414,36 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
+            if catalog_fault is not None:
+                cache = registration.cache
+                # The resolver has already frozen the effective pair and its
+                # exact cache evidence. Change only that evidence before the
+                # real authority.before_dispatch, without changing preferences.
+                matching = [
+                    (scope, entry)
+                    for scope, entry in cache._entries.items()
+                    if scope.connection_id == binding.connection_id
+                    and scope.authorization_generation == binding.authorization_generation
+                ]
+                self.assertEqual(len(matching), 1)
+                scope, (expires, rows) = matching[0]
+                self.assertTrue(cache.is_current(scope, rows))
+                if catalog_fault == "expired":
+                    with patch.object(cache, "_clock", return_value=expires):
+                        return await dispatch_openai(
+                            prepared, **kwargs, transport=httpx.MockTransport(handler)
+                        )
+                cache.invalidate(scope)
+                if catalog_fault == "replaced":
+
+                    async def replacement():
+                        return tuple(row for row in rows)
+
+                    newer = await cache.get(scope, replacement)
+                    self.assertEqual(newer, rows)
+                    self.assertIsNot(newer, rows)
+                    self.assertTrue(cache.is_current(scope, newer))
+                self.assertFalse(cache.is_current(scope, rows))
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         async def vertex_adapter(binding, **kwargs):
@@ -595,6 +627,24 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     (config.json()["model"], config.json()["reasoning_effort"]),
                     ("gpt-6-luna", "medium"),
                 )
+                # Exercise the real registered claim fence with unchanged
+                # saved selection and three different stale-evidence states.
+                initial_ledger = ledger()
+                for fault in ("revoked", "expired", "replaced"):
+                    catalog_fault = fault
+                    rejected = await payload(sponsored)
+                    rejected_operations.append(rejected["request_id"])
+                    try:
+                        denied = await client.post(endpoint, json=rejected)
+                    finally:
+                        catalog_fault = None
+                    self.assertGreaterEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(sends, [])
+                    self.assertEqual(ledger(), initial_ledger)
+                    self.assertIsNone(journal(rejected["request_id"])[1])
+                    with cloud_research._transaction() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
                 first = await payload(sponsored)
                 accepted = await client.post(endpoint, json=first)
                 self.assertEqual(accepted.status_code, 200, accepted.text)
@@ -629,7 +679,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hit.status_code, 200, hit.text)
                 self.assertEqual(hit.json(), answer)
                 self.assertEqual(journal(cache["request_id"])[2], 0)
-                self.assertEqual(policies, [first["request_id"]])
+                self.assertEqual(policies, [*rejected_operations, first["request_id"]])
                 self.assertEqual(ledger(), before)
                 # The free cache journal must fail closed if its original paid
                 # physical receipt later becomes inconsistent; never send again.
@@ -814,7 +864,8 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(source_view("strategy", missing)["markdown"])
                 self.assertIsNone(journal(fifth["request_id"])[1])
                 self.assertEqual(
-                    policies, [p["request_id"] for p in (first, second, third, fourth, fifth)]
+                    policies,
+                    [*rejected_operations, *[p["request_id"] for p in (first, second, third, fourth, fifth)]],
                 )
 
 
