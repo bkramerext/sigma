@@ -1,6 +1,7 @@
 """Offline managed workspace handler routing, never provider network."""
 
 import json
+import os
 import tempfile
 import unittest
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -494,6 +495,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             return fence
 
         with (
+            patch.dict(os.environ, {"SIGMA_MOCK_AUTH": "", "SIGMA_LOCAL_AUTO_ADMIN": ""}),
             patch.object(cloud_auth, "config", return_value=cfg),
             patch.object(cloud_auth, "current_principal", return_value=principal),
             patch.object(cloud_auth, "resolve_session", return_value=principal),
