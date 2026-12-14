@@ -82,3 +82,8 @@ POKE | R | NOW
 ## Directive 2026-12-14/25 — EXISTING NATIVE ENTRYPOINTS
 ce7de10c received, Supervisor import correction noted. Continue same isolated fix/1532-red-existing. C reactivated to implement frozen NativeProjectClaim; M continues task lifecycle. Own actual API dispatch for existing paper generation/score/ELI5 and research Start/Resume using shared NativeLegacySelection and M lifecycle, preserve existing native handlers, exact selection and actual legacy cap/payer; use C port only for matching one-shot project attempts, not session job reservation. Coordinate M on papers.py disjoint hunks, no Lean. Prioritize actual ordinary startup and existing-feature offline HTTP acceptance, rather than more infrastructure. Do not activate partial provider mount or bypass verified identity. Correct concrete typing/format/runtime defects. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | R | NOW
+
+## Directive 2026-12-14/26 — FINAL CLOSURE ROUND
+FINAL CLOSURE ONLY on 18f9f4f03076233f7bdfd07e9e7154bf4c53003f. Existing-feature ordinary startup: mount exact managed authority only when actual required native project and session ports available; integrate existing Q&A/proposal/conversion only insofar as they are current user-facing paths, no redesign. Coordinate C/M to finish existing native session dispatch. Fix actual CI and add minimal actual startup acceptance. No new architecture, no Lean. If cannot safely complete, report precise remaining blocker and STOP; do not start another initiative.
+No discretionary CI, paid calls, main merge, or new feature work. Exact evidence on #1535. Branch from exact sixth candidate; preserve old branches.
+POKE | R | NOW
