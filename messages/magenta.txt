@@ -119,3 +119,7 @@ POKE | M | NOW
 ## Directive 2026-12-14/33 — #1510 CLOSURE
 Backend 7ba963f5f4607f00e60c6aee300adb49c9095493 received. Finish bounded lifecycle source validation and concrete corrections only, report R4R exact head. Then PARK on C segment API; #1536 remains preserved at 97f48f8e until explicit resume. R/Y now dispatched on published projection. No discretionary CI, no main merge.
 POKE | M | NOW
+
+## Directive 2026-12-14/34 — #1510 INTEGRATION
+Finish lifecycle validation then reconcile ONLY research_sessions.py overlapping your lifecycle and C exact f71297eec62e4b31ff74f32d26fae540a83ec348 native role/actual PMT hunks, using new isolated fix/1510-magenta-session-reconcile from exact current lifecycle head 7ba963f5f4607f00e60c6aee300adb49c9095493 (or your validated successor, record exact base). Preserve both changes and publish merged blob/input blobs, no original branch mutation by reconciliation. C still owns cross-transport successor; report any actual conflicts and PARK. No CI or main merge.
+POKE | M | NOW
