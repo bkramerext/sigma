@@ -189,6 +189,10 @@ def main():
             assert_unchanged(before, fixture.readback())
             assert len(fixture.mutations) == count + 1
             close_dialog()
+            # The concurrent writer advanced the authoritative owner revision
+            # outside this tab. Reload provider context before the next accepted
+            # write; remounting alone would retain stale parent inventory.
+            page.reload()
             open_dialog()
             visible_pair(before.primary)
             ready_slot(secondary, before.secondary)

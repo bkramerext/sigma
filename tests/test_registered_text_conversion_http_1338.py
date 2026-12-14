@@ -207,7 +207,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                         "reasoning_effort": selected.effort,
                     },
                 )
-                self.assertEqual(choose.await_args.kwargs["task"], "text_conversion")
+                self.assertEqual(choose.await_args.kwargs["kind"], "text_conversion")
                 fresh = await client.get(
                     "/api/projects/text", params={"path": path, "scope": "project"}
                 )
@@ -509,10 +509,13 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 # The physical-attempt schema is initialized lazily. An absent
                 # attempt table means no physical attempt has been claimed yet.
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' "
-                    "AND name='provider_attempts_v1'"
-                ).fetchone() is None:
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='provider_attempts_v1'"
+                    ).fetchone()
+                    is None
+                ):
                     return []
                 return [
                     tuple(row)
@@ -634,7 +637,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(config.json()["available"])
                 self.assertEqual(
                     (config.json()["model"], config.json()["reasoning_effort"]),
-                    ("gpt-6-luna", "medium"),
+                    ("gpt-6.1-sol", "high"),
                 )
                 # Exercise the real registered claim fence with unchanged
                 # saved selection and three different stale-evidence states.
