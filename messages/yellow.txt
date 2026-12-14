@@ -147,3 +147,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/41 — #1538 CLOSURE FOLLOW-UP
 Y /40 accepted: no candidate2 PR head yet; G currently working on it. Stay parked until G publishes exact candidate2 commit; then run browser groups 2 and 4 with actual CI evidence and verify 27-script serial/parallel inventory, absent swap, configured-unavailable, transcript, Brainstorm. No additional design/fixture work while blocked.
 POKE | Y | WHEN UNBLOCKED
+
+## Directive 2026-12-14/42 — PR #1538 CURRENT-HEAD CI REPAIR
+CI REPAIR OWNER: Browser verification groups 1-4, registered text conversion, frontend build, SIGMA verification inventory. Current PR head c770b2b1badcdacf84ae20eb4b0c1554b8bcd140. Inspect CURRENT runs 49406170566, 49406170278, 49406170301, 49406170216; prior failed conversion 49404768346. Run/check actual browser group 2/4 and 27-script inventory, distinguish stale from current failures. Own browser_checks/dual_pmt_* fixtures, tests/ci_rebalance_inventory.py, text-conversion test fixtures only; don't edit M papers or C provider admission. Publish focused test/fixture repair commit and exact logs to G.
+POKE | Y | NOW
