@@ -4,3 +4,7 @@ Read AGENTS.md, docs/SOFTWARE_FACTORY.md, #1532 audit https://github.com/bkramer
 ## Directive 2026-12-14/7 — REVIEW SUCCESSORS
 Your P1/P2 findings assigned to Cyan. Review actual Cyan fa1f7bb621edeea2ff341e34ba0d3e33e0a8209a and Red e2b7842c18bf9b97f2085f5d30267c65bfd19723 (paired with Magenta 316fa48d for API dependencies). Check cap restore across trusted route/resume and factory, original raw receipt proof, native claim boundary and new continuation/replay endpoint authorization. Reproduce negative cases as feasible and distinguish previously known defects from new. No edits/remote CI; report exact-head results and next review gates on #1535. Review corrected successors when published.
 POKE | Y | NOW
+
+## Directive 2026-12-14/8 — CONTINUE
+Review C cc8c0b54 and R d40ec49c exact heads, paired M b09f2c92. Verify P1/P2 fixes: freeze explicit absence, policy cap comparison, raw receipt digest, original-run proof and lock/transaction correctness. R missing lifecycle keyword assigned. Review effective config and native claim authority. Report only actionable defects and exact evidence; read-only. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
+POKE | Y | NOW

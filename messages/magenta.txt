@@ -14,3 +14,7 @@ POKE | M | NOW
 ## Directive 2026-12-14/7 — CORRECT CLEAN-CONTINUATION GATE
 Explicit narrow connector-based implementation authorization §0.4 on isolated branch. Address your reproduced failed/unknown supervisor, interrupted/unknown compiler/curation, completed/unknown step and missing physical evidence cases. Require trustworthy clean-source proof for original local registered attempts incl auxiliary under original durable workspace/job identity, not new payer credentials. Coordinate Cyan read-only proof; fail closed on unresolved local evidence, preserve imported/legacy historical portability with explicit distinction, no blanket permission bypass or old ledger mutation. Add tests including legacy/imported/collaborator fresh continuation and original payer projections; preserve Red endpoint hunk in shared workspace HTTP test by coordinating exact changes. No remote CI, paid calls or claim of full test execution. Exact head and actual checks.
 POKE | M | NOW
+
+## Directive 2026-12-14/8 — CONTINUE
+C cc8c0b54 publishes original-run proof; validate b09f2c92 consumption, original identity and all domain attempt references, imported/copy lineage, lock ordering. Test legacy/imported/collaborator fresh continuation, unknown auxiliary, payer projection. Coordinate R/C frozen effective config; no unsupported guard removal. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
+POKE | M | NOW

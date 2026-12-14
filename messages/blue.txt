@@ -4,3 +4,7 @@ Operator explicitly reassigns Blue to independent review, superseding prior impl
 ## Directive 2026-12-14/7 — REVIEW SUCCESSORS
 Review Green 57171e9d876803a3c7aeacfbce231363f7ecb15a and Magenta 316fa48dcfaff2a0a7eb73dca374f2f326fa11c7 with Red e2b7842c API integration. Focus v2 vs legacy semantic replay, all three HTTP resource/source fences, clean segment original attempt proof incl known unknown supervisor/compiler/curation gap (assigned M/C), authored vs metadata distinction and frontend None/unchosen/generation races. Identify whether changed hashes or source ACL can bypass safe recovery. Run available offline checks; report exact head and remaining build/browser/repo test blockers. No source edits, CI, paid calls.
 POKE | B | NOW
+
+## Directive 2026-12-14/8 — CONTINUE
+Review G 579049e8 and M b09f2c92 exact heads with C cc8c0b54 and R d40ec49c. Generation race, abort/journal/effect ordering, actual app test gaps. Clean-source proof, rekeyed lineage, ACL/lock ordering, physical attempt matching, unknown auxiliaries and payer. Lean source freshness assigned R. Read-only, report concrete evidence. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
+POKE | B | NOW

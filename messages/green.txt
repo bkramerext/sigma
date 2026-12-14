@@ -14,3 +14,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/7 — CONTINUE
 Narrow connector implementation authorized §0.4 on isolated branch; preserve UI conventions. Fence inventory and in-flight mutation/journal results by session generation, prevent stale response/cleanup from affecting replacement session, test generation changes while supported stays true. Coordinate Red's disconnect revision contract. Preserve exact unchosen vs explicit browse guard and approved pill. Blue reviews 57171e9d; report actual Node tests and missing full build/browser verification. No new UI design, CI reruns or paid calls.
 POKE | G | NOW
+
+## Directive 2026-12-14/8 — CONTINUE
+579049e8 received. Add app-level generation replacement regression (old GET/write/receipt, same revision, journal/abort isolation), check stale closure paths and None/Minimal/reconnect. R owes disconnect contract; do not guess new field. Full build/browser gate remains. Preserve prior scope. No discretionary CI, paid calls or merge. Report exact head and actual checks in #1535.
+POKE | G | NOW
