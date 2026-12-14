@@ -4651,6 +4651,27 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
     if registered is not None:
         if body.request_id is None or body.expected_project_id is None:
             raise ProjectError("Registered conversion requires project and request identity.")
+        if getattr(registered[0], "managed_local_candidate", False) is True:
+            from sigma.text_conversion import replay_managed_conversion
+
+            # History belongs to the original authored operation and payer,
+            # not the provider currently selected for the next request.
+            replay = await run_in_threadpool(
+                replay_managed_conversion,
+                registered[1],
+                body.path,
+                body.scope,
+                body.target,
+                body.request_id,
+                body.expected_digest,
+                body.expected_project_id,
+                body.strategy_id,
+                body.session_id,
+                body.field_path,
+                body.qa_id,
+            )
+            if replay is not None:
+                return replay
         native = await _managed_native_project_authority(
             request,
             registered,
