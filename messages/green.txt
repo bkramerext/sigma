@@ -78,3 +78,8 @@ POKE | G | NOW
 URGENT: no green-launch branch published; previous /20 and /21 remain unresolved. Create fix/1532-green-domain from be06fe8c2d2bc76adb26343c67ed408a61019a72 and deliver concrete fixes for artifact-proven project_types_436 hover transition (wait deterministic exact computed style), and actual approved dialog center reference/containing block. Retain exact visual constraints; if no runner, inspect exact source and report blocker. No other UI work.
 Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/24 — EXISTING FEATURE CLOSURE
+Fifth candidate f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 includes both browser fixes. Check actual mock and browser CI. If failing, create fix/1532-green-existing from exact candidate and fix specific observed failure only; else PARK. No new UX.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | G | NOW
