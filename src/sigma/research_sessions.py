@@ -6268,6 +6268,53 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
 
     if previous.get(brainstorm_messages.KEY) != updated.get(brainstorm_messages.KEY):
         raise ProjectError("Brainstorm message protocol cannot change")
+    if brainstorm_messages.enabled(previous):
+        def accepted_messages(record: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
+            accepted: dict[str, tuple[Any, ...]] = {}
+            slots: set[tuple[str, str, int]] = set()
+            seen_ids: set[str] = set()
+            for step in record.get("steps", []):
+                step_id = step.get("id")
+                if isinstance(step_id, str):
+                    if step_id in seen_ids:
+                        raise ProjectError("Duplicate Brainstorm step identity.")
+                    seen_ids.add(step_id)
+                if step.get("status") != "completed" or step.get("role") not in {
+                    "investigator",
+                    "skeptic",
+                }:
+                    continue
+                strategy, role, cycle = step.get("strategy_id"), step["role"], step.get("cycle")
+                if (
+                    not brainstorm_messages.enabled(step)
+                    or not isinstance(step_id, str)
+                    or not step_id
+                    or not isinstance(strategy, str)
+                    or not strategy
+                    or type(cycle) is not int
+                    or cycle < 1
+                ):
+                    raise ProjectError("Invalid accepted Brainstorm step identity.")
+                try:
+                    message = brainstorm_messages.BrainstormMessage.model_validate(step.get("output"))
+                except ValidationError as exc:
+                    raise ProjectError("Invalid accepted Brainstorm message.") from exc
+                slot = (strategy, role, cycle)
+                if slot in slots:
+                    raise ProjectError("Duplicate accepted Brainstorm slot.")
+                slots.add(slot)
+                accepted[step_id] = (
+                    slot,
+                    message.message,
+                    step.get("admitted_attempt_id"),
+                    step.get("pmt"),
+                )
+            return accepted
+
+        old_messages = accepted_messages(previous)
+        new_messages = accepted_messages(updated)
+        if any(new_messages.get(key) != value for key, value in old_messages.items()):
+            raise ProjectError("Accepted Brainstorm message or identity cannot change.")
     if rq_bounded_admission.KEY in previous or rq_bounded_admission.KEY in updated:
         if previous.get(rq_bounded_admission.KEY) != updated.get(rq_bounded_admission.KEY):
             raise ProjectError("Bounded arm marker cannot change")
@@ -19864,8 +19911,8 @@ def _fail_portfolio_review(record: dict[str, Any], branch: dict[str, Any], exc: 
     )
 
 
-def _commit_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> None:
-    """Commit the pair cursor; accepted messages themselves are the durable history."""
+def _require_accepted_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> None:
+    """Verify both pending messages against durable accepted steps without changing state."""
     from sigma import brainstorm_messages
 
     cycle = branch["cycle"]
@@ -19875,11 +19922,18 @@ def _commit_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> N
         if item["cycle"] == cycle
     ]
     if (
-        [item["speaker"] for item in messages] != ["ai_1", "ai_2"]
-        or messages[0]["message"] != branch["pending_investigation"]["message"]
-        or messages[1]["message"] != branch["pending_skeptic"]["message"]
+        not brainstorm_messages.enabled(record)
+        or [item["speaker"] for item in messages] != ["ai_1", "ai_2"]
+        or {"message": messages[0]["message"]} != branch.get("pending_investigation")
+        or {"message": messages[1]["message"]} != branch.get("pending_skeptic")
     ):
         raise ProjectError("Brainstorm pair does not match the accepted message steps.")
+
+
+def _commit_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> None:
+    """Commit the pair cursor; accepted messages themselves are the durable history."""
+    _require_accepted_brainstorm_pair(record, branch)
+    cycle = branch["cycle"]
     branch.pop("pending_investigation")
     branch.pop("pending_skeptic")
     branch["last_decision"] = "continue"
@@ -20861,6 +20915,8 @@ def _protocol_completion_recovery_plan(
     record: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Plan explicit continuation from terminal, incomplete research without replaying calls."""
+    from sigma import brainstorm_messages
+
     if record.get("status") not in {"ended", "failed", "paused", "stopped"} and not (
         record.get("status") == "completed" and record.get("settings_extended") is True
     ):
@@ -21093,6 +21149,20 @@ def _protocol_completion_recovery_plan(
                             adaptive_selected_question(pair, saved_proposal["adaptive"])
                 except (KeyError, TypeError, ValueError, ProjectError):
                     valid_pending_pair = False
+            if (
+                brainstorm_messages.enabled(record)
+                and record.get("scheduler_version") == 2
+                and rq_bounded_admission.KEY not in record
+                and not branch.get("protocol_repair_isolation")
+                and pending_cycle >= 1
+                and branch.get("cycle") == pending_cycle
+            ):
+                try:
+                    _require_accepted_brainstorm_pair(record, branch)
+                except (KeyError, TypeError, ValueError, ProjectError):
+                    valid_pending_pair = False
+                else:
+                    valid_pending_pair = True
             if not valid_pending_pair:
                 return (
                     None,

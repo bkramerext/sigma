@@ -4,6 +4,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -83,6 +84,90 @@ class BrainstormMessagesTests(unittest.TestCase):
             [(entry["speaker"], entry["message"]) for entry in bm.history(record, "s")],
             [("ai_1", "0"), ("ai_2", "2")],
         )
+
+
+    def test_accepted_messages_are_immutable(self):
+        step = {
+            "id": "one",
+            "strategy_id": "s",
+            "cycle": 1,
+            "role": "investigator",
+            "status": "completed",
+            bm.KEY: bm.VERSION,
+            "output": {"message": "original"},
+        }
+        original = {bm.KEY: bm.VERSION, "steps": [step]}
+        updated = deepcopy(original)
+        updated["steps"][0]["duration"] = 1
+        rs._assert_session_build_immutable(original, updated)
+        for key, value in (
+            ("output", {"message": "changed"}),
+            ("id", "other"),
+            ("cycle", 2),
+            ("role", "skeptic"),
+            ("strategy_id", "other"),
+            ("status", "failed"),
+            (bm.KEY, None),
+        ):
+            updated = deepcopy(original)
+            updated["steps"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ProjectError):
+                rs._assert_session_build_immutable(original, updated)
+        for steps in ([], [step, {**step, "id": "two"}], [step, step]):
+            with self.subTest(steps=steps), self.assertRaises(ProjectError):
+                rs._assert_session_build_immutable(original, {**original, "steps": steps})
+        legacy = {"steps": [{**step, bm.KEY: None}]}
+        rs._assert_session_build_immutable(legacy, {"steps": []})
+
+    def test_stopped_complete_pending_pair_recovers_next_round_without_artifact(self):
+        branch = {
+            "strategy_id": "s",
+            "strategy_title": "Idea",
+            "status": "stopped",
+            "cycle": 1,
+            "pending_investigation": {"message": "first"},
+            "pending_skeptic": {"message": "second"},
+        }
+        record = {
+            bm.KEY: bm.VERSION,
+            "id": "session",
+            "status": "stopped",
+            "cycle_limit": 2,
+            "scheduler_version": 2,
+            "strategy_runs": [branch],
+            "artifacts": [],
+            "steps": [
+                {
+                    bm.KEY: bm.VERSION,
+                    "id": role,
+                    "role": role,
+                    "status": "completed",
+                    "strategy_id": "s",
+                    "cycle": 1,
+                    "output": {"message": message},
+                }
+                for role, message in (("investigator", "first"), ("skeptic", "second"))
+            ],
+        }
+        original = deepcopy(record)
+        plan, error = rs._protocol_completion_recovery_plan(record)
+        self.assertIsNone(error)
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        self.assertEqual(plan["required_calls"], 2)
+        self.assertEqual(plan["completed_turns"], 2)
+        self.assertEqual(
+            (plan["branches"][0]["role"], plan["branches"][0]["cycle"]), ("investigator", 2)
+        )
+        self.assertEqual(record, original)
+        branch["pending_skeptic"] = {"message": "wrong"}
+        self.assertIsNone(rs._protocol_completion_recovery_plan(record)[0])
+        branch["pending_skeptic"] = {"message": "second"}
+        rs._commit_brainstorm_pair(record, branch)
+        self.assertNotIn("pending_skeptic", branch)
+        self.assertNotIn("pending_investigation", branch)
+        self.assertEqual(record["steps"], original["steps"])
+        self.assertEqual(record["artifacts"], [])
 
 
 class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):

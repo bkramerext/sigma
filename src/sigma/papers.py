@@ -337,6 +337,10 @@ async def _paper_connection_at_dispatch(
     binding: Mapping[str, Any], config: dict[str, Any], project_path_value: str | None
 ) -> tuple[Mapping[str, Any], dict[str, Any]]:
     """Use the selected legacy connection for future dispatches, never repeat old calls."""
+    from sigma.provider_managed_legacy import current_native_selection
+
+    if current_native_selection() is not None:
+        raise ProjectError("Managed native paper requires its explicit attempt authority.")
     selector = _paper_model_for_call.get()
     if selector is None:
         return binding, config
