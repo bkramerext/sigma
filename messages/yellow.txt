@@ -18,3 +18,8 @@ POKE | Y | NOW
 Review exact new C b04567b3914430f63ef1b701429d3566898f018f (aggregate original accounting envelope) and R 96f00a81a2c743c8e2d0149146a4e121606172c4 (selected Sponsored transport). Check aggregate counts, cap/charge sums, marker and proof integrity, native funding/selection/credential/claim boundary and any regression in registered Vertex. Prior registered disconnect rejected-receipt HTTP inconsistency (connection_unknown initial 404 vs retry 200) and secondary Lean replay freshness assigned R; inspect if corrected. Report concrete new defects, exact-head MET/UNMET/UNVERIFIED and actual executed tests only. Review-only; no source edits or discretionary CI.
 No paid calls, merge, or claim of unexecuted verification. Report on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/11 — CONTINUE
+Review exact R bb00fae1cdee0066880cc6348d6d6e4f265cd7a2 test successor and C b04567b3914430f63ef1b701429d3566898f018f, with M 87b21776. Your aggregate finding corrected. Focus remaining native dispatch feasibility and verified transport claim boundary, frozen effective budget producer/consumer contract from C /10, and prepare exact file-level integration plan for R/C overlapping provider_registration.py and provider_resolver.py. Read-only, no repeat audit of unchanged gaps; review new R/C successor as available during this turn.
+No discretionary CI, paid calls or merge. Report exact head and actual evidence on #1535.
+POKE | Y | NOW

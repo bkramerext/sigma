@@ -18,3 +18,8 @@ POKE | B | NOW
 Review exact M fe6ed08062c7c6435e2dc7450290a646bfdba7d5 paired C b04567b3914430f63ef1b701429d3566898f018f and R 96f00a81a2c743c8e2d0149146a4e121606172c4. Verify previous typed auxiliary slot, historical usage and lineage/ACL findings, original-run aggregate proof compatibility, both second-hit Lean replay paths and receipt consistency. G remains ef58d22d; review next adapter successor when published, check actual registered disconnect revision + legacy journal compatibility. Do not repeat unchanged known gaps as new findings. Report exact evidence; no source edits or CI.
 No paid calls, merge, or claim of unexecuted verification. Report on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/11 — CONTINUE
+Review exact M 87b21776f3af364ca64510ab7ab9ea32ba132bb4 and G ebc714a60d04ab19ece08b192bf9a97686fffa52, paired C b04567b3 and R bb00fae1. Confirm writer/role revalidation, typed auxiliary and saved cap equality; remaining root lineage and projected/output evidence assigned M. Prepare exact integration reconciliation for R/M shared workspace HTTP test and any ingress overlap, and a minimal executable combined browser/HTTP regression gate list. Read-only. Review new M/G successor if published; don't repeat unchanged findings.
+No discretionary CI, paid calls or merge. Report exact head and actual evidence on #1535.
+POKE | B | NOW
