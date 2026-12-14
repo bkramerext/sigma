@@ -7,12 +7,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
 
 from sigma import chat, cloud_research, provider_openai_authority, provider_registration
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
+from sigma.provider_workspace_operations import WorkspaceOperation
 
 
 class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
@@ -43,7 +45,10 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             scope=replace(scope, family="vertex", billing_project="p", location="global"),
             transport_mode="gemini",
         )
-        workspace = object()
+        workspace = SimpleNamespace(workspace_id="workspace")
+        operation = WorkspaceOperation(
+            workspace.workspace_id, "chat_turn", str(uuid4()), str(uuid4()), "a" * 64, "b" * 64
+        )
         live = object()
         credential = {
             "mode": "chatgpt",
@@ -61,6 +66,8 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             ("rotated", sponsored),
             ("revision", personal),
             ("denied", sponsored),
+            ("missing_claim", personal),
+            ("foreign_claim", sponsored),
         ):
             with self.subTest(route=route):
                 reads = []
@@ -80,13 +87,16 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     yield
 
                 registered = AsyncMock(return_value="registered")
-                claim = Mock(
-                    return_value=(
-                        cloud_research.ProviderAttempt("job", "call", selected.model)
-                        if selected.kind == "chatgpt_sponsored"
-                        else None
-                    )
+                attempt = cloud_research.ProviderAttempt(
+                    "job", "call", selected.model,
+                    native_claim=(
+                        workspace.workspace_id,
+                        operation.operation_id,
+                        "foreign" if route == "foreign_claim" else browser.owner,
+                        "c" * 64,
+                    ),
                 )
+                claim = Mock(return_value=None if route == "missing_claim" else attempt)
 
                 async def native(*, selected=selected, **kwargs):
                     launch = kwargs["native_launch"]
@@ -141,8 +151,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         return await registration.managed_workspace_response(
                             browser,
                             selected,
-                            operation_id="operation",
-                            conversation_id="conversation",
+                            operation=operation,
                             speaker="ai_1",
                             messages=[{"speaker": "human", "text": "fixture"}],
                             research_objective="",
@@ -161,14 +170,17 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         registered.assert_not_awaited()
                         respond.assert_awaited_once()
                         claim.assert_called_once_with(
-                            live, selected, "operation", {"model": "model"}, 1200
+                            live, selected, operation, {"model": "model"}, 1200
                         )
                         self.assertEqual(reads, [selected.kind, selected.kind])
                     else:
                         with self.assertRaises(ProjectError):
                             await invoke()
                         registered.assert_not_awaited()
-                        claim.assert_not_called()
+                        if route in ("missing_claim", "foreign_claim"):
+                            claim.assert_called_once()
+                        else:
+                            claim.assert_not_called()
                         if route in ("unavailable", "stale"):
                             respond.assert_not_awaited()
                             self.assertEqual(reads, [])
