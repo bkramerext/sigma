@@ -1640,17 +1640,7 @@ async def generate_proposal(
                     payload["max_output_tokens"] = 8000
                     payload.pop("stream", None)
                     payload["input"] = context
-            if native is not None:
-                assert request_id is not None and inference_owner is not None
-                attempt_id = secrets.token_hex(16)
-                preview_kind = (
-                    None if infer_strategy else ("suggestion" if suggestion_only else "draft")
-                )
-                _mark_admitted_dispatch_identity(
-                    path, request_id, inference_owner, project_id, attempt_id, preview_kind
-                )
-                admitted_dispatched = True
-            elif infer_strategy:
+            if native is None and infer_strategy:
                 if request_id is None or inference_owner is None:
                     raise ProjectError(
                         "Inference request reservation is missing; no provider request was sent."
@@ -1681,6 +1671,14 @@ async def generate_proposal(
                     claim = native.claim_port
                     if claim is None:
                         raise ProjectError("Managed native proposal allowance is unavailable.")
+                    attempt_id = secrets.token_hex(16)
+                    preview_kind = (
+                        None if infer_strategy else ("suggestion" if suggestion_only else "draft")
+                    )
+                    _mark_admitted_dispatch_identity(
+                        path, request_id, inference_owner, project_id, attempt_id, preview_kind
+                    )
+                    admitted_dispatched = True
 
                     def claim_intent(
                         live, selected, candidate_project, candidate_path, wire, estimate

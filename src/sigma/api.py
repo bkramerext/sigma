@@ -316,7 +316,9 @@ async def _managed_native_project_authority(
     path: str,
     project_id: str,
     expected_binding: str | None,
-    kind: Literal["session", "paper", "score", "eli5", "preview", "research_qa", "proposal", "agentic"],
+    kind: Literal[
+        "session", "paper", "score", "eli5", "preview", "research_qa", "proposal", "agentic"
+    ],
     run_id: str,
 ) -> "NativeLegacySelection | None":
     """Select the existing native project handler without changing legacy settings."""
@@ -4440,7 +4442,6 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
     from starlette.types import Send
 
     from sigma.agentic import AgenticRunScope
-
     from sigma.provider_managed_legacy import use_native_selection
 
     registered = _provider_execution_context(request)
@@ -4576,9 +4577,16 @@ async def text_view_http(request: Request, path: str, scope: str, strategy_id: s
         if registered is not None:
             registration, browser = registered
             view = inspect_project(path)
-            selected = await _registered_research_selection(
-                registration, browser, view.project.id, view.path
-            )
+            if getattr(registration, "managed_local_candidate", False) is True:
+                selected = await registration.managed_launch_selection(browser)
+                if registration.managed_launch_route(selected) == "registered":
+                    selected = await _registered_research_selection(
+                        registration, browser, view.project.id, view.path
+                    )
+            else:
+                selected = await _registered_research_selection(
+                    registration, browser, view.project.id, view.path
+                )
             preferences = {
                 "provider": selected.family,
                 "ai_model": selected.model,
