@@ -203,3 +203,63 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         ):
             await papers._provider({}, self.credential, {}, "project", "/project")
         dispatch.assert_not_awaited()
+
+    async def test_role_existing_reservation_denial_prevents_physical_send(self):
+        record = {
+            "id": "run",
+            "mode": "chatgpt",
+            "project_path": "/project",
+            "project_id": "project",
+            "identity_hash": rs._digest(self.credential["identity"]),
+            "model": "gpt-test",
+            "reasoning_effort": "medium",
+            "managed_native_execution": True,
+        }
+        payload = {
+            "model": "gpt-test",
+            "reasoning": {"effort": "medium"},
+            "stream": True,
+        }
+        with (
+            use_native_selection(self.authority),
+            patch.object(rs, "_require_current_local_backend"),
+            patch.object(rs.rq_bounded_admission, "validate_execution_record", return_value=None),
+            patch.object(rs, "auth_context", new_callable=AsyncMock, return_value=self.credential),
+            patch.object(rs, "_role_schema_model"),
+            patch.object(rs, "_role_request_payload", return_value=payload),
+            patch.object(rs, "_assert_safe_role_request"),
+            patch.object(rs, "_assert_saved_role_input_matches"),
+            patch.object(rs, "_session_log_context", return_value=None),
+            patch.object(rs, "_call_timeout_seconds", return_value=20.0),
+            patch.object(rs, "_sponsor_inference_diagnostic"),
+            patch.object(rs.login_activity, "require_execution_access"),
+            patch.object(NativeLegacySelection, "verify_context", new_callable=AsyncMock),
+            patch.object(
+                NativeLegacySelection,
+                "require_session_reservation",
+                new_callable=AsyncMock,
+                side_effect=ProjectError("original reservation unavailable"),
+            ) as require,
+            patch("sigma.model_dispatch.private_response_if_selected", new_callable=AsyncMock)
+            as ambient_worker,
+            patch.object(rs.httpx, "AsyncClient") as transport,
+            self.assertRaisesRegex(ProjectError, "original reservation unavailable"),
+        ):
+            await rs._call_provider(record, "investigator", {}, step_id="reserved-role")
+        require.assert_awaited_once_with(self.credential, "run", "reserved-role")
+        ambient_worker.assert_not_awaited()
+        transport.assert_not_called()
+
+    async def test_compiler_existing_reservation_checked_before_transport_context(self):
+        with patch.object(
+            NativeLegacySelection,
+            "require_session_reservation",
+            new_callable=AsyncMock,
+            side_effect=ProjectError("original reservation unavailable"),
+        ) as require:
+            with self.assertRaisesRegex(ProjectError, "original reservation unavailable"):
+                async with rs._native_compiler_dispatch_check(
+                    self.authority, self.credential, "run", "compiler"
+                ):
+                    self.fail("transport entered")
+        require.assert_awaited_once_with(self.credential, "run", "compiler")
