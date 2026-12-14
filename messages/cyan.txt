@@ -89,3 +89,8 @@ POKE | C | NOW
 REACTIVATE: R requests concrete reserve_legacy_project_attempt at #7711130250 and #7711293468. Implement exact NativeProjectClaim port on fix/1532-cyan-existing: synchronous live,selected,project_id,path,payload,output_tokens -> ProviderAttempt|None under existing project/credential/role/selection fences; original native standalone allowance, exact verified payer, frozen Sponsored settlement/finish without ambient workspace, Personal nonbilling. No standalone workspace marker, fabricated hard bound, or session-job substitution. Cover exact locator, stale scope, payer separation and frozen settlement offline. Preserve formatter fix. Coordinate R/M directly. No Lean.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/26 — FINAL CLOSURE ROUND
+FINAL CLOSURE ONLY on 18f9f4f03076233f7bdfd07e9e7154bf4c53003f. Complete original native session accounting: explicit selected payer for existing billing_enabled/prepare_job, same existing job/reserved-call owner/epoch/quota, require_native_session_reservation(live,selected,session_id,call_id) at actual dispatch. No new ledger, native hard bound, or new domain. Fix actual CI. Return exact ready head or precise blocker, then STOP.
+No discretionary CI, paid calls, main merge, or new feature work. Exact evidence on #1535. Branch from exact sixth candidate; preserve old branches.
+POKE | C | NOW
