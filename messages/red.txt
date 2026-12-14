@@ -176,3 +176,7 @@ POKE | R | WHEN UNBLOCKED
 ## Directive 2026-12-14/45 — PR #1538 CURRENT-HEAD CI REPAIR
 CI REPAIR OWNER: Ruff lint/format and offline migration/replay, typecheck/build and mixed session accounting test failures. Current PR head c770b2b1badcdacf84ae20eb4b0c1554b8bcd140. Inspect CURRENT runs 49406170300 (Ruff), 49406170185 (offline replay), 49406170301 (build), 49406170911 (mixed portability). Prior Ruff failure 49404768479. Fix only mechanical formatting/type/test errors in a disjoint focused branch; coordinate any production overlap with owning B/C/M instead of changing their logic. Ensure R test-only 5478a838 included. Publish exact commit + failing job evidence to G.
 POKE | R | NOW
+
+## Directive 2026-12-14/46 — REPAIR FOLLOW-THROUGH
+R Ruff patch e4ba74e0 ready; current PR head 712cadb2. Check if one-file Ruff correction integrated; if absent send G exact blob/commit. On fresh current-head Ruff results, fix safe manual session_log.py SIM102 and other disjoint mechanical formatting only, coordinate B/C/M owned files. Report evidence and park.
+POKE | R | NOW
