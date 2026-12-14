@@ -237,8 +237,10 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(binding.effort, fixture.selected_effort)
                     del usage["cachedContentTokenCount"]
                 if unknown_vertex and routes[binding.attempt_id].role == "skeptic":
-                    # Terminal scientific delivery, incomplete billable categories.
-                    # Keep the original conservative liability, not a zero charge.
+                    # Cache eligibility is now proven for short prompts. Use
+                    # an eligible-length prompt to exercise truly unknown cost.
+                    usage["promptTokenCount"] = 4096
+                    usage["totalTokenCount"] = 4096 + usage["candidatesTokenCount"]
                     del usage["cachedContentTokenCount"]
                 return httpx2.Response(
                     200,
@@ -387,7 +389,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 (hold["attempt_id"],),
                             ).fetchall()
                         self.assertEqual(
-                            [tuple(row) for row in terminal], [("terminal", 120, 80, None, 0, 0)]
+                            [tuple(row) for row in terminal], [("terminal", 4096, 80, None, 0, 0)]
                         )
                         self.assertEqual(
                             hold["held_units"],
