@@ -515,6 +515,53 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(ledger(), original_rows)
                     token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
                     try:
+                        from sigma import research_metrics
+
+                        with cloud_research._transaction() as db:
+                            settled = db.execute(
+                                "SELECT attempt_id,charged_units,held_units FROM provider_attempts_v1 "
+                                "WHERE job_id=? ORDER BY attempt_id",
+                                (run_id,),
+                            ).fetchall()
+                        self.assertEqual(len(settled), 6)
+                        with patch.object(
+                            self.registration,
+                            "workspace_selection",
+                            side_effect=AssertionError("Report must not resolve today's provider"),
+                        ):
+                            report = rs.get_session(path, run_id, browser=self.browser)
+                        accounting = report["outcome"]["metrics"]["economics"]["original_settlement"]
+                        self.assertEqual(accounting["status"], "verified")
+                        self.assertEqual(
+                            accounting["verified_metered_estimate_usd"],
+                            sum(row["charged_units"] for row in settled) / cloud_research.USD_UNITS,
+                        )
+                        self.assertEqual(
+                            accounting["sum_original_metered_reservations_usd"],
+                            sum(row["held_units"] for row in settled) / cloud_research.USD_UNITS,
+                        )
+                        self.assertEqual(
+                            {row["attempt_id"] for row in accounting["attempts"]}, set(sends)
+                        )
+                        self.assertEqual(
+                            {row["funding"] for row in accounting["attempts"]}, {"sponsored"}
+                        )
+                        with patch(
+                            "sigma.provider_settlement_proof.read_original_run_attempts",
+                            side_effect=AssertionError("Portable reporting must not read the ledger"),
+                        ):
+                            portable = research_metrics.from_saved_record(
+                                final,
+                                expand_audit=lambda _audit: None,
+                                estimate_cost=lambda _model, _usage: None,
+                            )["original_settlement"]
+                            self.assertEqual(portable["status"], "unverified")
+                            self.assertIsNone(portable["verified_metered_estimate_usd"])
+                            self.assertIsNone(portable["sum_original_metered_reservations_usd"])
+                            self.assertEqual(portable["attempts"], [])
+                        self.assertEqual(read_checkpoint(), final)
+                        self.assertEqual(ledger(), original_rows)
+                        self.assertEqual(len(sends), 6)
                         with self.assertRaisesRegex(projects.ProjectError, "clean saved"):
                             rs._continuation_source(
                                 [{**final, "steps": [{"status": "unknown"}]}],
