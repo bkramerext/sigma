@@ -84,9 +84,15 @@ def binding_for(
     browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
 ) -> InferenceBinding:
     scope = selected.scope
-    if scope.owner != browser.owner or scope.connection_id != selected.connection_id:
+    if (
+        scope.owner != browser.owner
+        or scope.connection_id != selected.connection_id
+        or scope.family != selected.family
+    ):
         raise projects.ProjectError("Selected provider scope changed.")
     if selected.kind == "gemini":
+        if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
+            raise projects.ProjectError("Selected provider transport changed.")
         return InferenceBinding(
             browser.owner,
             request.project_id,
@@ -104,6 +110,8 @@ def binding_for(
             selected.effort,
         )
     if selected.kind == "chatgpt":
+        if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt"):
+            raise projects.ProjectError("Selected provider transport changed.")
         return InferenceBinding(
             browser.owner,
             request.project_id,
@@ -120,6 +128,12 @@ def binding_for(
             selected.model,
             selected.effort,
         )
+    if (
+        selected.kind != "chatgpt_sponsored"
+        or scope.family != "openai"
+        or selected.transport_mode not in (None, "api_key", "chatgpt")
+    ):
+        raise projects.ProjectError("Selected provider transport changed.")
     return InferenceBinding(
         browser.owner,
         request.project_id,
@@ -135,7 +149,9 @@ def binding_for(
         scope.authorization_generation,
         selected.model,
         selected.effort,
-        openai_mode="api_key",
+        # The absent mode is retained only for detached legacy bindings.
+        # A verified native Sponsored choice must never become an API route.
+        openai_mode="chatgpt" if selected.transport_mode == "chatgpt" else "api_key",
     )
 
 
