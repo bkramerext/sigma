@@ -247,11 +247,19 @@ class ContinuationGateTests(unittest.TestCase):
                 lookup.return_value = proof
                 with self.assertRaisesRegex(ProjectError, "unresolved original"):
                     require_clean_attempt_history(source)
-            lookup.return_value = SimpleNamespace(clean=True, attempts=attempts[:-1])
+            lookup.return_value = SimpleNamespace(
+                clean=True, attempts=attempts[:-1], cumulative_input_limit=None
+            )
             with self.assertRaisesRegex(ProjectError, "missing original"):
                 require_clean_attempt_history(source)
-            lookup.return_value = SimpleNamespace(clean=True, attempts=attempts)
+            lookup.return_value = SimpleNamespace(
+                clean=True, attempts=attempts, cumulative_input_limit=None
+            )
             require_clean_attempt_history(source)
+            with self.assertRaisesRegex(ProjectError, "original cumulative input limit"):
+                require_clean_attempt_history(
+                    {**source, "maximum_input_tokens_per_session": 100}
+                )
             lookup.assert_called_with(
                 project_id="project", session_id="current-session", idempotency_key="original-key"
             )
@@ -271,10 +279,14 @@ class ContinuationGateTests(unittest.TestCase):
                 with self.subTest(field=field):
                     altered = deepcopy(attempts)
                     setattr(altered[2], field, "wrong-slot")
-                    lookup.return_value = SimpleNamespace(clean=True, attempts=altered)
+                    lookup.return_value = SimpleNamespace(
+                        clean=True, attempts=altered, cumulative_input_limit=None
+                    )
                     with self.assertRaisesRegex(ProjectError, "original auxiliary identity"):
                         require_clean_attempt_history(source)
-            lookup.return_value = SimpleNamespace(clean=True, attempts=attempts)
+            lookup.return_value = SimpleNamespace(
+                clean=True, attempts=attempts, cumulative_input_limit=None
+            )
             tampered = deepcopy(source)
             tampered["reference_compilation"]["attempts"] = []
             with self.assertRaises(ProjectError):
