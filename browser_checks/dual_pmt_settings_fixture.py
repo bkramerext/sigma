@@ -116,10 +116,8 @@ class SettingsFixture:
                 {
                     "id": identifier,
                     "label": label,
-                    "relative_cost": "$" if label in ("Sol", "Argon") else "$",
-                    "efforts": [
-                        {"id": effort, "label": effort.title()} for effort in self.efforts
-                    ],
+                    "relative_cost": "$$" if label in ("Sol", "Argon") else "$",
+                    "efforts": [{"id": effort, "label": effort.title()} for effort in self.efforts],
                     "availability": self.connections[connection]["availability"],
                 }
                 for identifier, label in self.models[connection]
@@ -139,8 +137,12 @@ class SettingsFixture:
             return str(self.preferences[slot, connection][2]) if connection else None
 
         return SettingsReadback(
-            str(self.revision), self.enabled, pair("primary"), pair("secondary"),
-            preference_revision("primary"), preference_revision("secondary"),
+            str(self.revision),
+            self.enabled,
+            pair("primary"),
+            pair("secondary"),
+            preference_revision("primary"),
+            preference_revision("secondary"),
         )
 
     def _available(self, connection):
@@ -151,7 +153,11 @@ class SettingsFixture:
 
     def _select(self, body):
         assert set(body) <= {
-            "operation_id", "expected_revision", "connection_id", "model_selection_enabled", "slot"
+            "operation_id",
+            "expected_revision",
+            "connection_id",
+            "model_selection_enabled",
+            "slot",
         }
         slot = body.get("slot", "primary")
         enabled = body.get("model_selection_enabled", True)
@@ -209,8 +215,12 @@ class SettingsFixture:
 
     def _swap(self, body):
         assert set(body) == {
-            "operation_id", "expected_revision", "primary_connection_id", "secondary_connection_id",
-            "primary_preference_revision", "secondary_preference_revision"
+            "operation_id",
+            "expected_revision",
+            "primary_connection_id",
+            "secondary_connection_id",
+            "primary_preference_revision",
+            "secondary_preference_revision",
         }
         primary, secondary = self.selected["primary"], self.selected["secondary"]
         if (
@@ -223,10 +233,9 @@ class SettingsFixture:
             return "preference_unavailable"
         first = self.preferences["primary", primary]
         second = self.preferences["secondary", secondary]
-        if (
-            body["primary_preference_revision"] != str(first[2])
-            or body["secondary_preference_revision"] != str(second[2])
-        ):
+        if body["primary_preference_revision"] != str(first[2]) or body[
+            "secondary_preference_revision"
+        ] != str(second[2]):
             return "stale_revision"
         # Compute the complete new state before publishing either slot.
         preferences = dict(self.preferences)
@@ -292,6 +301,6 @@ class SettingsFixture:
             body = request.post_data_json if request.method in ("POST", "PUT") else None
             status, payload = self.request(request.method, request.url, body)
             route.fulfill(status=status, json=payload)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail closed on every fixture routing error.
             self.errors.append(str(exc))
             route.abort()
