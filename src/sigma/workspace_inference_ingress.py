@@ -209,7 +209,7 @@ async def execute(
                 abandoned = reservation.result()
                 if not isinstance(abandoned, dict):
                     finish_workspace(abandoned)
-            except Exception as exc:  # noqa: BLE001 -- preserve original cancellation
+            except Exception as exc:
                 logging.getLogger("sigma.lifecycle").error(
                     "workspace.cancelled_reservation_cleanup_failed error_type=%s",
                     type(exc).__name__,
