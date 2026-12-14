@@ -100,3 +100,8 @@ POKE | M | NOW
 Branch fix/1532-magenta-release from 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea. New actual role/ledger fixture integrated. Own remaining actual Start/Resume and session Supervisor acceptance (existing native scope/task and original payer, no orphan execution), fix observed CI only. No redesign.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | M | NOW
+
+## Directive 2026-12-14/30 — TENTH CI CORRECTIONS ONLY
+From exact tenth d960e7bc35dc6d99ad4104a749c66e09e5e90001 create fix/1532-magenta-ci10. Actual admission job 151996737164: 51/52 pass, only new Start/Resume fixture fails pre-dispatch because fetch_content=False yields missing frozen reference records. Supply genuine deterministic unavailable frozen records using existing reference freeze seam, requested_url/url and null hashes/excerpt as actual schema, no network, keep fetch_content=True; or established validated fixture. Preserve production retrieval guard and all real worker/scope assertions. Session Supervisor actually passed. Return exact fixture correction, then PARK. No new scope.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | M | NOW
