@@ -1156,6 +1156,7 @@ class ProviderAttempt:
     native_funding: Literal["personal", "sponsored"] | None = None
     native_authored_sha256: str | None = None
     native_project_claim: NativeProjectClaimIdentity | None = None
+    native_auxiliary_claim: tuple[str, str, str, str] | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:
@@ -1226,7 +1227,15 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
         if parsed and attempt.native_funding != "personal"
         else None
     )
-    if attempt.native_claim is not None or attempt.native_project_claim is not None:
+    if attempt.native_auxiliary_claim is not None:
+        from sigma.provider_native_claims import settle_native_auxiliary_attempt
+
+        settle_native_auxiliary_attempt(
+            attempt, input_tokens=input_tokens if valid else None,
+            output_tokens=output_tokens if valid else None, estimated_cost_usd=estimated,
+            cached_input_tokens=cached if valid and "cached_tokens" in details else None,
+        )
+    elif attempt.native_claim is not None or attempt.native_project_claim is not None:
         from sigma.provider_native_claims import settle_native_workspace
 
         settle_native_workspace(
@@ -1250,6 +1259,10 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
 def finish_provider_attempt(attempt: ProviderAttempt | None) -> None:
     """Release its concurrency slot and preserve any dispatched uncertain charge."""
     if attempt is None:
+        return
+    if attempt.native_auxiliary_claim is not None:
+        from sigma.provider_native_claims import finish_native_auxiliary_attempt
+        finish_native_auxiliary_attempt(attempt)
         return
     if attempt.native_claim is not None or attempt.native_project_claim is not None:
         from sigma.provider_native_claims import finish_native_workspace
