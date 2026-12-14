@@ -9219,6 +9219,9 @@ def _continuation_source(
     }
     if not set(strategy_ids) <= findings:
         raise ProjectError("Continuation requires saved findings for every selected strategy.")
+    from sigma.research_continuation_gate import require_clean_attempt_history
+
+    require_clean_attempt_history(source)
     return source
 
 
