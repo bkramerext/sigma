@@ -315,6 +315,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         policies = []
         sends = []
         catalog_fault = None
+        exercised_faults = []
         rejected_operations = []
         unknown = False
         held_request = None
@@ -428,6 +429,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(matching), 1)
                 scope, (expires, rows) = matching[0]
                 self.assertTrue(cache.is_current(scope, rows))
+                exercised_faults.append(catalog_fault)
                 if catalog_fault == "expired":
                     with patch.object(cache, "_clock", return_value=expires):
                         return await dispatch_openai(
@@ -639,12 +641,14 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     finally:
                         catalog_fault = None
                     self.assertGreaterEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(exercised_faults[-1], fault)
                     self.assertEqual(sends, [])
                     self.assertEqual(ledger(), initial_ledger)
                     self.assertIsNone(journal(rejected["request_id"])[1])
                     with cloud_research._transaction() as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
+                self.assertEqual(exercised_faults, ["revoked", "expired", "replaced"])
                 first = await payload(sponsored)
                 accepted = await client.post(endpoint, json=first)
                 self.assertEqual(accepted.status_code, 200, accepted.text)
