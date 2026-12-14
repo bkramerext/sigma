@@ -51,6 +51,10 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
     async def _exercise_workspace(self, *, ordinary: bool):
         fixture = make_gemini_fixture()
         fixture.bounded_first_call = ordinary
+        if ordinary:
+            # Reproduce the successful local 3.7 Flash response whose omitted
+            # cache count previously prevented workspace publication.
+            fixture.selected_model = "gemini-3.7-flash"
         try:
             await fixture.asyncSetUp()
             workspace = cloud_workspaces.current()
@@ -71,7 +75,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 fixture.access.project_id,
                 fixture.access.location,
                 fixture.access.credential_generation,
-                "gemini-3.5-flash",
+                fixture.selected_model,
                 "high",
                 fixture.observation_time,
                 fixture.observation_time + 300,
@@ -314,13 +318,22 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                     "finishReason": "STOP",
                                 }
                             ],
-                            "usageMetadata": {
-                                "promptTokenCount": 100,
-                                "candidatesTokenCount": 50,
-                                "thoughtsTokenCount": 0,
-                                "cachedContentTokenCount": 0,
-                                "totalTokenCount": 150,
-                            },
+                            "usageMetadata": (
+                                {
+                                    "promptTokenCount": 119,
+                                    "candidatesTokenCount": 2,
+                                    "thoughtsTokenCount": 28,
+                                    "totalTokenCount": 149,
+                                }
+                                if ordinary
+                                else {
+                                    "promptTokenCount": 100,
+                                    "candidatesTokenCount": 50,
+                                    "thoughtsTokenCount": 0,
+                                    "cachedContentTokenCount": 0,
+                                    "totalTokenCount": 150,
+                                }
+                            ),
                         },
                     )
 
@@ -500,7 +513,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     analysis = {
                         "operation_id": str(uuid4()),
                         "expected_binding": vertex,
-                        "model": "gemini-3.5-flash",
+                        "model": fixture.selected_model,
                         "reasoning_effort": "high",
                         "formal_path": formal,
                         "declaration": "workspace_fixture",
@@ -588,10 +601,27 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                 "WHERE attempt_id=?",
                                 (attempt,),
                             ).fetchone()
+                            reproduced = ordinary and operation == analysis["operation_id"]
+                            expected_usage = (119, 30) if reproduced else (100, 50)
                             self.assertEqual(
-                                tuple(row)[:6], ("settled", 0, wire, operation, 100, 50)
+                                tuple(row)[:6], ("settled", 0, wire, operation, *expected_usage)
                             )
                             self.assertGreater(row["charged_units"], 0)
+                            if reproduced:
+                                receipt = db.execute(
+                                    "SELECT r.cached_input_tokens,r.reasoning_output_tokens "
+                                    "FROM provider_receipt_evidence_v1 r "
+                                    "JOIN provider_attempts_v1 a ON r.attempt_id=a.attempt_id "
+                                    "AND r.digest=a.receipt_digest WHERE a.attempt_id=?",
+                                    (attempt,),
+                                ).fetchone()
+                                self.assertEqual(tuple(receipt), (None, 28))
+                                self.assertEqual(
+                                    row["charged_units"],
+                                    cloud_research._money_units(
+                                        Decimal("0.0004035"), upward=True
+                                    ),
+                                )
                             joined = db.execute(
                                 "SELECT j.job_kind,j.project_id,j.workspace_id,a.call_limit,"
                                 "a.result,a.result_sha,c.status,c.amount_usd,a.cost_limit_units "
