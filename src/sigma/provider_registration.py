@@ -42,6 +42,7 @@ from sigma.provider_inventory import (
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
+from sigma.provider_pmt import PMTSlot, role_slot
 from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import (
     ExecutionIdentity,
@@ -156,7 +157,9 @@ class ProviderRegistration:
             personal_source=self._personal_source,
         )
 
-    async def managed_launch_selection(self, browser: BrowserAuthority) -> SelectedProvider:
+    async def managed_launch_selection(
+        self, browser: BrowserAuthority, *, slot: PMTSlot = "primary", task: str | None = None
+    ) -> SelectedProvider:
         """Read the ordinary local choice without asserting native hard bounds.
 
         A native subscription selection must use its separate legacy claim
@@ -176,7 +179,7 @@ class ProviderRegistration:
             session = VerifiedSession(browser.owner, browser.generation)
             if self.managed_local_candidate:
                 await initialize_verified_sponsored_default(self.store, fence, session)
-            selected = await read_selection(self.store, fence, session)
+            selected = await read_selection(self.store, fence, session, slot=slot, task=task)
         except ValueError as exc:
             raise projects.ProjectError("Verified provider selection is unavailable.") from exc
         self.managed_launch_route(selected)
@@ -324,14 +327,7 @@ class ProviderRegistration:
                         raise projects.ProjectError("Managed native workspace changed.")
                     try:
                         stack.enter_context(
-                            self.store.dispatch_fence(
-                                browser.owner,
-                                selected.connection_id,
-                                selected.selection_revision,
-                                selected.preference_revision,
-                                selected.model,
-                                selected.effort,
-                            )
+                            selected.dispatch_fence(self.store, browser.owner)
                         )
                     except ValueError as exc:
                         raise projects.ProjectError("Managed native selection changed.") from exc
@@ -546,6 +542,7 @@ class ProviderRegistration:
                     ExecutionIdentity("session", identity.session_id),
                     identity.attempt_id,
                     cumulative_input_limit=budget.cumulative_input_limit,
+                    slot=role_slot(identity.role),
                 ),
                 require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
                     identity, binding
