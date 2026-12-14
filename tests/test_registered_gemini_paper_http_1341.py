@@ -355,6 +355,11 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                     # Same omitted-cache terminal receipt as the first real
                     # generation, across streamed papers and auxiliary calls.
                     del response["usageMetadata"]["cachedContentTokenCount"]
+                    if fixture.bounded_first_call and stage == "sigma_research_paper":
+                        # Exercise long-context publication with unknown cache
+                        # split. The original receipt must remain unmodified.
+                        response["usageMetadata"]["promptTokenCount"] = 7000
+                        response["usageMetadata"]["totalTokenCount"] = 7050
                 if kwargs.get("stream"):
                     return httpx2.Response(
                         200,
@@ -376,9 +381,18 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
 
     def assert_provider_rows(self, rows, fixture, db):
         for row in rows:
-            self.assertEqual(
-                tuple(row)[4:], ("settled", "google_project", 100, 50, "terminal", 100, 50)
-            )
+            if fixture.selected_model == "gemini-3.7-flash" and fixture.bounded_first_call:
+                self.assertIn(
+                    tuple(row)[4:],
+                    (
+                        ("settled", "google_project", 100, 50, "terminal", 100, 50),
+                        ("settled", "google_project", 7000, 50, "terminal", 7000, 50),
+                    ),
+                )
+            else:
+                self.assertEqual(
+                    tuple(row)[4:], ("settled", "google_project", 100, 50, "terminal", 100, 50)
+                )
         for row in rows:
             attempt = row[3]
             charge = db.execute(
@@ -405,9 +419,9 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                     (attempt,),
                 ).fetchone()
                 self.assertEqual(tuple(receipt), (None,))
+                estimated = Decimal("0.010875") if row[6] == 7000 else Decimal("0.000525")
                 self.assertEqual(
-                    charge[1],
-                    cloud_research._money_units(Decimal("0.000525"), upward=True),
+                    charge[1], cloud_research._money_units(estimated, upward=True)
                 )
 
     def configure_denial(self, fixture, denial):

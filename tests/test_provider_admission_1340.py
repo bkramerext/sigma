@@ -22,7 +22,12 @@ from sigma.inference_adapter import (
     UsageObservation,
     WireAdmission,
 )
-from sigma.provider_accounting import Tariff, receipt_usage_cost, settlement_cache_tokens
+from sigma.provider_accounting import (
+    Tariff,
+    ordinary_vertex_settlement_tariff,
+    receipt_usage_cost,
+    settlement_cache_tokens,
+)
 from sigma.provider_admission import (
     AdmissionPolicy,
     _binding_json,
@@ -264,6 +269,56 @@ class AdmissionTests(unittest.TestCase):
                 self.assertIsNone(settlement_cache_tokens(binding, at_limit))
                 regional = replace(binding, location="us-central1")
                 self.assertIsNone(settlement_cache_tokens(regional, short))
+
+    def test_ordinary_long_gemini_missing_cache_settles_upper_estimate(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        legacy = Tariff(
+            "vertex-standard-3.7-flash-global-2026-12-12-upper",
+            Decimal("1.50"),
+            Decimal("7.50"),
+            Decimal("0.15"),
+            Decimal("7.50"),
+        )
+        tariff = ordinary_vertex_settlement_tariff(binding, legacy)
+        receipt = AttemptReceipt("terminal", UsageObservation(7000, 30, None, 28), 200)
+        self.assertIsNone(receipt_usage_cost(legacy, binding, receipt))
+        estimate = Decimal("0.010725")
+        self.assertEqual(receipt_usage_cost(tariff, binding, receipt), estimate)
+        self.assertIsNone(settlement_cache_tokens(binding, receipt))
+        for cached in (0, 6144, 7000):
+            observed = replace(receipt, usage=replace(receipt.usage, cached_input_tokens=cached))
+            self.assertLessEqual(receipt_usage_cost(tariff, binding, observed), estimate)
+        for invalid in (
+            replace(receipt, state="unknown"),
+            replace(receipt, http_status=404),
+            replace(receipt, usage=replace(receipt.usage, invalid=True)),
+            replace(receipt, usage=replace(receipt.usage, input_tokens=None)),
+            replace(receipt, usage=replace(receipt.usage, output_tokens=None)),
+            replace(receipt, usage=replace(receipt.usage, reasoning_output_tokens=31)),
+        ):
+            self.assertIsNone(receipt_usage_cost(tariff, binding, invalid))
+        self.assertIsNone(
+            receipt_usage_cost(tariff, replace(binding, model="gemini-3.8-flash"), receipt)
+        )
+        policy = replace(self.policy, tariff=tariff, input_bound=8000, token_limit=9000)
+        reserve_intent(self.wire(binding), "claim", policy)
+        finish_intent(binding, receipt, "claim")
+        settled, projected = self.rows()
+        self.assertEqual(settled["state"], "settled")
+        self.assertEqual(
+            settled["charged_units"], cloud_research._money_units(estimate, upward=True)
+        )
+        self.assertIn(":cache-unknown-upper-v1", settled["tariff"])
+        self.assertEqual(projected["token_reservation"], 7030)
+        finish_intent(binding, receipt, "claim")
+        self.assertEqual(self.rows()[0], settled)
+        with self.transaction() as db:
+            raw = db.execute(
+                "SELECT cached_input_tokens FROM provider_receipt_evidence_v1 "
+                "WHERE digest=?",
+                (settled["receipt_digest"],),
+            ).fetchone()
+            self.assertEqual(tuple(raw), (None,))
 
     def test_short_gemini_conflicting_cache_receipts_hold(self):
         binding = replace(self.binding, model="gemini-3.7-flash")
