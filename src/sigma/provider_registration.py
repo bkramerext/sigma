@@ -706,17 +706,46 @@ class ProviderRegistration:
             finish_auxiliary(job)
 
     def paper_auxiliary(
-        self, browser: BrowserAuthority, budget: ExecutionBudget
+        self,
+        browser: BrowserAuthority,
+        budget: ExecutionBudget,
+        *,
+        task: str | None = None,
     ) -> paper_inference.PaperAuxiliaryAdmission:
         resolver = self._resolver(browser)
+
+        async def select(project_id: str, path: str):
+            selected = (
+                await resolver.selection(project_id, path, task=task)
+                if task is not None
+                else await resolver.selection(project_id, path)
+            )
+            return paper_inference.PaperSelection(
+                project_id,
+                selected.connection_id,
+                selected.family,
+                selected.model,
+                selected.effort,
+            )
 
         @asynccontextmanager
         async def lifecycle(identity: paper_inference.PaperAuxiliaryIdentity):
             if identity.kind not in ("score", "eli5", "preview"):
                 raise projects.ProjectError("Paper auxiliary operation unavailable.")
+            expected_task = {
+                "eli5": "paper_eli5",
+                "preview": "paper_preview_markdown",
+            }.get(identity.kind)
+            if task is not None and task != expected_task:
+                raise projects.ProjectError("Paper auxiliary task changed.")
             execution = ExecutionIdentity(identity.kind, identity.operation_id)
             locator = execution_locator(browser, identity.path)
-            funding = self.funding_for(await resolver.selection(identity.project_id, identity.path))
+            selected = (
+                await resolver.selection(identity.project_id, identity.path, task=task)
+                if task is not None
+                else await resolver.selection(identity.project_id, identity.path)
+            )
+            funding = self.funding_for(selected)
             with project_admission_fence(
                 browser, identity.project_id, identity.path, execution, locator
             ):
@@ -733,6 +762,23 @@ class ProviderRegistration:
                 )
             try:
 
+                def require_intent(binding):
+                    paper_inference.require_auxiliary_intent(identity)
+                    if task is not None and (
+                        binding.connection_id,
+                        binding.family,
+                        binding.model,
+                        binding.effort,
+                        binding.funding,
+                    ) != (
+                        selected.connection_id,
+                        selected.family,
+                        selected.model,
+                        selected.effort,
+                        funding,
+                    ):
+                        raise projects.ProjectError("Paper auxiliary selection changed.")
+
                 async def resolve(project_id: str | None, path: str | None, schema: str):
                     expected = paper_inference.auxiliary_schema(identity)
                     if (project_id, path, schema) != (identity.project_id, identity.path, expected):
@@ -748,12 +794,25 @@ class ProviderRegistration:
                             budget.cost_limit,
                             budget.cost_scope,
                             execution,
+                            task=task,
                         ),
-                        require_intent=lambda binding: paper_inference.require_auxiliary_intent(
-                            identity
-                        ),
+                        require_intent=require_intent,
                         auxiliary_job=job,
                     )
+                    if task is not None and (
+                        route.binding.connection_id,
+                        route.binding.family,
+                        route.binding.model,
+                        route.binding.effort,
+                        route.binding.funding,
+                    ) != (
+                        selected.connection_id,
+                        selected.family,
+                        selected.model,
+                        selected.effort,
+                        funding,
+                    ):
+                        raise projects.ProjectError("Paper auxiliary selection changed.")
                     return paper_inference.PaperRoute(
                         route.binding,
                         route.authority,
@@ -765,7 +824,7 @@ class ProviderRegistration:
             finally:
                 finish_auxiliary(job)
 
-        return paper_inference.PaperAuxiliaryAdmission(self.paper_selection(browser), lifecycle)
+        return paper_inference.PaperAuxiliaryAdmission(select, lifecycle)
 
     def paper_selection(self, browser: BrowserAuthority) -> paper_inference.SelectionResolver:
         resolver = self._resolver(browser)
