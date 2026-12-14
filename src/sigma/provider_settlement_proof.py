@@ -40,6 +40,8 @@ class ResearchSettlementProof:
     funding: str
     usage: UsageObservation
     charged_units: int | None
+    # Original single-attempt maximum liability, not a current hold or invoice.
+    reserved_liability_units: int | None = None
 
 
 def _read(
@@ -238,6 +240,7 @@ def _read(
         binding.funding,
         usage,
         charge,
+        reserved_liability_units=row["held_units"],
     )
 
 

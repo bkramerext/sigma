@@ -731,17 +731,21 @@ def replay_native_workspace(
                         marker["authored_intent"].encode()
                     ).hexdigest(),
                 )
-                marker, job, call = _original_rows(
-                    db, attempt, historical_epoch=marker["epoch"]
-                )
+                marker, job, call = _original_rows(db, attempt, historical_epoch=marker["epoch"])
                 _require_result_settlement(marker, job, call)
                 text = marker["result_text"]
-                if (
-                    not _result_text_valid(text)
-                    or marker["result_receipt_sha"] != _result_digest(marker, text)
+                if not _result_text_valid(text) or marker["result_receipt_sha"] != _result_digest(
+                    marker, text
                 ):
                     raise ProjectError("Native operation has no verified saved result.")
                 return {"text": text}
-    except (sqlite3.Error, OSError, ledger.CloudResearchUnavailable, ValueError, TypeError,
-            IndexError, KeyError) as exc:
+    except (
+        sqlite3.Error,
+        OSError,
+        ledger.CloudResearchUnavailable,
+        ValueError,
+        TypeError,
+        IndexError,
+        KeyError,
+    ) as exc:
         raise ProjectError("Native operation result could not be verified.") from exc

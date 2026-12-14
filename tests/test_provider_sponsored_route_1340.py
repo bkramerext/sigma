@@ -1440,6 +1440,13 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proof.usage, usage)
         self.assertEqual(proof.funding, "sponsored")
         self.assertGreater(proof.charged_units or 0, 0)
+        with cloud_research._transaction() as db:
+            held = db.execute(
+                "SELECT held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                (binding.attempt_id,),
+            ).fetchone()[0]
+        self.assertEqual(proof.reserved_liability_units, held)
+        self.assertGreater(held, proof.charged_units or 0)
         for changes in (
             {"claim_id": "other-claim"},
             {"attempt_id": uuid4().hex},
@@ -1461,6 +1468,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         for table, field, value, original in (
             ("provider_receipt_evidence_v1", "cached_input_tokens", 1, 0),
             ("provider_attempts_v1", "conflict", 1, 0),
+            ("provider_attempts_v1", "held_units", held + 1, held),
             ("calls", "token_reservation", 51, 50),
         ):
             key = "call_id" if table == "calls" else "attempt_id"
@@ -1601,6 +1609,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first.funding, second.funding), ("google_project", "personal"))
         self.assertGreater(first.charged_units or 0, 0)
         self.assertIsNone(second.charged_units)
+        self.assertIsNone(second.reserved_liability_units)
+        # Google-project liability is stored in original provider units, not
+        # in the Sponsored USD call projection (which must remain zero).
+        with cloud_research._transaction() as db:
+            held = db.execute(
+                "SELECT held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                (google["attempt_id"],),
+            ).fetchone()[0]
+        self.assertEqual(first.reserved_liability_units, held)
+        self.assertGreater(held, first.charged_units or 0)
         self.assertEqual(first.usage, second.usage)
         self.assertIsNone(read_research_settlement(**unknown))
         self.assertIsNone(read_research_settlement(**auxiliary))
