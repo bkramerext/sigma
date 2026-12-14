@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sigma import cloud_workspaces
@@ -1020,6 +1020,7 @@ class ProviderAttempt:
     # Explicit frozen identity for the managed native claim port. Legacy
     # attempts retain their existing ambient-workspace behavior.
     native_claim: tuple[str, str, str, str] | None = None
+    native_funding: Literal["personal", "sponsored"] | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:
@@ -1085,7 +1086,11 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
         if valid
         else None
     )
-    estimated = _estimate_cost(attempt.model, parsed) if parsed else None
+    estimated = (
+        _estimate_cost(attempt.model, parsed)
+        if parsed and attempt.native_funding != "personal"
+        else None
+    )
     if attempt.native_claim is not None:
         from sigma.provider_native_claims import settle_native_workspace
 
@@ -1094,6 +1099,7 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
             input_tokens=input_tokens if valid else None,
             output_tokens=output_tokens if valid else None,
             estimated_cost_usd=estimated,
+            cached_input_tokens=cached if valid and "cached_tokens" in details else None,
         )
     else:
         settle_call(

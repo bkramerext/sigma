@@ -9,6 +9,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces
+from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_lifecycle import FencedRole
 from sigma.provider_native_claims import (
@@ -18,6 +19,7 @@ from sigma.provider_native_claims import (
 )
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
+from sigma.provider_workspace_operations import WorkspaceOperation
 
 
 class NativeClaimsTests(unittest.TestCase):
@@ -49,12 +51,19 @@ class NativeClaimsTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def claim(self, operation, selected=None):
+    def claim(self, operation, selected=None, *, workspace_id="workspace", resource_id="conversation"):
         with patch(
             "sigma.provider_native_claims.locked_job_quota", return_value=self.quota
         ) as quota:
             attempt = reserve_native_workspace(
-                self.live, selected or self.selected, operation, self.payload, 50
+                self.live,
+                selected or self.selected,
+                operation,
+                self.payload,
+                50,
+                operation=WorkspaceOperation(
+                    workspace_id, "chat_turn", operation, resource_id, "a" * 64, "b" * 64
+                ),
             )
             quota.assert_called_once_with(
                 self.live, "owner",
@@ -96,7 +105,32 @@ class NativeClaimsTests(unittest.TestCase):
     def test_personal_has_no_sponsored_liability_and_registered_collision_denied(self):
         personal = replace(self.selected, kind="chatgpt")
         operation = str(uuid4())
-        self.assertIsNone(self.claim(operation, personal))
+        attempt = self.claim(operation, personal)
+        self.assertEqual(attempt.native_funding, "personal")
+        self.assertEqual((attempt.job_id, attempt.call_id), ("", ""))
+        attempt.dispatched = True
+        for _ in range(2):
+            settle_native_workspace(
+                attempt, input_tokens=12, output_tokens=3, estimated_cost_usd=None
+            )
+        finish_native_workspace(attempt)
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            settle_native_workspace(
+                attempt, input_tokens=12, output_tokens=3, estimated_cost_usd=0.02
+            )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            settle_native_workspace(
+                attempt, input_tokens=12, output_tokens=4, estimated_cost_usd=None
+            )
+        unknown = self.claim(str(uuid4()), personal)
+        unknown.dispatched = True
+        finish_native_workspace(unknown)
+        with cloud_research._transaction() as db:
+            states = db.execute(
+                "SELECT state FROM native_workspace_claims_v1 ORDER BY rowid"
+            ).fetchall()
+            self.assertEqual([row[0] for row in states], ["usage_reported", "unknown"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
         self.assertEqual(self.calls(), [])
         with self.assertRaises(cloud_research.CloudResearchUnavailable):
             self.claim(operation)
@@ -110,6 +144,20 @@ class NativeClaimsTests(unittest.TestCase):
         with self.assertRaises(cloud_research.CloudResearchUnavailable):
             self.claim(registered)
         self.assertEqual(self.calls(), [])
+
+    def test_authored_operation_scope_and_cross_intent_repeat(self):
+        operation = str(uuid4())
+        with self.assertRaisesRegex(ProjectError, "authored operation changed"):
+            self.claim(operation, workspace_id="other")
+        attempt = self.claim(operation)
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            self.claim(operation, resource_id="different")
+        with cloud_research._transaction() as db:
+            marker = db.execute(
+                "SELECT authored_intent FROM native_workspace_claims_v1"
+            ).fetchone()[0]
+            self.assertIn('"resource_id":"conversation"', marker)
+        finish_native_workspace(attempt)
 
     def test_frozen_identity_and_unsent_release(self):
         attempt = self.claim(str(uuid4()))
