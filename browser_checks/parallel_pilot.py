@@ -43,6 +43,7 @@ EXPECTED = {
             "project_types_436.py",
             "text_action_appearance.py",
             "transcript_reconciliation.py",
+            "dual_pmt_transcript.py",
             "project_email.py",
             "collaboration_settings.py",
         ),
@@ -106,8 +107,8 @@ def inventory(workflow: str) -> list[Fixture]:
     }
     if actual != EXPECTED or len(fixtures) != 16:
         raise ValueError("Browser inventory changed: reconcile all fixture groups/scripts first")
-    if len({script for item in fixtures for script in item.scripts}) != 26:
-        raise ValueError("Browser script inventory is not exactly 26 unique scripts")
+    if len({script for item in fixtures for script in item.scripts}) != 27:
+        raise ValueError("Browser script inventory is not exactly 27 unique scripts")
     return fixtures
 
 
