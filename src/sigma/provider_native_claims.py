@@ -330,6 +330,7 @@ def reserve_native_auxiliary_attempt(
     if (
         proof is None or proof.owner != owner or proof.project_id != job.project_id
         or proof.locator != job.locator or proof.execution.kind != "paper"
+        or proof.execution.run_id != job.operation_id
         or not live.database.in_transaction or job.owner != owner or job.kind != "paper"
         or selected.scope.owner != owner or selected.scope.connection_id != selected.connection_id
         or selected.family != "openai" or selected.scope.family != "openai"
@@ -395,15 +396,45 @@ def reserve_native_auxiliary_attempt(
                 "WHERE session_id=? AND workspace_id=?",
                 (job.job_id, job.workspace_id),
             ).fetchone()[0]
+            registered_bad = db.execute(
+                "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
+                "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id AND c.session_id=p.job_id "
+                "WHERE p.job_id=? AND (c.call_id IS NULL OR p.state!='settled' "
+                "OR p.conflict!=0 OR c.status!='usage_estimated')",
+                (job.job_id,),
+            ).fetchone() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
+            ).fetchone() else None
+            native_bad = db.execute(
+                "SELECT 1 FROM native_auxiliary_claims_v1 n LEFT JOIN calls c "
+                "ON c.call_id=n.call_id AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
+                "WHERE n.job_id=? AND (c.call_id IS NULL OR n.state='conflict' "
+                "OR (n.state='settled' AND c.status!='usage_estimated'))",
+                (job.job_id,),
+            ).fetchone()
+            covered = db.execute(
+                "SELECT COUNT(*) FROM calls WHERE session_id=? AND workspace_id=? "
+                "AND call_id NOT IN (SELECT attempt_id FROM provider_attempts_v1 "
+                "WHERE job_id=? AND workspace_id=?) "
+                "AND call_id NOT IN (SELECT call_id FROM native_auxiliary_claims_v1 WHERE job_id=?)",
+                (job.job_id, job.workspace_id, job.job_id, job.workspace_id, job.job_id),
+            ).fetchone()[0]
+            if registered_bad or native_bad or covered:
+                raise ProjectError("Original paper attempt history requires reconciliation.")
             if prior[0] + 1 > budget.call_limit or prior[1] + max_tokens > budget.token_limit:
                 raise ProjectError("Original paper attempt allowance exhausted.")
-            if budget.cost_scope == "all_provider" and (
+            if (
                 ledger._usd_units(float(used) + liability)
                 > ledger._ceiling_units(budget.cost_limit)
             ):
                 raise ProjectError("Original paper all-provider cost ceiling exhausted.")
             if funding == "sponsored":
                 _reserve_allowance(db, quota, liability, max_tokens)
+            elif not quota.unlimited_admin and (
+                ledger._user_call_tokens(db, job.workspace_id) + max_tokens
+                > quota.user_token_budget
+            ):
+                raise _ERROR("Native Personal user token allowance exhausted.")
             now = ledger._now()
             db.execute(
                 "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,status,"
