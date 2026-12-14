@@ -180,6 +180,50 @@ class NativeClaimsTests(unittest.TestCase):
         finish_native_workspace(attempt)
         self.assertEqual(self.calls(), [("not_dispatched", 0.0, 0)])
 
+    def test_duplicate_and_finish_reject_corrupted_closed_projection(self):
+        for state in ("usage_estimated", "unknown", "not_dispatched"):
+            with self.subTest(state=state):
+                attempt = self.claim(str(uuid4()))
+                attempt.dispatched = state != "not_dispatched"
+                if state == "usage_estimated":
+                    settle_native_workspace(
+                        attempt, input_tokens=1, output_tokens=2, estimated_cost_usd=0.01
+                    )
+                finish_native_workspace(attempt)
+                with cloud_research._transaction() as db:
+                    original = db.execute(
+                        "SELECT token_reservation FROM calls WHERE call_id=?",
+                        (attempt.call_id,),
+                    ).fetchone()[0]
+                    db.execute(
+                        "UPDATE calls SET token_reservation=? WHERE call_id=?",
+                        (original + 1, attempt.call_id),
+                    )
+                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                    finish_native_workspace(attempt)
+                if state == "usage_estimated":
+                    with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                        settle_native_workspace(
+                            attempt, input_tokens=1, output_tokens=2, estimated_cost_usd=0.01
+                        )
+                with cloud_research._transaction() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT token_reservation FROM calls WHERE call_id=?",
+                            (attempt.call_id,),
+                        ).fetchone()[0],
+                        original + 1,
+                    )
+                    db.execute(
+                        "UPDATE calls SET token_reservation=? WHERE call_id=?",
+                        (original, attempt.call_id),
+                    )
+                finish_native_workspace(attempt)
+                with cloud_research._transaction() as db:
+                    db.execute("DELETE FROM native_workspace_claims_v1")
+                    db.execute("DELETE FROM calls")
+                    db.execute("DELETE FROM jobs")
+
     def test_invalid_usage_never_releases_reservation(self):
         attempt = self.claim(str(uuid4()))
         assert attempt is not None
