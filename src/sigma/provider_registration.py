@@ -327,11 +327,7 @@ class ProviderRegistration:
                 frozen, selected.model, selected.effort, sponsored, claim
             ),
         )
-        if (
-            winning_attempt is None
-            or not winning_attempt.dispatched
-            or not winning_attempt.settled
-        ):
+        if winning_attempt is None or not winning_attempt.dispatched or not winning_attempt.settled:
             raise projects.ProjectError("Managed native result has no settled original claim.")
         # Transport has completed and finalized the original attempt. Publish
         # synchronously under the native receipt/role transaction before returning
