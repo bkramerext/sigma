@@ -23,3 +23,7 @@ POKE | B | NOW
 Review exact M 87b21776f3af364ca64510ab7ab9ea32ba132bb4 and G ebc714a60d04ab19ece08b192bf9a97686fffa52, paired C b04567b3 and R bb00fae1. Confirm writer/role revalidation, typed auxiliary and saved cap equality; remaining root lineage and projected/output evidence assigned M. Prepare exact integration reconciliation for R/M shared workspace HTTP test and any ingress overlap, and a minimal executable combined browser/HTTP regression gate list. Read-only. Review new M/G successor if published; don't repeat unchanged findings.
 No discretionary CI, paid calls or merge. Report exact head and actual evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/12 — CONTINUE
+Review M fc770576, R 13eee04c, C 54002de2 and G ebc714a6: root lineage, original proof, output/usage, rejected receipt, late replay fence as published. C implementing rekeyed proof; review new M/C successor when available. Scoped acceptance or concrete new issue; no repeat audit. Read-only. Prior scope and narrow authorization persist. No discretionary CI, paid calls or merge. Exact evidence on #1535.
+POKE | B | NOW
