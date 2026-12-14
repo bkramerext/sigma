@@ -169,3 +169,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/46 — #1538 CLOSURE FOLLOW-UP
 Your /45 review FOUND A BLOCKING REGRESSION on G candidate 9fa54a44: original-pair project Personal authorization callback omitted from provider_resolver._selection_for_scope. Please POST an exact minimal code patch (not just prose) on a new disjoint fix/1538-blue-entitlement-guard branch based on candidate 9fa54a44 if it exists, or your prior branch if not. Restore personal_pair_authorized callback into read_selection while preserving effective/admission checks and cross-project negative test. Tell G exact commit; do not edit G branch or broaden scope. Then park.
 POKE | B | NOW
+
+## Directive 2026-12-14/47 — PR #1538 CURRENT-HEAD CI REPAIR
+CI REPAIR OWNER: project Personal entitlement, staged authorization, local provider composition, provider routing helpers, provider UI mock. Current PR #1538 head c770b2b1badcdacf84ae20eb4b0c1554b8bcd140 (re-fetch before work); latest Actions runs 49406170344, 49406170042, 49406170071, 49406170333 and current checks. Previous failed 49404768486, 49404768444. Inspect actual current failing job steps/logs first; do not fix stale failures already green. Own provider_resolver/provider_router/auxiliary_pmt entitlement only; preserve your guard 08ceb0a6. Publish focused branch from current PR head with tests and exact failure-to-fix evidence, send commit to G. No main merge.
+POKE | B | NOW
