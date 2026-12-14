@@ -1929,9 +1929,7 @@ def _registered_paper_auxiliary(
     async def select(project_id: str, path: str) -> PaperSelection:
         nonlocal selected
         selected = (
-            await _registered_research_selection(
-                registration, browser, project_id, path, task=task
-            )
+            await _registered_research_selection(registration, browser, project_id, path, task=task)
             if task is not None
             else await _registered_research_selection(registration, browser, project_id, path)
         )

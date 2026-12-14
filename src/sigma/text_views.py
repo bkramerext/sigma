@@ -44,9 +44,7 @@ def _matches_conversion_preferences(
     """
     from sigma import global_research_settings
 
-    selected = (
-        global_research_settings.load_config() if preferences is None else preferences
-    )
+    selected = global_research_settings.load_config() if preferences is None else preferences
     provenance = version.get("provenance")
     return (
         isinstance(provenance, dict)

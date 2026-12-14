@@ -46,17 +46,15 @@ class AuxiliaryPMTTests(unittest.TestCase):
     def test_openai_adjacent_lower_tier_and_medium(self):
         current = scope()
         rows = [row(current, model) for model in TOKEN_PRICES_PER_MILLION]
-        self.assertEqual(
-            self.choose(current, "gpt-6-astra", rows), ("gpt-6.1-sol", "medium")
-        )
-        self.assertEqual(
-            self.choose(current, "gpt-6.1-sol", rows), ("gpt-6-luna", "medium")
-        )
+        self.assertEqual(self.choose(current, "gpt-6-astra", rows), ("gpt-6.1-sol", "medium"))
+        self.assertEqual(self.choose(current, "gpt-6.1-sol", rows), ("gpt-6-luna", "medium"))
         self.assertEqual(self.choose(current, "gpt-6-luna", rows), ("gpt-6-luna", "high"))
 
     def test_vertex_price_tier_mapping_and_same_tier_preservation(self):
         current = scope("vertex")
-        rows = [row(current, model, efforts=entry.efforts) for model, entry in VERTEX_MODELS.items()]
+        rows = [
+            row(current, model, efforts=entry.efforts) for model, entry in VERTEX_MODELS.items()
+        ]
         for model in ("gemini-4-argon", "gemini-4-carbon"):
             self.assertEqual(self.choose(current, model, rows), ("gemini-4-neon", "medium"))
         self.assertEqual(
@@ -118,9 +116,7 @@ class AuxiliaryPMTTests(unittest.TestCase):
             [row(current, "gpt-6.1-sol", available=False), candidate],
             [row(current, "gpt-6.1-sol"), candidate, candidate],
         ):
-            self.assertEqual(
-                self.choose(current, "gpt-6.1-sol", rows), ("gpt-6.1-sol", "high")
-            )
+            self.assertEqual(self.choose(current, "gpt-6.1-sol", rows), ("gpt-6.1-sol", "high"))
 
     def test_only_exact_lightweight_tasks_and_no_same_model_effort_change(self):
         current = scope()

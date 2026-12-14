@@ -309,15 +309,21 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                 "PaperPreviewMarkdown": "sigma_paper_preview_markdown",
             }[kwargs["schema"].__name__]
 
+            expected_model, expected_effort = fixture.selected_model, fixture.selected_effort
+            if stage in ("sigma_paper_eli5_v2", "sigma_paper_preview_markdown") and (
+                fixture.selected_model in ("gemini-4-argon", "gemini-4-neon")
+            ):
+                expected_model, expected_effort = "gemini-3.5-flash", "medium"
+
             async def handler(request):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertIn("/projects/first-project/locations/global/", request.url.path)
-                self.assertIn(fixture.selected_model, request.url.path)
-                self.assertEqual(binding.model, fixture.selected_model)
-                self.assertEqual(binding.effort, fixture.selected_effort)
+                self.assertIn(f"/models/{expected_model}:", request.url.path)
+                self.assertEqual(binding.model, expected_model)
+                self.assertEqual(binding.effort, expected_effort)
                 self.assertEqual(
                     json.loads(request.content)["generationConfig"]["thinkingConfig"],
-                    {"thinkingLevel": fixture.selected_effort.upper()},
+                    {"thinkingLevel": expected_effort.upper()},
                 )
                 self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
                 digest = hashlib.sha256(request.content).hexdigest()

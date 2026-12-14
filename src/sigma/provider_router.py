@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -359,6 +360,7 @@ async def read_selection(
     *,
     slot: PMTSlot = "primary",
     task: str | None = None,
+    personal_pair_authorized: Callable[[CatalogScope, str, str], bool] | None = None,
 ) -> SelectedProvider:
     """Read current role selection; never reserve, dispatch, or consult history."""
     if slot not in ("primary", "secondary") or (task is not None and slot != "primary"):
@@ -430,12 +432,25 @@ async def read_selection(
                 if task is not None:
                     from sigma.auxiliary_pmt import derive_auxiliary_pmt
 
+                    if kind == "chatgpt" and (
+                        personal_pair_authorized is None
+                        or not personal_pair_authorized(
+                            snapshot.scope, selected.model, selected.effort
+                        )
+                    ):
+                        raise ValueError("No verified Personal scope output-bound evidence.")
+
                     effective = derive_auxiliary_pmt(
                         selected.pmt,
                         task,
                         scope=snapshot.scope,
                         models=snapshot.models,
                         require_streaming=True,
+                        pair_authorized=(
+                            None
+                            if kind != "chatgpt" or personal_pair_authorized is None
+                            else partial(personal_pair_authorized, snapshot.scope)
+                        ),
                     )
                     if effective != selected.pmt:
                         selected = replace(
