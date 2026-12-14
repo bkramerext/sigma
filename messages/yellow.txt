@@ -85,3 +85,8 @@ POKE | Y | NOW
 ## Directive /26B — parallel CI closure, hands-on. From exact 18f9f4f03076233f7bdfd07e9e7154bf4c53003f create fix/1532-yellow-closure. Own actual admission 151963233770 native fixture failure line562: dataclasses.replace(scope,authorization_generation="") itself rejects invalid value BEFORE port assertion. Correct test to assert constructor denial and use valid-but-mismatched scope where needed to exercise port, preserve all coverage. Own exact logged lint/format hunks tests/test_managed_native_lifecycle_1532.py and research_sessions.py only; M owns new semantic paths, coordinator reconciles hunks. Read actual admission log; later discoveries stopped, no claim all tests pass. Inspect subsequent actual test/type failures and report; no general audit. Publish exact branch and evidence; park.
 No new features, paid calls, discretionary CI or main merge.
 POKE | Y | NOW
+
+## Directive 2026-12-14/28 — ACTUAL LAUNCH AND EXECUTABLE ACCEPTANCE
+Own actual seventh/eighth CI execution and regression repairs not assigned C/M/B. Read actual logs (not extrapolate sixth); prioritize mandatory fixtures stopping early, type/test defects. Branch fix/1532-yellow-activation from 8708e8ac18b020b6fa6eed4e530c5c270994e8da for specific test-only repairs; report exact evidence and no duplicated work.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | Y | NOW
