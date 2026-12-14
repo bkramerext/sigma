@@ -123,11 +123,14 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
 
     def require_attempt(row: dict[str, Any], field: str) -> None:
         observation = row.get("inference_observation")
+        identifier = row.get(field)
         if row.get("attempt_status") == "not_dispatched":
-            if observation is not None or row.get(field) in physical:
+            if observation is not None or (
+                identifier is not None
+                and (not isinstance(identifier, str) or identifier in physical)
+            ):
                 raise ProjectError(_ERROR)
             return
-        identifier = row.get(field)
         if not isinstance(identifier, str) or not identifier or identifier in required_ids:
             raise ProjectError(_ERROR)
         settlement = physical.get(identifier)
