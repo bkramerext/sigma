@@ -5169,7 +5169,11 @@ async def chat_supervisor_view(body: ChatSupervisorRequest, request: Request):
                 raise ProjectError("Workspace provider selection changed.")
         else:
             selected = await workspace_inference_ingress.selection(
-                *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+                *context,
+                body.expected_binding,
+                body.operation_id,
+                body.model,
+                body.reasoning_effort,
             )
         assert body.operation_id is not None
         operation_id = body.operation_id
