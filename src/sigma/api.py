@@ -2790,9 +2790,7 @@ async def research_session_view(session_id: str, path: str, request: Request):
                 browser = verified
     if browser is None:
         return await run_in_threadpool(research_sessions.get_session, path, session_id)
-    return await run_in_threadpool(
-        research_sessions.get_session, path, session_id, browser=browser
-    )
+    return await run_in_threadpool(research_sessions.get_session, path, session_id, browser=browser)
 
 
 class ClientDiagnosticRequest(OpenRequest):
@@ -4941,9 +4939,8 @@ async def chat_configuration_view(request: Request):
     context = _provider_execution_context(request)
     if context is None:
         config = await chat.configuration()
-    elif (
-        getattr(context[0], "managed_local_candidate", False) is True
-        and callable(getattr(request.app.state, "managed_native_workspace_claim", None))
+    elif getattr(context[0], "managed_local_candidate", False) is True and callable(
+        getattr(request.app.state, "managed_native_workspace_claim", None)
     ):
         config = await workspace_inference_ingress.configuration(*context, managed_chat=True)
     else:
