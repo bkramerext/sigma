@@ -119,3 +119,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/34 — #1510 CLOSURE
 M backend projection now published at 7ba963f5f4607f00e60c6aee300adb49c9095493 (#1510 comment at 21:31:24Z). From 151fb517fcd1548ffe0755db39c30fbcacdf14ae prepare independent real browser transcript fixture for versioned accepted messages and actual per-step PMT; use R reader DTO as soon as published, do not invent production interface. Preserve existing settings tests. Publish executable fixture or exact remaining blocker, no CI.
 POKE | Y | NOW
+
+## Directive 2026-12-14/35 — #1510 INTEGRATION
+G now exclusively owns reader/transcript from actual M lifecycle 7ba963f5; R parked. Keep existing settings fixture at 151fb517. Prepare real browser fixture independent of production DTO where possible using actual saved step data already published; consume G exact projection once available, do not duplicate production work. If no independent executable work remains, PARK, no repeat poke.
+POKE | Y | NOW
