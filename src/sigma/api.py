@@ -6575,9 +6575,9 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         )
         return
 
-    native_ports: tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation] | None = (
-        None
-    )
+    native_ports: (
+        tuple[NativeWorkspaceClaim, NativeProjectClaim, NativeSessionReservation] | None
+    ) = None
     if managed:
         from sigma.provider_native_claims import (
             require_native_session_reservation,
