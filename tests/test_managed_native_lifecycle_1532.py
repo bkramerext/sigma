@@ -321,6 +321,7 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         import httpx
 
         from sigma import (
+            chat,
             cloud_auth,
             cloud_research,
             cloud_workspaces,
@@ -349,15 +350,15 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         workspace = cloud_workspaces.Workspace(
             "workspace", "hash", root, principal.email, principal.subject
         )
-        quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 200, None, True)
+        quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 500_000, None, True)
         browser = BrowserAuthority("owner", "generation", "proof")
         scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
         selected = SelectedProvider(
             "connection",
             "chatgpt_sponsored",
             "openai",
-            "gpt-test",
-            "medium",
+            "gpt-6-luna",
+            "low",
             scope,
             "1",
             "1",
@@ -533,3 +534,110 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 await rs._call_provider(record, "investigator", {}, step_id=uuid4().hex)
                 self.assertEqual(len(sends), 2)
                 self.assertEqual(calls(), [(call_id, "usage_estimated", 0.02, 15)])
+
+            # Use the real Session Supervisor orchestration, transport and
+            # original Sponsored ledger, not the standalone chat operation.
+            record.update(
+                status="running",
+                session_settings={"supervisor_mode": "none"},
+                supervisor_ceiling_calls=1,
+                calls_used=1,
+                total_token_limit=500_000,
+                tokens_used=15,
+                tokens_reserved=0,
+                estimated_cost_usd=0.02,
+                estimated_cost_reserved_usd=0.0,
+                problem="Fixture objective",
+                steps=[{"status": "completed", "token_usage": usage}],
+            )
+            assessment = {
+                "assessment": "The saved pair warrants continued investigation.",
+                "dimensions": {
+                    "objective_alignment": 4.0,
+                    "originality": 3.0,
+                    "substantive_advancement": 3.0,
+                    "evidence_validation": 3.0,
+                    "research_health": 4.0,
+                },
+                "action": "continue",
+                "recipient": None,
+                "guidance": "",
+                "breakthrough_candidate": False,
+                "breakthrough_detail": "",
+            }
+            supervisor_raw = {
+                "status": "completed",
+                "model": selected.model,
+                "output_text": json.dumps(assessment),
+                "usage": {
+                    "input_tokens": 12,
+                    "output_tokens": 3,
+                    "input_tokens_details": {"cached_tokens": 0},
+                },
+            }
+            pair = [
+                {"speaker": "ai_1", "text": "Fixture investigation"},
+                {"speaker": "ai_2", "text": "Fixture independent review"},
+            ]
+            supervisor_sends = []
+
+            def send_supervisor(request):
+                wire = json.loads(request.content)
+                self.assertEqual(wire["model"], selected.model)
+                self.assertEqual(wire["reasoning"], {"effort": selected.effort})
+                self.assertNotIn("max_output_tokens", wire)
+                self.assertEqual(request.headers["Authorization"], "Bearer fixture-token")
+                review = record["supervisor_reviews"][0]
+                self.assertEqual(review["attempt_status"], "dispatched_unknown")
+                rows = {row[0]: row[1:] for row in calls()}
+                self.assertEqual(rows[review["id"]][0], "reserved")
+                supervisor_sends.append(request)
+                return httpx.Response(200, content=b"fixture")
+
+            @asynccontextmanager
+            async def local_gate(*args):
+                yield
+
+            with (
+                use_native_selection(authority),
+                patch.object(rs, "_read", return_value=record),
+                patch.object(rs, "_save"),
+                patch.object(rs, "_portfolio_global_gate", side_effect=local_gate),
+                patch.object(rs, "_supervisor_pair_input", return_value=pair),
+                patch.object(
+                    chat,
+                    "models",
+                    return_value={
+                        "connection": {"status": "connected"},
+                        "models": [{"id": selected.model, "availability": "available"}],
+                    },
+                ),
+                patch.object(chat, "completed", return_value=supervisor_raw),
+                patch.object(
+                    chat.httpx,
+                    "AsyncClient",
+                    side_effect=lambda **kwargs: client_class(
+                        transport=httpx.MockTransport(send_supervisor)
+                    ),
+                ),
+            ):
+                state_lock = asyncio.Lock()
+                await rs._portfolio_supervisor_call(
+                    session_id, authority.path, "strategy", 1, state_lock
+                )
+                self.assertEqual(len(supervisor_sends), 1)
+                review = record["supervisor_reviews"][0]
+                self.assertEqual(review["status"], "completed", review)
+                self.assertEqual(review["attempt_status"], "settled")
+                self.assertEqual(review["token_usage"], {"input_tokens": 12, "output_tokens": 3})
+                rows = {row[0]: row[1:] for row in calls()}
+                self.assertEqual(rows[call_id], ("usage_estimated", 0.02, 15))
+                self.assertEqual(rows[review["id"]][0], "usage_estimated")
+                self.assertEqual(rows[review["id"]][2], 15)
+                self.assertEqual(record["tokens_reserved"], 0)
+                self.assertEqual(record["calls_used"], 2)
+                await rs._portfolio_supervisor_call(
+                    session_id, authority.path, "strategy", 1, state_lock
+                )
+                self.assertEqual(len(supervisor_sends), 1)
+                self.assertEqual(len(calls()), 2)
