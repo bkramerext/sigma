@@ -829,8 +829,14 @@ async def score_paper(
         sha,
         RUBRIC_VERSION,
     )
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
     funded_scope = (
-        "auxiliary"
+        f"native:{native.browser.owner}:{native.selected.connection_id}:"
+        f"{native.selected.selection_revision}:{native.selected.preference_revision}"
+        if native is not None
+        else "auxiliary"
         if auxiliary is not None
         else f"admitted-{origin}"
         if paper_inference.has_admitted_route()
