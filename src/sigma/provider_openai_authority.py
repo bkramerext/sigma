@@ -3,7 +3,7 @@
 Only explicitly configured modes with a matching B1 transport may dispatch.
 The existing Personal remote worker requires broker-side atomic admission;
 an HTTP status check alone cannot serialize disconnect against dispatch.
-Default sponsored ChatGPT plan transport remains blocked pending B1 parity.
+Default sponsored ChatGPT plan transport requires separate reviewed bound evidence.
 No ambient API key fallback and no external requests inside lifecycle locks.
 """
 
@@ -150,6 +150,59 @@ async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterat
     )
 
 
+def _sponsored_plan_context_from_state(
+    workspace: cloud_workspaces.Workspace, state: Mapping
+) -> AuthContext:
+    """Read only the operator's currently designated native plan account."""
+    email = cloud_sponsor.expected_email()
+    selected = cloud_sponsor._designated_account_id(state, email)
+    account = state.get("accounts", {}).get(selected)
+    if (
+        cloud_sponsor.inference_provider() != "chatgpt"
+        or state.get("mode") != "chatgpt"
+        or not account
+        or account.get("email", "").casefold() != email
+        or not account.get("access_token")
+        or account["expires_at"] <= time.time()
+        or not chatgpt_auth.PLAN_SCOPES.issubset(account["scopes"])
+    ):
+        raise ProjectError("Designated Sponsored ChatGPT authorization changed.")
+    return AuthContext(
+        token=account["access_token"],
+        mode="chatgpt",
+        status="connected",
+        identity=f"cloud_sponsor:{workspace.subject_hash}:{selected}",
+        account_label=account.get("email") or account.get("name"),
+    )
+
+
+@asynccontextmanager
+async def sponsored_plan_credential_fence(
+    browser: BrowserAuthority,
+) -> AsyncIterator[AuthContext]:
+    """Hold the designated sponsor writer through the actual native claim.
+
+    Refresh is performed before entering this fence. The deployment must
+    serialize environment configuration changes with process lifecycle.
+    Never read a Personal store or substitute an API key.
+    """
+    workspace = _verified_workspace(browser)
+    if (
+        not cloud_auth.config().local
+        or cloud_sponsor.inference_provider() != "chatgpt"
+        or not cloud_auth.sponsored_access_enabled()
+    ):
+        raise ProjectError("Native Sponsored ChatGPT authorization unavailable.")
+    denial: ProjectError | None = None
+    async with ai_store.sponsor_transaction() as state:
+        try:
+            yield _sponsored_plan_context_from_state(workspace, state)
+        except ProjectError as exc:
+            denial = exc
+    if denial is not None:
+        raise denial
+
+
 @asynccontextmanager
 async def competing_personal_store(
     browser: BrowserAuthority, source: VerifiedPersonalBoundSource
@@ -230,6 +283,7 @@ class OpenAIAttemptAuthority:
         selection_fence: SelectionFence | None = None,
         require_competing_vertex_vault: bool = False,
         personal_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
+        sponsored_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
         personal_competition: PersonalCompetitionFence | None = None,
     ) -> None:
         self.browser = browser
@@ -239,18 +293,32 @@ class OpenAIAttemptAuthority:
         self.selection_fence = selection_fence
         self.require_competing_vertex_vault = require_competing_vertex_vault
         self.personal_bound_verifier = personal_bound_verifier
+        self.sponsored_bound_verifier = sponsored_bound_verifier
         self.personal_competition = personal_competition
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
         kind = _kind(binding)
         if kind == "chatgpt_sponsored":
-            if (
-                binding.effective_openai_mode() != "api_key"
-                or cloud_sponsor.inference_provider() != "api_key"
+            mode = binding.effective_openai_mode()
+            if mode != cloud_sponsor.inference_provider():
+                raise ProjectError("Sponsored ChatGPT transport changed.")
+            if mode == "chatgpt" and (
+                self.sponsored_bound_verifier is None
+                or self.selection_fence is None
+                or self.project_fence is nullcontext
             ):
                 raise ProjectError("Sponsored ChatGPT plan transport awaits verified bounds.")
             context = await sponsored_auth_context(workspace.subject_hash)
+            if context["mode"] != mode or context["status"] != "connected":
+                raise ProjectError("Sponsored ChatGPT transport changed.")
+            if mode == "chatgpt":
+                async with sponsored_plan_credential_fence(self.browser) as fresh:
+                    if context_scope(self.browser, kind, context) != context_scope(
+                        self.browser, kind, fresh
+                    ):
+                        raise ProjectError("Designated Sponsored ChatGPT authorization changed.")
+                    context = fresh
         else:
             context = await cloud_personal.auth_context(workspace.subject_hash)
             if context.get("transport") == "personal_worker":
@@ -284,15 +352,26 @@ class OpenAIAttemptAuthority:
         if lease.binding != binding:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
-        if kind == "chatgpt":
-            if self.personal_bound_verifier is None or binding.effective_openai_mode() != "chatgpt":
+        native_plan = binding.effective_openai_mode() == "chatgpt"
+        verifier = (
+            self.personal_bound_verifier if kind == "chatgpt" else self.sponsored_bound_verifier
+        )
+        if native_plan:
+            if verifier is None or (
+                kind == "chatgpt_sponsored"
+                and (
+                    self.selection_fence is None
+                    or self.project_fence is nullcontext
+                    or cloud_sponsor.inference_provider() != "chatgpt"
+                )
+            ):
                 raise ProjectError("Selected plan transport awaits adapter parity.")
             # Do not trust a caller's declared output limit without inspecting
             # the exact frozen native request body before acquiring any lock.
             try:
                 payload = json.loads(wire.body)
             except (ValueError, UnicodeError):
-                raise ProjectError("Invalid bounded Personal request.") from None
+                raise ProjectError("Invalid bounded native plan request.") from None
             if (
                 not isinstance(payload, dict)
                 or payload.get("model") != binding.model
@@ -324,9 +403,10 @@ class OpenAIAttemptAuthority:
                 or ("instructions" in payload and not isinstance(payload["instructions"], str))
                 or ("text" in payload and not _bounded_personal_text_format(payload["text"]))
             ):
-                raise ProjectError("Invalid bounded Personal request.")
+                raise ProjectError("Invalid bounded native plan request.")
         elif (
-            binding.effective_openai_mode() != "api_key"
+            kind != "chatgpt_sponsored"
+            or binding.effective_openai_mode() != "api_key"
             or cloud_sponsor.inference_provider() != "api_key"
         ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
@@ -337,7 +417,11 @@ class OpenAIAttemptAuthority:
                 else nullcontext(lambda: False)
             ) as competing_personal,
             competing_vertex_vault(self.browser, self.require_competing_vertex_vault) as service,
-            credential_fence(self.browser, kind) as fresh,
+            (
+                sponsored_plan_credential_fence(self.browser)
+                if native_plan and kind == "chatgpt_sponsored"
+                else credential_fence(self.browser, kind)
+            ) as fresh,
         ):
             with (
                 self.project_fence(),
@@ -358,16 +442,15 @@ class OpenAIAttemptAuthority:
                     or not _matches(binding, context_scope(self.browser, kind, fresh))
                 ):
                     raise ProjectError("Provider credential binding changed.")
-                if kind == "chatgpt" and (
-                    self.personal_bound_verifier is None
-                    or not self.personal_bound_verifier(binding, wire.output_limit)
-                ):
-                    raise ProjectError("No current verified Personal output-bound evidence.")
+                if native_plan and (verifier is None or not verifier(binding, wire.output_limit)):
+                    raise ProjectError("No current verified native plan output-bound evidence.")
                 policy = self.policy(wire, live.principal)
                 if kind == "chatgpt" and (
                     policy.cost_scope != "metered" or policy.tariff is not None
                 ):
                     raise ProjectError("Subscription dollar liability is unknown.")
+                if native_plan and kind == "chatgpt_sponsored" and policy.tariff is None:
+                    raise ProjectError("Sponsored internal allowance tariff is unavailable.")
                 if policy.session_generation != self.browser.generation:
                     raise ProjectError("Provider session generation changed.")
                 reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
