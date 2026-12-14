@@ -559,7 +559,7 @@ class NativeClaimsTests(unittest.TestCase):
                 replace(self.selected, scope=replace(self.selected.scope, owner="other")),
                 replace(
                     self.selected,
-                    scope=replace(self.selected.scope, authorization_generation=""),
+                    scope=replace(self.selected.scope, connection_id="other-connection"),
                 ),
             ):
                 with self.assertRaises(ProjectError):

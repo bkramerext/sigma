@@ -18,11 +18,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from sigma import cloud_workspaces
 from sigma.projects import ProjectError, inspect_project
+
+if TYPE_CHECKING:
+    from sigma.provider_admission import FencedQuota
+
 
 _PROCESS_EPOCH = uuid4().hex
 USD_UNITS = 1_000_000_000
@@ -45,7 +49,19 @@ def _workspace_id() -> str:
 
 
 def _ledger_workspace():
+    from sigma.provider_managed_legacy import current_native_selection
+
     workspace = cloud_workspaces.current()
+    native = current_native_selection()
+    if native is not None:
+        if (
+            workspace is None
+            or workspace.guest
+            or workspace.verified_subject != native.browser.owner
+            or native.selected.scope.owner != native.browser.owner
+        ):
+            raise CloudResearchUnavailable("Managed native workspace identity changed.")
+        return workspace
     if workspace is None:
         from sigma import cloud_auth
 
@@ -66,6 +82,13 @@ def _ledger_workspace():
 
 def billing_enabled() -> bool:
     """Whether provider calls must use the durable sponsored-spend ledger."""
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is not None:
+        if native.selected.kind not in ("chatgpt", "chatgpt_sponsored"):
+            raise CloudResearchUnavailable("Managed native funding unavailable.")
+        return native.selected.kind == "chatgpt_sponsored"
     if cloud_workspaces.enabled():
         return True
     from sigma import cloud_auth
@@ -691,13 +714,109 @@ def _require_research_queue_capacity(db: sqlite3.Connection, owner: str, session
         )
 
 
+@contextmanager
+def _legacy_session_quota() -> Iterator[FencedQuota | None]:
+    """Use the selected payer while reserving in the existing legacy ledger."""
+    from sigma.provider_lifecycle import locked_job_quota, role_fence
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is None:
+        yield None
+        return
+    selected, browser = native.selected, native.browser
+    if (
+        selected.kind != "chatgpt_sponsored"
+        or selected.family != "openai"
+        or selected.transport_mode != "chatgpt"
+        or selected.scope.owner != browser.owner
+        or selected.scope.connection_id != selected.connection_id
+        or native.execution is None
+        or native.execution.kind != "session"
+    ):
+        raise CloudResearchUnavailable("Managed Sponsored session authority unavailable.")
+    try:
+        with role_fence(browser) as live:
+            quota = locked_job_quota(live, browser.owner, "sponsored")
+            if quota.workspace != _ledger_workspace():
+                raise CloudResearchUnavailable("Managed native workspace identity changed.")
+            with native.registration.store.dispatch_fence(
+                browser.owner,
+                selected.connection_id,
+                selected.selection_revision,
+                selected.preference_revision,
+                selected.model,
+                selected.effort,
+            ):
+                yield quota
+    except (ValueError, ProjectError) as exc:
+        raise CloudResearchUnavailable("Managed native session authority changed.") from exc
+
+
+def _legacy_allowance(quota: FencedQuota | None) -> tuple[int, int, bool, bool, int]:
+    if quota is None:
+        return (
+            _ceiling_units(_spend_ceiling_decimal()),
+            _ceiling_units(_effective_user_spend_ceiling_decimal()),
+            _admin_has_unlimited_spend(),
+            _local_default_admin_global_exempt(),
+            _positive_int("SIGMA_CLOUD_USER_TOKEN_BUDGET", 2_000_000),
+        )
+    if quota.global_cap_units is None or quota.user_cap_units is None:
+        raise CloudResearchUnavailable("Managed Sponsored allowance unavailable.")
+    return (
+        quota.global_cap_units,
+        quota.user_cap_units,
+        quota.unlimited_admin,
+        quota.global_cap_exempt,
+        quota.user_token_budget,
+    )
+
+
+def _legacy_global_used(db: sqlite3.Connection, quota: FencedQuota | None) -> int:
+    if quota is None:
+        return _global_call_amount_units(db)
+    return _global_call_amount_units_for_window(
+        db, quota.global_window_start, include_exempt=quota.include_exempt
+    )
+
+
+def _legacy_limit_message(quota: FencedQuota | None) -> str:
+    if quota is None:
+        return _global_ceiling_failure_message()
+    return "The global inference-spend ceiling has been reached; saved research remains available."
+
+
 def prepare_job(record: dict[str, Any]) -> None:
+    """Admit the existing Session with its explicit native payer when scoped."""
+    with _legacy_session_quota() as quota:
+        _prepare_job(record, quota)
+
+
+def _prepare_job(record: dict[str, Any], quota: FencedQuota | None) -> None:
     """Durably admit a queued job without reserving running capacity or provider calls."""
     owner = _workspace_id()
     from sigma.cloud_sponsor import inference_provider
 
     auxiliary = record.get("job_kind") == "auxiliary"
-    provider = inference_provider()
+    if quota is not None:
+        from sigma.provider_managed_legacy import current_native_selection
+
+        native = current_native_selection()
+        if (
+            native is None
+            or native.execution is None
+            or auxiliary
+            or record.get("managed_native_execution") is not True
+            or record.get("project_id") != native.project_id
+            or record.get("project_path") != native.path
+            or native.execution.run_id not in (record.get("id"), record.get("idempotency_key"))
+            or record.get("funding_source") != "sponsored_chatgpt"
+        ):
+            raise CloudResearchUnavailable("Managed native Session identity changed.")
+        provider = "chatgpt"
+    else:
+        provider = inference_provider()
     personal_worker = record.get("funding_source") == "personal_chatgpt"
     if (
         provider not in {"api_key", "chatgpt"}
@@ -709,13 +828,9 @@ def prepare_job(record: dict[str, Any]) -> None:
         )
     if record.get("cost_status") != "available":
         raise CloudResearchUnavailable("Cloud research requires a model with a reviewed price.")
-    global_ceiling_units = _ceiling_units(_spend_ceiling_decimal())
-    # An explicit account allowance is sufficient. Require the configured
-    # default only when resolving an account that has no specific allowance.
-    user_ceiling_units = _ceiling_units(_effective_user_spend_ceiling_decimal())
-    unlimited_admin = _admin_has_unlimited_spend()
-    global_exempt = _local_default_admin_global_exempt()
-    token_budget = _positive_int("SIGMA_CLOUD_USER_TOKEN_BUDGET", 2_000_000)
+    global_ceiling_units, user_ceiling_units, unlimited_admin, global_exempt, token_budget = (
+        _legacy_allowance(quota)
+    )
     call_limit = record.get("call_limit")
     duration_limit = record.get("duration_limit_minutes")
     maximum_cost = record.get("maximum_estimated_cost_usd")
@@ -755,6 +870,8 @@ def prepare_job(record: dict[str, Any]) -> None:
     if workspace is None:
         raise CloudResearchUnavailable("Authenticated research workspace is unavailable.")
     project_relpath = _project_relpath(record, workspace.path)
+    if quota is not None and not project_relpath:
+        raise CloudResearchUnavailable("Managed native project locator unavailable.")
     session_limit = record.get("max_concurrent_sessions")
     if session_limit is not None and (type(session_limit) is not int or session_limit < 1):
         raise CloudResearchUnavailable(
@@ -805,6 +922,14 @@ def prepare_job(record: dict[str, Any]) -> None:
                     existing["session_id"] != record["id"]
                     or existing["workspace_id"] != owner
                     or existing["project_id"] != record["project_id"]
+                    or (
+                        quota is not None
+                        and (
+                            existing["project_relpath"] != project_relpath
+                            or existing["job_kind"] != "research"
+                            or existing["idempotency_key"] != record["idempotency_key"]
+                        )
+                    )
                 ):
                     raise CloudResearchUnavailable(
                         "Research request identity conflicts with a saved job."
@@ -813,8 +938,8 @@ def prepare_job(record: dict[str, Any]) -> None:
                     # Resuming a saved session must not silently queue work
                     # when its funding is already exhausted. Keep the saved
                     # terminal/interrupted state intact for playback.
-                    if not global_exempt and _global_call_amount_units(db) >= global_ceiling_units:
-                        raise CloudResearchUnavailable(_global_ceiling_failure_message())
+                    if not global_exempt and _legacy_global_used(db, quota) >= global_ceiling_units:
+                        raise CloudResearchUnavailable(_legacy_limit_message(quota))
                     if (
                         not unlimited_admin
                         and _user_call_amount_units(db, owner) >= user_ceiling_units
@@ -837,8 +962,8 @@ def prepare_job(record: dict[str, Any]) -> None:
             # Reject the request *before* creating a saved zero-call session.
             # A nonzero remainder may still be too small for this model's
             # actual first-call reservation; reserve_call remains authoritative.
-            if not global_exempt and _global_call_amount_units(db) >= global_ceiling_units:
-                raise CloudResearchUnavailable(_global_ceiling_failure_message())
+            if not global_exempt and _legacy_global_used(db, quota) >= global_ceiling_units:
+                raise CloudResearchUnavailable(_legacy_limit_message(quota))
             if not unlimited_admin and _user_call_amount_units(db, owner) >= user_ceiling_units:
                 raise CloudResearchUnavailable(
                     "Your cumulative cloud research allowance has been reached; saved research remains available."
@@ -1715,13 +1840,30 @@ def reserve_call(
     maximum_liability_usd: float | None = None,
 ) -> None:
     """Write a conservative cost reservation before making provider I/O."""
+    with _legacy_session_quota() as quota:
+        _reserve_call(
+            session_id,
+            call_id,
+            amount_usd,
+            token_reservation,
+            maximum_liability_usd=maximum_liability_usd,
+            quota=quota,
+        )
+
+
+def _reserve_call(
+    session_id: str,
+    call_id: str,
+    amount_usd: float,
+    token_reservation: int,
+    *,
+    maximum_liability_usd: float | None,
+    quota: FencedQuota | None,
+) -> None:
     owner = _workspace_id()
-    global_ceiling = _spend_ceiling_decimal()
-    user_ceiling = _effective_user_spend_ceiling_decimal()
-    global_ceiling_units = _ceiling_units(global_ceiling)
-    user_ceiling_units = _ceiling_units(user_ceiling)
-    unlimited_admin = _admin_has_unlimited_spend()
-    global_exempt = _local_default_admin_global_exempt()
+    global_ceiling_units, user_ceiling_units, unlimited_admin, global_exempt, token_budget = (
+        _legacy_allowance(quota)
+    )
     amount_units = _usd_units(amount_usd)
     liability_units = _usd_units(
         amount_usd if maximum_liability_usd is None else maximum_liability_usd
@@ -1729,7 +1871,6 @@ def reserve_call(
     if liability_units < amount_units:
         raise CloudResearchUnavailable("Provider liability cannot be below estimated usage.")
     reserved_amount = amount_units / USD_UNITS
-    token_budget = _positive_int("SIGMA_CLOUD_USER_TOKEN_BUDGET", 2_000_000)
     if amount_units <= 0 or (not global_exempt and liability_units > global_ceiling_units):
         raise CloudResearchUnavailable(
             "The next provider call cannot be reserved within the global spend ceiling."
@@ -1738,10 +1879,21 @@ def reserve_call(
         raise CloudResearchUnavailable("Cloud provider token reservation is invalid.")
     if not unlimited_admin and token_reservation > token_budget:
         raise CloudResearchUnavailable("The next provider call exceeds the per-user token budget.")
+    native = None
+    locator = None
+    if quota is not None:
+        from sigma.provider_managed_legacy import current_native_selection
+
+        native = current_native_selection()
+        if native is None or native.execution is None:
+            raise CloudResearchUnavailable("Managed native Session identity unavailable.")
+        locator = _project_relpath({"project_path": native.path}, quota.workspace.path)
+        if not locator:
+            raise CloudResearchUnavailable("Managed native project locator unavailable.")
     try:
         with _transaction() as db:
             job = db.execute(
-                "SELECT workspace_id,status,process_epoch FROM jobs WHERE session_id=?",
+                "SELECT * FROM jobs WHERE session_id=?",
                 (session_id,),
             ).fetchone()
             if (
@@ -1753,6 +1905,14 @@ def reserve_call(
                 raise CloudResearchUnavailable(
                     "Research worker has no active execution reservation."
                 )
+            if native is not None and (
+                native.execution is None
+                or native.execution.run_id not in (session_id, job["idempotency_key"])
+                or job["project_id"] != native.project_id
+                or job["project_relpath"] != locator
+                or job["job_kind"] != "research"
+            ):
+                raise CloudResearchUnavailable("Managed native Session job changed.")
             existing = db.execute(
                 "SELECT session_id FROM calls WHERE call_id=?", (call_id,)
             ).fetchone()
@@ -1764,7 +1924,7 @@ def reserve_call(
                 raise CloudResearchUnavailable(
                     "This provider attempt was already reserved and cannot be replayed."
                 )
-            used_units = _global_call_amount_units(db)
+            used_units = _legacy_global_used(db, quota)
             if not global_exempt and used_units + liability_units > global_ceiling_units:
                 remaining_units = max(0, global_ceiling_units - used_units)
                 requirement = (
@@ -1773,7 +1933,7 @@ def reserve_call(
                     else f"next call may require up to ${liability_units / USD_UNITS:.4f}"
                 )
                 raise CloudResearchUnavailable(
-                    f"{_global_ceiling_failure_message()} "
+                    f"{_legacy_limit_message(quota)} "
                     f"Remaining global capacity: ${remaining_units / USD_UNITS:.4f}; "
                     f"{requirement}. No provider call was made."
                 )
@@ -1853,7 +2013,9 @@ def _reject_claimed_provider_call(db: sqlite3.Connection, call_id: str) -> None:
             "SELECT 1 FROM native_project_claims_v1 WHERE call_id=?", (call_id,)
         ).fetchone()
     ):
-        raise CloudResearchUnavailable("Provider attempt requires its original native project claim.")
+        raise CloudResearchUnavailable(
+            "Provider attempt requires its original native project claim."
+        )
     if (
         db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
