@@ -5,6 +5,8 @@ no credentials, external service or provider request. Physical dispatch,
 settlement and domain-specific freshness require separate acceptance.
 """
 
+import hashlib
+import json
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -13,12 +15,22 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    InferenceObservation,
+    Limits,
+    openai_usage,
+    prepare_openai,
+)
+from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_pmt import PMT, format_pmt, pmt_for_binding, role_slot
+from sigma.provider_pricing import reviewed_openai_bounds
 from sigma.provider_resolver import AttemptRequest, binding_for
 from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
 from sigma.provider_settings import ProviderSettings
+from sigma.text_views import _matches_conversion_preferences
 
 
 class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
@@ -219,3 +231,81 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
                 self.store, self.browser.owner
             ):
                 self.fail("browse-only setting admitted an attempt")
+
+    async def test_effective_wire_tariff_and_representation_contract(self):
+        derived = await self.resolve(task="text_conversion")
+        physical = self.binding(derived, task="text_conversion")
+        limits = Limits(30, 100_000, 100_000, 4000)
+        payload = {
+            "model": physical.model,
+            "reasoning": {"effort": physical.effort},
+            "input": "Convert the authored paragraph to Markdown.",
+            "max_output_tokens": 4000,
+            "store": False,
+        }
+        wire = prepare_openai(physical, payload, limits).admission
+        self.assertEqual(json.loads(wire.body), payload)
+        self.assertEqual(wire.body_sha256, hashlib.sha256(wire.body).hexdigest())
+        self.assertEqual(wire.binding.model, "gpt-6-luna")
+        self.assertEqual(wire.binding.effort, "medium")
+        tariff = reviewed_openai_bounds(wire).tariff
+        assert tariff is not None
+        self.assertEqual(tariff.output_rate, Decimal("0.5"))
+        with self.assertRaises(ProjectError):
+            prepare_openai(physical, {**payload, "model": "gpt-6.1-sol"}, limits)
+        with self.assertRaises(ProjectError):
+            prepare_openai(physical, {**payload, "reasoning": {"effort": "high"}}, limits)
+        # Synthetic terminal observation: exercise immutable metadata and
+        # the actual usage parser, not a provider dispatch or ledger settlement.
+        usage = openai_usage(
+            {
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 40,
+                    "input_tokens_details": {"cached_tokens": 20},
+                    "output_tokens_details": {"reasoning_tokens": 10},
+                }
+            }
+        )
+        observation = InferenceObservation(
+            physical,
+            uuid4().hex,
+            wire.body_sha256,
+            wire.body_bytes,
+            AttemptReceipt("terminal", usage, 200),
+            None,
+            None,
+        )
+        self.assertEqual(observation.binding.funding, "sponsored")
+        self.assertEqual(observation.receipt.usage.output_tokens, 40)
+        actual = pmt_for_binding(observation.binding)
+        version = {
+            "provenance": {
+                "provider": actual.provider,
+                "model": actual.model,
+                "reasoning_effort": actual.thinking,
+            }
+        }
+        self.assertTrue(
+            _matches_conversion_preferences(
+                version,
+                {
+                    "provider": actual.provider,
+                    "ai_model": actual.model,
+                    "reasoning_effort": actual.thinking,
+                },
+            )
+        )
+        configured = (await self.resolve()).pmt
+        self.assertFalse(
+            _matches_conversion_preferences(
+                version,
+                {
+                    "provider": configured.provider,
+                    "ai_model": configured.model,
+                    "reasoning_effort": configured.thinking,
+                },
+            )
+        )
+        self.preference("primary", self.connection, "gpt-6-astra", "high")
+        self.assertEqual(format_pmt(pmt_for_binding(observation.binding)), "ChatGPT:Luna:Medium")
