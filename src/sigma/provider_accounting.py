@@ -114,6 +114,7 @@ def usage_cost(
             return None
         return (input_cost + output_cost) / _MILLION
 
+
 # Reviewed 2026-12-13, Vertex context caching limits and UsageMetadata:
 # https://docs.cloud.google.com/gemini/platform/models/capabilities/context-caching
 # https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1beta1/GenerateContentResponse

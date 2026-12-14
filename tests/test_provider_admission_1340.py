@@ -29,6 +29,7 @@ from sigma.provider_admission import (
     _digest,
     finish_intent,
     historical_binding,
+    reconcile_short_gemini_terminal,
     reserve_intent,
 )
 
@@ -200,7 +201,7 @@ class AdmissionTests(unittest.TestCase):
         with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
             finish_intent(binding, receipt, "claim")
         self.assertEqual(self.rows()[0]["state"], "unknown")
-        finish_intent(binding, receipt, "claim")
+        self.assertTrue(reconcile_short_gemini_terminal(binding.operation_id))
         settled, projected = self.rows()
         self.assertEqual(settled["state"], "settled")
         self.assertEqual(projected["token_reservation"], 149)
@@ -208,13 +209,21 @@ class AdmissionTests(unittest.TestCase):
             settled["charged_units"],
             cloud_research._money_units(Decimal("0.000538"), upward=True),
         )
-        finish_intent(binding, receipt, "claim")
+        self.assertTrue(reconcile_short_gemini_terminal(binding.operation_id))
         self.assertEqual(self.rows()[0], settled)
         with self.transaction() as db:
             rows = db.execute(
                 "SELECT cached_input_tokens,digest FROM provider_receipt_evidence_v1"
             ).fetchall()
             self.assertEqual([tuple(row) for row in rows], [(None, settled["receipt_digest"])])
+
+    def test_short_gemini_reconciliation_never_releases_failed_call(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        finish_intent(binding, AttemptReceipt("unknown", http_status=404), "claim")
+        before = self.rows()
+        self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
+        self.assertEqual(self.rows(), before)
 
     def test_short_gemini_cache_rule_is_narrow(self):
         binding = replace(self.binding, model="gemini-3.7-flash")

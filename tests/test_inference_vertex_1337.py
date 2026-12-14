@@ -533,6 +533,53 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(receipt.state, "unknown")
             self.assertEqual(receipt.usage.output_tokens, 40)
 
+    def test_short_gemini_cache_omission_does_not_erase_stream_evidence(self):
+        binding = replace(BINDING, model="gemini-3.7-flash")
+        capability = replace(CAPABILITY, model=binding.model, response_models=(binding.model,))
+        token = "fixture-secret"
+        capture = _GuardedTransport(
+            binding,
+            CredentialLease(binding, {"access_token": token}),
+            AsyncMock(),
+            LIMITS,
+            capability,
+            True,
+            token,
+            httpx2.MockTransport(lambda _: httpx2.Response(200)),
+            "fixture-claim",
+            True,
+            None,
+        )
+        capture.status = 200
+        capture.eof = True
+        first, final = self._frames().split(b"\n\n", 1)
+        first_event, final_event = json.loads(first[6:]), json.loads(final[6:])
+        first_event["modelVersion"] = final_event["modelVersion"] = binding.model
+        del final_event["usageMetadata"]["cachedContentTokenCount"]
+        capture.body = bytearray(
+            b"data: " + json.dumps(first_event).encode()
+            + b"\n\ndata: " + json.dumps(final_event).encode() + b"\n\n"
+        )
+        receipt, _, _ = capture.observed()
+        self.assertEqual(receipt.state, "terminal")
+        self.assertIsNone(receipt.usage.cached_input_tokens)
+        self.assertFalse(receipt.usage.invalid)
+        first_event["usageMetadata"] = {
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 1,
+            "thoughtsTokenCount": 1,
+            "cachedContentTokenCount": 5,
+            "totalTokenCount": 102,
+        }
+        capture.body = bytearray(
+            b"data: " + json.dumps(first_event).encode()
+            + b"\n\ndata: " + json.dumps(final_event).encode() + b"\n\n"
+        )
+        receipt, _, _ = capture.observed()
+        self.assertEqual(receipt.state, "terminal")
+        self.assertIsNone(receipt.usage.cached_input_tokens)
+        self.assertTrue(receipt.usage.invalid)
+
     async def test_stream_decreasing_usage_is_invalid(self):
         first, last = self._frames().split(b"\n\n", 1)
         event = json.loads(first[6:])

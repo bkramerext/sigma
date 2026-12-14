@@ -545,9 +545,7 @@ def _record_observation(
             old_receipt = AttemptReceipt(
                 "terminal", UsageObservation(*old[1:], bool(row["invalid"])), old[0]
             )
-            old_comparison = (
-                *old[:3], settlement_cache_tokens(binding, old_receipt), old[4]
-            )
+            old_comparison = (*old[:3], settlement_cache_tokens(binding, old_receipt), old[4])
             if (
                 row["invalid"]
                 or usage.invalid
@@ -689,6 +687,99 @@ def finish_intent(binding: InferenceBinding, receipt: AttemptReceipt, claim_id: 
                 binding.attempt_id,
             ),
         )
+
+
+def reconcile_short_gemini_terminal(operation_id: str) -> bool:
+    """Reconcile one historical short Gemini receipt without provider I/O.
+
+    Internal maintenance entrypoint, not an HTTP request handler. Requires
+    the existing verified ledger workspace and a unique, digest-checked
+    terminal observation from the original physical attempt. It does not
+    recover unpublished domain output or authorize any new dispatch.
+    """
+    workspace = cloud_research._ledger_workspace()
+    if workspace is None or not workspace.verified_subject:
+        raise _ERROR("Provider attempt owner is unavailable.")
+    if not isinstance(operation_id, str) or not operation_id:
+        raise _ERROR("Provider operation identity is unavailable.")
+    with cloud_research._transaction() as db:
+        _schema(db)
+        rows = db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE workspace_id=? AND operation_id=?",
+            (workspace.workspace_id, operation_id),
+        ).fetchall()
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        if row["state"] not in {"unknown", "settled"} or row["conflict"]:
+            return False
+        attempt_id, claim_id = row["attempt_id"], row["claim_id"]
+        snapshot = db.execute(
+            "SELECT * FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        observed = db.execute(
+            "SELECT * FROM provider_receipt_evidence_v1 "
+            "WHERE attempt_id=? AND state='terminal'",
+            (attempt_id,),
+        ).fetchall()
+        if snapshot is None or not snapshot["session_generation"] or len(observed) != 1:
+            return False
+        binding = InferenceBinding(**json.loads(snapshot["binding_json"]))
+        if (
+            (binding.owner, binding.operation_id, binding.attempt_id)
+            != (workspace.verified_subject, operation_id, attempt_id)
+            or _binding_json(binding) != snapshot["binding_json"]
+            or _digest(binding) != row["binding_digest"]
+            or (binding.family, binding.kind, binding.funding, binding.model, binding.effort)
+            != (row["family"], row["kind"], row["funding"], row["model"], row["effort"])
+        ):
+            return False
+        raw = observed[0]
+        if raw["invalid"] != 0 or raw["cached_input_tokens"] is not None:
+            return False
+        usage = UsageObservation(
+            raw["input_tokens"],
+            raw["output_tokens"],
+            raw["cached_input_tokens"],
+            raw["reasoning_output_tokens"],
+        )
+        receipt = AttemptReceipt("terminal", usage, raw["http_status"])
+        digest = hashlib.sha256(
+            json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if (
+            digest != raw["digest"]
+            or settlement_cache_tokens(binding, receipt) != 0
+            or (row["state"] == "settled" and row["receipt_digest"] != digest)
+            or type(usage.input_tokens) is not int
+            or type(usage.output_tokens) is not int
+            or not 0 <= usage.input_tokens <= row["input_bound"]
+            or not 0 <= usage.output_tokens <= row["output_bound"]
+        ):
+            return False
+        tariff = _read_tariff(row["tariff"])
+        charge = receipt_usage_cost(tariff, binding, receipt)
+        if (
+            tariff is None
+            or charge is None
+            or type(row["held_units"]) is not int
+            or row["held_units"]
+            != _units(maximum_liability(tariff, row["input_bound"], row["output_bound"]))
+            or _units(charge) > row["held_units"]
+        ):
+            return False
+        expected_units = _units(charge)
+    # The existing owner, binding, claim and contradiction fences revalidate
+    # under the settlement transaction, including any concurrent observation.
+    finish_intent(binding, receipt, claim_id)
+    with cloud_research._transaction() as db:
+        settled = db.execute(
+            "SELECT state,conflict,receipt_digest,charged_units FROM provider_attempts_v1 "
+            "WHERE workspace_id=? AND attempt_id=? AND claim_id=?",
+            (workspace.workspace_id, attempt_id, claim_id),
+        ).fetchone()
+        return settled is not None and tuple(settled) == ("settled", 0, digest, expected_units)
 
 
 class DurableAttemptAuthority:

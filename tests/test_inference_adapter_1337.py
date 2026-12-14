@@ -79,6 +79,21 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             UsageObservation(10, 5, 0, 2),
         )
 
+    def test_missing_vertex_cache_count_with_nonzero_details_is_invalid(self):
+        metadata = {
+            "promptTokenCount": 119,
+            "candidatesTokenCount": 2,
+            "thoughtsTokenCount": 28,
+            "totalTokenCount": 149,
+        }
+        self.assertEqual(
+            vertex_usage({"usageMetadata": metadata}), UsageObservation(119, 30, None, 28)
+        )
+        metadata["cacheTokensDetails"] = [{"modality": "TEXT", "tokenCount": 5}]
+        usage = vertex_usage({"usageMetadata": metadata})
+        self.assertIsNone(usage.cached_input_tokens)
+        self.assertTrue(usage.invalid)
+
     async def test_wrong_lease_and_forged_wire(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()
