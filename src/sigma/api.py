@@ -311,8 +311,8 @@ async def _managed_native_project_authority(
     *,
     path: str,
     project_id: str,
-    expected_binding: str,
-    kind: Literal["score", "eli5", "preview"],
+    expected_binding: str | None,
+    kind: Literal["session", "paper", "score", "eli5", "preview"],
     run_id: str,
 ) -> "NativeLegacySelection | None":
     """Select the existing native project handler without changing legacy settings."""
@@ -1896,8 +1896,25 @@ def _registered_paper_auxiliary(
 
 @app.post("/api/projects/papers/{paper_id}/score", dependencies=[Depends(_legacy_model_admission)])
 async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Request):
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
-    if registered is None:
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="score",
+        run_id=paper_id,
+    )
+    if native is not None:
+        credential = await native.resolve()
+        body = body.model_copy(
+            update={"path": native.path, "expected_binding": credential["identity"]}
+        )
+        registered = None
+    if registered is None and native is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -1907,14 +1924,15 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
         _registered_paper_auxiliary(request, *registered) if registered is not None else None
     )
     try:
-        score = await paper_scores.score_paper(
-            body.path,
-            paper_id,
-            body.expected_binding,
-            body.expected_project_id,
-            force=body.force,
-            auxiliary=auxiliary,
-        )
+        with use_native_selection(native) if native is not None else nullcontext():
+            score = await paper_scores.score_paper(
+                body.path,
+                paper_id,
+                body.expected_binding,
+                body.expected_project_id,
+                force=body.force,
+                auxiliary=auxiliary,
+            )
         papers.mark_scored_progress(body.path, paper_id)
         project_collaboration.note_artifact_author(body.path, "paper", paper_id)
         return {"score": score}
@@ -1928,8 +1946,25 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
 async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Request):
     from sigma.paper_eli5 import explain
 
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
-    if registered is None:
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="eli5",
+        run_id=paper_id,
+    )
+    if native is not None:
+        credential = await native.resolve()
+        body = body.model_copy(
+            update={"path": native.path, "expected_binding": credential["identity"]}
+        )
+        registered = None
+    if registered is None and native is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -1937,13 +1972,14 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
         _registered_paper_auxiliary(request, *registered) if registered is not None else None
     )
     try:
-        markdown = await explain(
-            body.path,
-            paper_id,
-            body.expected_binding,
-            body.expected_project_id,
-            auxiliary=auxiliary,
-        )
+        with use_native_selection(native) if native is not None else nullcontext():
+            markdown = await explain(
+                body.path,
+                paper_id,
+                body.expected_binding,
+                body.expected_project_id,
+                auxiliary=auxiliary,
+            )
     except asyncio.CancelledError:
         if memory_guard.is_critical():
             return JSONResponse({"error": memory_guard.MESSAGE}, status_code=503)
