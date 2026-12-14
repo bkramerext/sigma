@@ -45,7 +45,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     monkeypatch.setattr(cloud_research, "_database", lambda: tmp_path / "ledger.sqlite")
     monkeypatch.setattr(cloud_research, "_ledger_workspace", lambda: workspace)
     limits = Limits(60, 20000, 20000, 1024)
-    dollars = Decimal("10")
+    dollars = Decimal(10)
     budget = ExecutionBudget(6, 100000, dollars, "metered", limits)
     browser = BrowserAuthority("owner", "generation", "proof")
     selected = SelectedProvider(
@@ -61,12 +61,36 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         browser, Mock(spec=ProviderSettings), selected, "path", budget, lambda _binding: None
     )
     binding = InferenceBinding(
-        "owner", "project", "run", "native-1", "personal", "openai", "chatgpt",
-        "personal", "principal", None, None, "g", "gpt-4.1-mini", "high",
+        "owner",
+        "project",
+        "run",
+        "native-1",
+        "personal",
+        "openai",
+        "chatgpt",
+        "personal",
+        "principal",
+        None,
+        None,
+        "g",
+        "gpt-4.1-mini",
+        "high",
     )
     vertex = InferenceBinding(
-        "owner", "project", "run", "vertex-1", "vertex", "vertex", "gemini",
-        "google_project", "google", "billing", "global", "g", "gemini-test", "high",
+        "owner",
+        "project",
+        "run",
+        "vertex-1",
+        "vertex",
+        "vertex",
+        "gemini",
+        "google_project",
+        "google",
+        "billing",
+        "global",
+        "g",
+        "gemini-test",
+        "high",
     )
     payload = {
         "model": binding.model,
