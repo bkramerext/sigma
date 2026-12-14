@@ -182,6 +182,8 @@ class NativeLegacySelection:
             or attempt.native_project_claim is None
             or attempt.native_funding != "sponsored"
             or attempt.native_claim is not None
+            or attempt.native_project_claim.job_id != attempt.job_id
+            or attempt.native_project_claim.call_id != attempt.call_id
             or attempt.native_project_claim.workspace_id != quota.workspace.workspace_id
             or attempt.native_project_claim.owner != browser.owner
             or attempt.native_project_claim.project_id != self.project_id
@@ -194,7 +196,6 @@ class NativeLegacySelection:
         if selected.kind == "chatgpt" and attempt is not None:
             raise projects.ProjectError("Personal execution cannot use a Sponsored reservation.")
         return attempt
-
 
     async def require_session_reservation(
         self, context: Mapping[str, Any], session_id: str, call_id: str
