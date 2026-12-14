@@ -100,6 +100,18 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     native._reserve(wire, "claim-1", quota, "locator")
     receipt = AttemptReceipt("terminal", UsageObservation(20, 10, 0, 0), 200)
     asyncio.run(native.finish(binding, receipt, "claim-1"))
+    # Re-delivery of the same terminal receipt is idempotent: it cannot create
+    # another call projection or consume the original allowance a second time.
+    asyncio.run(native.finish(binding, receipt, "claim-1"))
+    with cloud_research._transaction() as db:
+        settled = db.execute(
+            "SELECT state,receipt_sha FROM native_session_attempts_v1 WHERE attempt_id='native-1'"
+        ).fetchone()
+        assert settled["state"] == "settled"
+        assert settled["receipt_sha"] is not None
+        assert db.execute(
+            "SELECT COUNT(*) FROM calls WHERE call_id='native-1'"
+        ).fetchone()[0] == 1
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
         "run", "workspace", 100, limits.output_tokens, 6, 100000,
@@ -124,7 +136,10 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         rows = db.execute(
             "SELECT status,amount_usd,token_reservation FROM calls ORDER BY call_id"
         ).fetchall()
+        # Native Personal execution carries token accounting but no fabricated
+        # dollar tariff. The registered metered provider has a real charge.
         assert tuple(rows[0]) == ("usage_estimated", 0.0, 30)
         assert rows[1]["status"] == "unknown"
         assert rows[1]["token_reservation"] > 30
         assert rows[2]["status"] == "usage_estimated"
+        assert rows[2]["amount_usd"] > 0
