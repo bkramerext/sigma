@@ -54,6 +54,25 @@ class Tariff:
             raise ValueError("Unknown required tariff")
 
 
+def covers_requested_cost(ceiling: Decimal | None, requested: object) -> bool:
+    """An explicit dollar cap requires a finite, no-larger all-payer ceiling.
+
+    The caller must supply None for a metered-only (subscription-excluding)
+    budget. This is a comparison of already-authorized ceilings, not funding.
+    """
+    if requested is None:
+        return True
+    if type(requested) not in (int, float) or not isinstance(ceiling, Decimal):
+        return False
+    requested_decimal = Decimal(str(requested))
+    return (
+        requested_decimal.is_finite()
+        and requested_decimal > 0
+        and ceiling.is_finite()
+        and 0 < ceiling <= requested_decimal
+    )
+
+
 def maximum_liability(
     tariff: Tariff | None,
     input_bound: int,

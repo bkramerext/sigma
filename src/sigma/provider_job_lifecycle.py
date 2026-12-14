@@ -16,6 +16,7 @@ from sigma import (
     projects,
     research_role_ingress,
 )
+from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_admission import _units
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
@@ -69,6 +70,17 @@ class FundedResearchJobs:
         self._original_budget = budget
         self._auxiliary_lifecycle = auxiliary_lifecycle
         self._auxiliary_upper_bound = auxiliary_upper_bound
+
+    @property
+    def all_provider_cost_ceiling(self) -> Decimal | None:
+        _, _, scope, dollars = self._original_budget
+        return dollars if scope == "all_provider" else None
+
+    def validate_requested_cost(self, record: dict[str, Any]) -> None:
+        if not covers_requested_cost(
+            self.all_provider_cost_ceiling, record.get("maximum_estimated_cost_usd")
+        ):
+            raise projects.ProjectError("Registered budget does not cover the requested dollar cap.")
 
     def auxiliary_route(
         self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
@@ -217,6 +229,7 @@ class FundedResearchJobs:
         Historical evidence reads do not require current provider eligibility.
         No schema creation or ledger mutation, and no permission to send.
         """
+        self.validate_requested_cost(record)
         identity = self._identity(path, record)
         with role_fence(self.browser) as live:
             workspace = cloud_workspaces.current()
@@ -245,6 +258,7 @@ class FundedResearchJobs:
 
     def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None:
         """Synchronous preflight; rechecked atomically when the worker claims."""
+        self.validate_requested_cost(record)
         identity = self._identity(path, record)
         with role_fence(self.browser) as live:
             from sigma.provider_inventory import _live_policy
@@ -326,6 +340,7 @@ class FundedResearchJobs:
         return job
 
     def prepare_and_claim(self, path: str, record: dict[str, Any], project_limit: int) -> bool:
+        self.validate_requested_cost(record)
         identity = self._identity(path, record)
         run_id, project_id, key, locator = identity
         if type(project_limit) is not int or project_limit < 1:

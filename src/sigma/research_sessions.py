@@ -9520,8 +9520,11 @@ async def start_session(
             # instead of a project-busy error.
             if len(active) >= 32:
                 raise ProjectError("Research session queue is full; retry after work finishes.")
+            if _admitted_selection is not None:
+                _admitted_selection.require_cost_coverage(limits["maximum_estimated_cost_usd"])
             if (
-                mode == "api_key"
+                not admitted
+                and mode == "api_key"
                 and limits["maximum_estimated_cost_usd"] is not None
                 and config["model"] not in TOKEN_PRICES_PER_MILLION
             ):

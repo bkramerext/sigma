@@ -33,6 +33,7 @@ from sigma.inference_adapter import (
     WireAdmission,
 )
 from sigma.projects import ProjectError, inspect_project, project_write_lock
+from sigma.provider_accounting import covers_requested_cost
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
@@ -59,11 +60,16 @@ RouteResolver = Callable[[RoleIdentity], Awaitable[ingress.ResearchRoleRoute]]
 
 @dataclass(frozen=True)
 class AdmittedSelection:
-    """Trusted sponsored API-key selection metadata; never dispatch authority."""
+    """Trusted selection metadata; never dispatch authority."""
 
     connection_id: str
     model: str
     effort: str
+    all_provider_cost_ceiling: Decimal | None = None
+
+    def require_cost_coverage(self, requested: object) -> None:
+        if not covers_requested_cost(self.all_provider_cost_ceiling, requested):
+            raise ProjectError("Registered budget does not cover the requested dollar cap.")
 
     def __post_init__(self) -> None:
         if not all((self.connection_id, self.model, self.effort)):
@@ -112,6 +118,12 @@ def require_admitted_session(
     ):
         raise ProjectError("Fresh admitted research execution authority is required.")
     validate_admitted_configuration(record, path)
+    if record.get("maximum_estimated_cost_usd") is not None:
+        from sigma.provider_job_lifecycle import FundedResearchJobs
+
+        if not isinstance(execution.lifecycle, FundedResearchJobs):
+            raise ProjectError("A dollar-capped session requires a registered funded lifecycle.")
+        execution.lifecycle.validate_requested_cost(record)
     if (
         record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
         and execution.lifecycle is None
@@ -236,7 +248,6 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or record.get("verification_dependency_version") is not None
         or record.get("hard_budget_ledger") is not None
         or record.get("cloud_sponsored") is True
-        or record.get("maximum_estimated_cost_usd") is not None
         or record.get("maximum_input_tokens_per_session") is not None
         or record.get("pending_source_material")
         or settings.get("unlimited_turns")
@@ -466,6 +477,19 @@ async def start_admitted_session(
         raise ProjectError("Admitted research requires a trusted job lifecycle.")
     if selection.connection_id != expected_binding:
         raise ProjectError("AI account or billing mode changed before admission.")
+    from sigma.provider_job_lifecycle import FundedResearchJobs
+
+    # Never accept a ceiling supplied as selection metadata. Bind the actual
+    # registered lifecycle's cap, then check against the frozen user limits
+    # within start_session before a new checkpoint can be published.
+    selection = replace(
+        selection,
+        all_provider_cost_ceiling=(
+            lifecycle.all_provider_cost_ceiling
+            if isinstance(lifecycle, FundedResearchJobs)
+            else None
+        ),
+    )
     started = await rs.start_session(
         path,
         strategy_id,
