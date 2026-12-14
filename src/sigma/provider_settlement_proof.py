@@ -326,7 +326,12 @@ def _original_envelope_allows(
 
 
 def _read_original_run(
-    db: sqlite3.Connection, *, project_id: str, session_id: str, idempotency_key: str | None
+    db: sqlite3.Connection,
+    *,
+    project_id: str,
+    session_id: str,
+    idempotency_key: str | None,
+    required_workspace_id: str | None = None,
 ) -> OriginalRunProof | None:
     markers = db.execute(
         "SELECT a.owner,a.workspace_id,a.project_id,a.project_relpath,a.idempotency_key,"
@@ -343,6 +348,7 @@ def _read_original_run(
     if (
         not all(isinstance(value, str) and value for value in (owner, workspace_id, locator, key))
         or original_project != project_id
+        or (required_workspace_id is not None and workspace_id != required_workspace_id)
         or (idempotency_key is not None and key != idempotency_key)
         or tuple(marker)[5:11] != (workspace_id, project_id, locator, key, "research", 1)
     ):
@@ -543,7 +549,7 @@ def read_original_run_attempts(
 
 
 def read_original_rekeyed_run_attempts(
-    *, session_id: str, project_id: str
+    *, session_id: str, project_id: str, required_workspace_id: str | None = None
 ) -> OriginalRunProof | None:
     """Verify known local root lineage after the caller authorizes the saved source.
 
@@ -551,17 +557,30 @@ def read_original_rekeyed_run_attempts(
     original owner are never returned. Not an authorization or existence API.
     A missing, conflicting or unresolved original must not become external
     historical material. The caller must still reconcile saved copy lineage,
-    original attempt observations and the effective frozen cap.
+    original attempt observations and the effective frozen cap. Monetary
+    reporting for a copied root must additionally supply the authorized
+    caller workspace, checked against original identity in this snapshot.
+    Neither the original workspace nor the original key is exported.
     """
     return _read_original_snapshot(
-        project_id=project_id, session_id=session_id, idempotency_key=None
+        project_id=project_id,
+        session_id=session_id,
+        idempotency_key=None,
+        required_workspace_id=required_workspace_id,
     )
 
 
 def _read_original_snapshot(
-    *, project_id: str, session_id: str, idempotency_key: str | None
+    *,
+    project_id: str,
+    session_id: str,
+    idempotency_key: str | None,
+    required_workspace_id: str | None = None,
 ) -> OriginalRunProof | None:
-    if not all(isinstance(value, str) and value for value in (project_id, session_id)):
+    if not all(isinstance(value, str) and value for value in (project_id, session_id)) or (
+        required_workspace_id is not None
+        and (not isinstance(required_workspace_id, str) or not required_workspace_id)
+    ):
         return None
     try:
         uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
@@ -569,7 +588,11 @@ def _read_original_snapshot(
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             return _read_original_run(
-                db, project_id=project_id, session_id=session_id, idempotency_key=idempotency_key
+                db,
+                project_id=project_id,
+                session_id=session_id,
+                idempotency_key=idempotency_key,
+                required_workspace_id=required_workspace_id,
             )
     except (
         sqlite3.Error,

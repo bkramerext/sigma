@@ -387,6 +387,21 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                 (intent.attempt_id,),
             ).fetchone()[0]
         self.assertEqual(settled.reserved_liability_units, held)
+        with cloud_research._transaction() as db:
+            workspace_id = db.execute(
+                "SELECT workspace_id FROM admitted_research_jobs_v1 WHERE session_id=?",
+                (self.run_id,),
+            ).fetchone()[0]
+        self.assertEqual(
+            read_original_rekeyed_run_attempts(**copied_root, required_workspace_id=workspace_id),
+            proof,
+        )
+        for invalid_workspace in ("different-workspace", ""):
+            self.assertIsNone(
+                read_original_rekeyed_run_attempts(
+                    **copied_root, required_workspace_id=invalid_workspace
+                )
+            )
         self.assertIsNone(read_original_run_attempts(**{**args, "idempotency_key": "wrong"}))
         self.assertEqual(self._ledger_snapshot(), before)
         self.assertIsNone(read_original_run_attempts(**{**args, "project_id": "wrong"}))
