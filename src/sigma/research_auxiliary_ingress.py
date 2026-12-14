@@ -123,7 +123,7 @@ async def dispatch_auxiliary(
             "model": binding.model,
             "reasoning": {"effort": binding.effort},
             "store": False,
-            "max_output_tokens": limits.output_tokens,
+            **({} if route.native_allowance else {"max_output_tokens": limits.output_tokens}),
         }
         if binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
