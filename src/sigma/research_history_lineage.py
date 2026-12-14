@@ -33,6 +33,17 @@ def history_origins(record: dict[str, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
+def root_project_id(record: dict[str, Any]) -> str | None:
+    """Do not infer the root project from a previously rekeyed copy."""
+    origins = history_origins(record)
+    if not origins:
+        return _identifier(record.get("project_id"))
+    marker = record.get("continuation_history_origin")
+    if isinstance(marker, dict) and marker.get("project_id") is not None:
+        return _identifier(marker["project_id"])
+    return None
+
+
 def rekeyed_origin(record: dict[str, Any]) -> dict[str, Any]:
     """Use the pre-rewrite record: substitutions must never rekey ancestry."""
     current = _identifier(record.get("id"))
@@ -40,5 +51,6 @@ def rekeyed_origin(record: dict[str, Any]) -> dict[str, Any]:
     return {
         "kind": "rekeyed_copy",
         "session_id": origins[0] if origins else current,
+        "project_id": root_project_id(record),
         "ancestors": list(dict.fromkeys((*origins, current))),
     }
