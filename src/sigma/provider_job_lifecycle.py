@@ -741,9 +741,13 @@ def _has_auxiliary_headroom(
             if (
                 row["conflict"] != 0
                 or state not in ("intent", "unknown", "settled")
-                or row["status"] != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[state]
-                or type(hold) is not int or hold < 0 or row["token_reservation"] != hold
-                or type(row["input_bound"]) is not int or type(row["output_bound"]) is not int
+                or row["status"]
+                != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[state]
+                or type(hold) is not int
+                or hold < 0
+                or row["token_reservation"] != hold
+                or type(row["input_bound"]) is not int
+                or type(row["output_bound"]) is not int
                 or min(row["input_bound"], row["output_bound"]) <= 0
                 or (hold != row["input_bound"] + row["output_bound"] if state != "settled"
                     else hold > row["input_bound"] + row["output_bound"])
@@ -754,7 +758,8 @@ def _has_auxiliary_headroom(
                     return False
             elif (
                 row["funding"] not in ("sponsored", "google_project", "api_key")
-                or type(held) is not int or held < 0
+                or type(held) is not int
+                or held < 0
                 or (state != "settled" and charge is not None)
                 or (state == "settled" and (type(charge) is not int or not 0 <= charge <= held))
             ):
@@ -766,7 +771,8 @@ def _has_auxiliary_headroom(
             if (
                 scope != "metered" or row["native_state"] not in ("intent", "unknown", "settled")
                 or row["status"] != {"intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"}[row["native_state"]]
-                or type(row["token_reservation"]) is not int or row["token_reservation"] <= 0
+                or type(row["token_reservation"]) is not int
+                or row["token_reservation"] <= 0
             ):
                 return False
             # Native Personal has no asserted USD tariff; Sponsored native
