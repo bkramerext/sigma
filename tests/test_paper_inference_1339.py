@@ -422,8 +422,17 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             sponsor.model,
             native_funding="sponsored",
             native_project_claim=cloud_research.NativeProjectClaimIdentity(
-                "job", "native-author-call", "workspace", "owner", "project", "fixture",
-                "epoch", "a" * 64, 100, 100, False
+                "job",
+                "native-author-call",
+                "workspace",
+                "owner",
+                "project",
+                "fixture",
+                "epoch",
+                "a" * 64,
+                100,
+                100,
+                False,
             ),
         )
         sends = []
@@ -454,8 +463,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         usage: dict[str, Any] = {}
         with (
             patch.object(NativeLegacySelection, "verify_context", return_value=credential),
-            patch.object(NativeLegacySelection, "claim_project_attempt", side_effect=[claim, None])
-            as reserve,
+            patch.object(
+                NativeLegacySelection, "claim_project_attempt", side_effect=[claim, None]
+            ) as reserve,
             patch.object(papers.login_activity, "require_execution_access"),
             patch(
                 "sigma.model_dispatch.private_response_if_selected",
@@ -481,9 +491,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 use_native_selection(native),
                 paper_inference.capture_attempt(accepted),
             ):
-                draft, _ = await papers._provider(
-                    {}, credential, {}, "project", path
-                )
+                draft, _ = await papers._provider({}, credential, {}, "project", path)
             self.assertEqual(draft.model_dump(), authored.model_dump())
             self.assertTrue(paper_inference.valid_attempt_metadata(accepted))
             self.assertEqual(accepted["attempt_id"], claim.call_id)
