@@ -532,9 +532,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(setup_configuration, "gemini_configured", return_value=False):
                 native_only = FastAPI()
                 api._compose_local_provider_registration(native_only)
-                self.assertFalse(
-                    getattr(native_only.state, "provider_registration_enabled", False)
-                )
+                self.assertFalse(getattr(native_only.state, "provider_registration_enabled", False))
                 self.assertIsNone(
                     getattr(native_only.state, "managed_native_session_reservation", None)
                 )
@@ -542,9 +540,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 incomplete = FastAPI()
                 with self.assertRaisesRegex(RuntimeError, "authority is incomplete"):
                     api._compose_local_provider_registration(incomplete)
-                self.assertFalse(
-                    getattr(incomplete.state, "provider_registration_enabled", False)
-                )
+                self.assertFalse(getattr(incomplete.state, "provider_registration_enabled", False))
             api._compose_local_provider_registration(application)
             registration = application.state.provider_registration
             self.assertTrue(registration.managed_local_candidate)
