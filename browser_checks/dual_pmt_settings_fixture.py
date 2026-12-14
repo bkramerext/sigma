@@ -117,6 +117,7 @@ class SettingsFixture:
                 {
                     "id": identifier,
                     "label": label,
+                    "relative_cost": "$" if label in ("Sol", "Argon") else "$",
                     "efforts": [
                         {"id": effort, "label": effort.title()} for effort in self.efforts
                     ],
