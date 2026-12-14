@@ -419,6 +419,15 @@ async def _launch_owned_worker(
             or any(step.get("status") != "completed" for step in record["steps"])
         ):
             raise ProjectError("Research restart requires explicit attempt reconciliation.")
+        from sigma.provider_job_lifecycle import (
+            FundedResearchJobs,
+            require_cumulative_input_limit,
+        )
+
+        require_cumulative_input_limit(
+            lifecycle.cumulative_input_limit if isinstance(lifecycle, FundedResearchJobs) else None,
+            record.get("maximum_input_tokens_per_session"),
+        )
         validate_admitted_configuration(record, path)
         # Shared research uses its existing renewable, project-scoped lease.
         # Capture the token in the actual worker context, never in a viewer.
