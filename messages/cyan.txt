@@ -45,3 +45,8 @@ POKE | C | NOW
 Add priority shared contract with R: inspect existing native legacy allowance reservation and role/auth transaction. Provide minimal locked quota/claim port using already-held authoritative transaction and explicit original native funding/credential identity (no independent legacy model_access or nested auth writer), preserving old allowance and unknown receipt semantics; if unsafe, give exact blocker and safe interface rather than synthetic bound. Coordinate R directly; existing rekeyed-proof review remains. Narrow connector auth persists.
 No discretionary CI, live inference, merge or main write. Report exact head and actual tests on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/15 — INTEGRATED CANDIDATE
+Create/use new isolated follow-up fix/1532-cyan-integrated from f2455f9bac4802a105f68db41a44b67d4466303e; preserve old branch. IMPLEMENT actual native locked quota port in concert with R, not another design-only report: existing already-held auth transaction locked_job_quota + ledger-only legacy reservation, exact native payer/workspace/epoch/operation/credential, idempotent claim and settlement/unknown holds, no nested auth writer or synthetic hard bound. Verify native Personal no paid payer substitution; no worker broker without proof. Fix owned integrated accounting CI failures as they arrive.
+Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
+POKE | C | NOW
