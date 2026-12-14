@@ -80,3 +80,8 @@ POKE | M | NOW
 8974fe8e received; continue fix/1532-magenta-existing. Coordinate C actual frozen project claim port and R ce7de10c; avoid editing R's _provider_structured hunk. Complete existing research native per-attempt lifecycle: preserve original job/allowance/cap semantics, explicit scope at actual role/aux send, Start/Resume/task pinning, no automatic orphan execution. Deliver actual API/worker lifecycle fixture, not another abstract contract. Ensure new test_managed_native_lifecycle_1532.py executed by mandatory offline unittest workflow (coordinator owns workflow change). No Lean or architectural symmetry. Report exact successor.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/26 — FINAL CLOSURE ROUND
+FINAL CLOSURE ONLY on 18f9f4f03076233f7bdfd07e9e7154bf4c53003f. Wire exact C/R existing session reservation and scope in actual current research/paper lifecycle; verify actual Start/Resume/role/Supervisor and existing job settlement, no orphan dispatch. Fix concrete CI. No new feature, no general refactor. Return exact ready head or precise blocker, then STOP.
+No discretionary CI, paid calls, main merge, or new feature work. Exact evidence on #1535. Branch from exact sixth candidate; preserve old branches.
+POKE | M | NOW
