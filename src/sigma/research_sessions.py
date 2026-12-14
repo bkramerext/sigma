@@ -7699,7 +7699,6 @@ def _authorized_original_settlement(
     from sigma.provider_lifecycle import role_fence
     from sigma.provider_workspace_operations import verified_workspace
     from sigma.research_continuation_gate import require_clean_attempt_history
-    from sigma.research_history_lineage import history_origins
     from sigma.research_original_accounting import settlement_projection
 
     workspace = verified_workspace(browser)
@@ -7734,7 +7733,9 @@ def _authorized_original_settlement(
                     ):
                         return settlement_projection(None)
                     try:
-                        proof = require_clean_attempt_history(current)
+                        proof = require_clean_attempt_history(
+                            current, report_workspace_id=workspace.workspace_id
+                        )
                     except (ProjectError, ValueError, KeyError, TypeError, OSError):
                         # Unavailable or unresolved original evidence is not
                         # authority to disclose a charge or release a hold.
@@ -7742,14 +7743,6 @@ def _authorized_original_settlement(
                             **settlement_projection(None),
                             "basis": "original_evidence_unresolved",
                         }
-                    # Possession of a copied research record does not confer
-                    # access to a different workspace's historical spending.
-                    # The direct original project is covered by current ACL.
-                    if history_origins(current) and (
-                        proof is None
-                        or getattr(proof, "original_workspace_id", None) != workspace.workspace_id
-                    ):
-                        return settlement_projection(None)
                     return settlement_projection(proof)
             finally:
                 db.rollback()
