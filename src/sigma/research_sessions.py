@@ -9161,6 +9161,26 @@ async def _native_compiler_dispatch_check(
     yield
 
 
+async def _authorize_curation_dispatch(
+    record: dict[str, Any],
+    path: str,
+    credential: Mapping[str, Any],
+    payload: dict[str, Any],
+    call_id: str,
+) -> None:
+    native = _native_session_authority(
+        path, record.get("project_id"), required=record.get("managed_native_execution") is True
+    )
+    if native is None:
+        return
+    if (payload.get("model"), payload.get("reasoning", {}).get("effort")) != (
+        native.selected.model,
+        native.selected.effort,
+    ):
+        raise ProjectError("Managed native curation selection changed.")
+    await native.require_session_reservation(credential, record["id"], call_id)
+
+
 def _native_session_authority(
     path: str | None, project_id: str | None, *, required: bool = False
 ) -> NativeLegacySelection | None:
@@ -18016,6 +18036,7 @@ async def _portfolio_role_call(
             validate_arm=rq_bounded_admission.validate_saved_arm,
             validate_arm_credential=rq_bounded_admission.validate_credential,
             validate_arm_wire=validate_curation_wire,
+            authorize_dispatch=_authorize_curation_dispatch,
         )
         await service_optional_curation(path, session_id, strategy_id, cycle, state_lock, port=port)
     tools = (
