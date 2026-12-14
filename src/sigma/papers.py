@@ -69,6 +69,7 @@ from sigma.proposals import configuration
 from sigma.publication_styles import PublicationStyle
 
 if TYPE_CHECKING:
+    from sigma.provider_managed_legacy import NativeLegacySelection
     from sigma.provider_router import SelectedProvider
 
 MAX_ONE_SHOT_CONTEXT_BYTES = 100_000
@@ -301,32 +302,40 @@ def _paper_registered_call_config(
     )
 
 
+async def _native_paper_call_config(
+    native: NativeLegacySelection,
+    binding: Mapping[str, Any],
+    config: dict[str, Any],
+    project_id: str | None,
+    path: str | None,
+    *,
+    task: str | None = None,
+) -> tuple[NativeLegacySelection, Mapping[str, Any], dict[str, Any]]:
+    """Freeze a fresh same-payer native authority for just this physical call."""
+    if (project_id, path) != (native.project_id, native.path):
+        raise ProjectError("Managed native paper project identity changed.")
+    native = await native.refresh_for_attempt(slot="primary", task=task)
+    active = await native.verify_context(binding)
+    config = {
+        **config,
+        "model": native.selected.model,
+        "reasoning_effort": native.selected.effort,
+    }
+    selector = _paper_model_for_call.get()
+    if selector is not None:
+        config = selector(
+            config,
+            resolved=True,
+            binding_fingerprint=_paper_binding_fingerprint(active["mode"], active["identity"]),
+        )
+    return native, active, config
+
+
 async def _paper_connection_at_dispatch(
     binding: Mapping[str, Any], config: dict[str, Any], project_path_value: str | None
 ) -> tuple[Mapping[str, Any], dict[str, Any]]:
-    """Use the selected connection for future dispatches, never repeat old calls."""
-    from sigma.provider_managed_legacy import current_native_selection
-
+    """Use the selected legacy connection for future dispatches, never repeat old calls."""
     selector = _paper_model_for_call.get()
-    native = current_native_selection()
-    if native is not None:
-        if project_path_value != native.path:
-            raise ProjectError("Managed native paper project identity changed.")
-        active = await native.verify_context(binding)
-        config = {
-            **config,
-            "model": native.selected.model,
-            "reasoning_effort": native.selected.effort,
-        }
-        if selector is not None:
-            config = selector(
-                config,
-                resolved=True,
-                binding_fingerprint=_paper_binding_fingerprint(
-                    active["mode"], active["identity"]
-                ),
-            )
-        return active, config
     if selector is None:
         return binding, config
     from sigma.openai_connection import auth_context
@@ -12047,7 +12056,11 @@ async def _provider(
     route = await paper_inference.route_for(project_id, project_path_value, "sigma_research_paper")
     if native is not None and route is not None:
         raise ProjectError("Managed native paper cannot mix registered execution authority.")
-    if route is None:
+    if native is not None:
+        native, binding, config = await _native_paper_call_config(
+            native, binding, config, project_id, project_path_value
+        )
+    elif route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
         config = _paper_registered_call_config(route, config)
@@ -12525,15 +12538,13 @@ async def _provider_structured(
     if native is not None and route is not None:
         raise ProjectError("Managed native and registered paper authorities cannot be combined.")
     if native is not None:
-        binding = await native.verify_context(binding)
-        binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
-        if (
-            project_id != native.project_id
-            or project_path_value != native.path
-            or config.get("model") != native.selected.model
-            or config.get("reasoning_effort") != native.selected.effort
-        ):
-            raise ProjectError("Managed native paper intent changed.")
+        task = {
+            "sigma_paper_eli5_v2": "paper_eli5",
+            "sigma_paper_preview_markdown": "paper_preview_markdown",
+        }.get(schema_name)
+        native, binding, config = await _native_paper_call_config(
+            native, binding, config, project_id, project_path_value, task=task
+        )
     elif route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
@@ -16963,12 +16974,36 @@ def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+async def _native_paper_preflight(
+    project_id: str, path: str
+) -> tuple[Mapping[str, Any], dict[str, Any]] | None:
+    """Read a currently authorized Primary selection without reserving an attempt."""
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is None:
+        return None
+    if (project_id, path) != (native.project_id, native.path):
+        raise ProjectError("Managed native paper project identity changed.")
+    native = await native.refresh_for_attempt(slot="primary")
+    auth = await native.resolve()
+    return auth, {
+        "available": True,
+        "binding": auth["identity"],
+        "model": native.selected.model,
+        "reasoning_effort": native.selected.effort,
+    }
+
+
 async def _paper_generation_preflight(
     path: str, view: Any
 ) -> tuple[Mapping[str, Any], dict[str, Any]]:
     selected = await paper_inference.selected_preflight(view.project.id, path)
     if selected is not None:
         return selected
+    native = await _native_paper_preflight(view.project.id, path)
+    if native is not None:
+        return native
     auth = await auth_context()
     return auth, await configuration(view=view, context=auth)
 
