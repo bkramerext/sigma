@@ -1019,7 +1019,7 @@ class ProviderAttempt:
     settled: bool = False
     # Explicit frozen identity for the managed native claim port. Legacy
     # attempts retain their existing ambient-workspace behavior.
-    native_claim: tuple[str, str, str] | None = None
+    native_claim: tuple[str, str, str, str] | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:

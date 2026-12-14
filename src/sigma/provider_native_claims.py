@@ -44,11 +44,13 @@ def _schema(db: sqlite3.Connection) -> None:
     """)
 
 
-def _fingerprint(selected: SelectedProvider, payload: dict[str, Any]) -> str:
+def _fingerprint(
+    selected: SelectedProvider, payload: dict[str, Any], output_tokens: int
+) -> str:
     # The selected scope includes authorization generation, not raw credentials.
     return hashlib.sha256(
         json.dumps(
-            [asdict(selected), payload],
+            [asdict(selected), payload, output_tokens],
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
@@ -124,6 +126,7 @@ def reserve_native_workspace(
         or selected.scope.owner != owner
         or selected.scope.connection_id != selected.connection_id
         or selected.family != "openai"
+        or selected.scope.family != "openai"
         or selected.transport_mode != "chatgpt"
         or selected.kind not in ("chatgpt", "chatgpt_sponsored")
         or not selected.scope.authorization_generation
@@ -138,7 +141,7 @@ def reserve_native_workspace(
     quota = locked_job_quota(live, owner, funding)
     workspace_id = quota.workspace.workspace_id
     scope = workspace_scope_key(workspace_id)
-    fingerprint = _fingerprint(selected, payload)
+    fingerprint = _fingerprint(selected, payload, output_tokens)
     # Retain the old standalone estimate (including its rounding/headroom).
     # Never treat this as a hard wire bound or use it for Personal billing.
     amount, tokens = (
@@ -197,7 +200,7 @@ def reserve_native_workspace(
             return None
         return ledger.ProviderAttempt(
             job_id, call_id, selected.model,
-            native_claim=(workspace_id, operation_id, fingerprint),
+            native_claim=(workspace_id, operation_id, owner, fingerprint),
         )
     except sqlite3.Error as exc:
         raise _ERROR("Native claim ledger unavailable; no provider call was made.") from exc
@@ -206,7 +209,7 @@ def reserve_native_workspace(
 def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
     if attempt.native_claim is None:
         raise _ERROR("Native claim identity unavailable.")
-    workspace_id, operation_id, fingerprint = attempt.native_claim
+    workspace_id, operation_id, owner, fingerprint = attempt.native_claim
     marker = db.execute(
         "SELECT * FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
         (workspace_id, operation_id),
@@ -217,14 +220,19 @@ def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
         marker is None
         or job is None
         or call is None
-        or (marker["funding"], marker["fingerprint"], marker["model"],
-            marker["epoch"], marker["job_id"], marker["call_id"])
-        != ("sponsored", fingerprint, attempt.model, ledger._PROCESS_EPOCH,
-            attempt.job_id, attempt.call_id)
+        or (
+            marker["funding"], marker["owner"], marker["fingerprint"], marker["model"],
+            marker["epoch"], marker["job_id"], marker["call_id"],
+        )
+        != (
+            "sponsored", owner, fingerprint, attempt.model, ledger._PROCESS_EPOCH,
+            attempt.job_id, attempt.call_id,
+        )
         or (job["workspace_id"], job["idempotency_key"], job["process_epoch"],
             job["job_kind"], job["project_id"], job["session_slot"])
         != (workspace_id, "native:" + operation_id, ledger._PROCESS_EPOCH,
             "auxiliary", workspace_scope_key(workspace_id), 0)
+        or job["project_relpath"] != "."
         or (call["workspace_id"], call["session_id"]) != (workspace_id, attempt.job_id)
     ):
         raise _ERROR("Original native claim identity changed.")
@@ -292,7 +300,12 @@ def settle_native_workspace(
         and estimated_cost_usd is not None
     )
     if known:
-        ledger._usd_units(estimated_cost_usd)
+        assert input_tokens is not None and output_tokens is not None
+        assert estimated_cost_usd is not None
+        if input_tokens + output_tokens > 2**63 - 1:
+            known = False
+        else:
+            ledger._usd_units(estimated_cost_usd)
     with ledger._transaction() as db:
         _close(
             db, attempt, "usage_estimated" if known else "unknown",
@@ -303,6 +316,8 @@ def settle_native_workspace(
 
 def finish_native_workspace(attempt: ledger.ProviderAttempt) -> None:
     with ledger._transaction() as db:
-        marker, _, _ = _original_rows(db, attempt)
+        marker, job, call = _original_rows(db, attempt)
         if marker["state"] == "reserved":
             _close(db, attempt, "unknown" if attempt.dispatched else "not_dispatched")
+        elif marker["state"] != call["status"] or job["status"] != "terminal":
+            raise _ERROR("Original native settlement projection changed.")
