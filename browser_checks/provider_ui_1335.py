@@ -591,7 +591,9 @@ with sync_playwright() as playwright:
     # revision. Window B re-enables the real server setting independently.
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
-    expect(startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))).to_be_visible()
+    expect(
+        startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
+    ).to_be_visible()
     expect(startup_provider).to_have_attribute("data-value", "gemini")
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
