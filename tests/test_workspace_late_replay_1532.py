@@ -65,7 +65,7 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
                 operation_id=self.operation.operation_id,
                 resource_id="resource",
                 semantic_input={},
-                speaker="human",
+                speaker="ai_1",
                 messages=[],
                 resource_fence=self.ordinary,
                 replay_resource_fence=self.fresh,
