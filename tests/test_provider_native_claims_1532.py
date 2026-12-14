@@ -1,19 +1,21 @@
 """Offline native allowance and immutable settlement; no provider dispatch."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from sigma import cloud_auth, cloud_research, cloud_workspaces
+from sigma import chat_supervisor, cloud_auth, cloud_research, cloud_workspaces
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole
 from sigma.provider_native_claims import (
+    complete_native_domain,
     complete_native_workspace,
     finish_native_workspace,
     replay_native_workspace,
@@ -368,3 +370,114 @@ class NativeClaimsTests(unittest.TestCase):
                     replay_native_workspace(browser, operation)
             with self.assertRaises(cloud_research.CloudResearchUnavailable):
                 self.claim(operation.operation_id, replace(self.selected, kind=kind))
+
+    def test_native_supervisor_and_lean_domain_results(self):
+        browser = BrowserAuthority("owner", "generation", "fixture")
+        assessment = json.dumps(
+            {
+                "rubric": {name: 0 for name in chat_supervisor.RUBRIC},
+                "assessment": "Fixture assessment",
+                "action": "continue",
+                "recipient": None,
+                "guidance": "",
+                "breakthrough_candidate": False,
+                "breakthrough_invalidated": False,
+            }
+        )
+        entered = []
+
+        @contextmanager
+        def source_fence():
+            entered.append("source")
+            yield
+
+        with (
+            patch(
+                "sigma.provider_native_claims.verified_workspace",
+                return_value=self.quota.workspace,
+            ),
+            patch("sigma.provider_native_claims.role_fence", return_value=nullcontext(self.live)),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
+        ):
+            for kind in ("chat_supervisor", "lean_analysis"):
+                with self.subTest(kind=kind):
+                    resource = str(uuid4()) if kind == "chat_supervisor" else "standalone"
+                    operation = WorkspaceOperation(
+                        "workspace", kind, str(uuid4()), resource, "a" * 64, "b" * 64
+                    )
+                    personal = kind == "lean_analysis"
+                    selected = replace(
+                        self.selected, kind="chatgpt" if personal else "chatgpt_sponsored"
+                    )
+                    attempt = reserve_native_workspace(
+                        self.live, selected, operation.operation_id, self.payload, 50,
+                        operation=operation,
+                    )
+                    with self.assertRaises(ProjectError):
+                        replay_native_workspace(browser, operation, resource_fence=source_fence)
+                    attempt.dispatched = True
+                    settle_native_workspace(
+                        attempt,
+                        input_tokens=12,
+                        output_tokens=3,
+                        estimated_cost_usd=None if personal else 0.02,
+                    )
+                    attempt.settled = True
+                    finish_native_workspace(attempt)
+                    text = assessment if kind == "chat_supervisor" else "Lean explanation"
+                    expected = (
+                        chat_supervisor.parse_assessment(assessment)
+                        if kind == "chat_supervisor"
+                        else {
+                            "type": "complete",
+                            "text": text,
+                            "saved": False,
+                            "entry": None,
+                            "sources": [{"path": "fixture.lean"}],
+                        }
+                    )
+                    publish = Mock(return_value=expected)
+                    if personal:
+                        with self.assertRaises(ProjectError):
+                            complete_native_domain(
+                                browser, operation, attempt, text=text, publish=publish,
+                                resource_fence=nullcontext,
+                            )
+                        publish.assert_not_called()
+                    self.assertEqual(
+                        complete_native_domain(
+                            browser, operation, attempt, text=text, publish=publish,
+                            resource_fence=source_fence,
+                        ),
+                        expected,
+                    )
+                    self.assertEqual(
+                        complete_native_domain(
+                            browser, operation, attempt, text=text, publish=publish,
+                            resource_fence=source_fence,
+                        ),
+                        expected,
+                    )
+                    publish.assert_called_once_with(text)
+                    self.assertEqual(
+                        replay_native_workspace(
+                            browser, replace(operation, input_sha256="c" * 64),
+                            resource_fence=source_fence,
+                        ),
+                        expected,
+                    )
+                    with self.assertRaises(ProjectError):
+                        replay_native_workspace(
+                            browser, replace(operation, semantic_v2_sha256="d" * 64),
+                            resource_fence=source_fence,
+                        )
+                    with cloud_research._transaction() as db:
+                        db.execute(
+                            "UPDATE native_workspace_claims_v1 SET result_source_text='changed' "
+                            "WHERE operation_id=?",
+                            (operation.operation_id,),
+                        )
+                    with self.assertRaises(ProjectError):
+                        replay_native_workspace(browser, operation, resource_fence=source_fence)
+            self.assertEqual(self.calls(), [("usage_estimated", 0.02, 15)])
+        self.assertTrue(entered)

@@ -570,9 +570,11 @@ def _result_digest(marker: sqlite3.Row, text: str, *, source_text: str | None = 
     )
     return hashlib.sha256(
         json.dumps(
-            (["native-chat-result-v1", [marker[name] for name in fields], text]
-             if source_text is None else
-             ["native-domain-result-v1", [marker[name] for name in fields], source_text, text]),
+            (
+                ["native-chat-result-v1", [marker[name] for name in fields], text]
+                if source_text is None
+                else ["native-domain-result-v1", [marker[name] for name in fields], source_text, text]
+            ),
             ensure_ascii=False,
             separators=(",", ":"),
             allow_nan=False,
@@ -645,7 +647,8 @@ def complete_native_workspace(
                     raise ProjectError("Native result conflicts with saved evidence.")
                 return {"text": text}
             total = db.execute(
-                "SELECT COALESCE(SUM(length(CAST(result_text AS BLOB))),0) "
+                "SELECT COALESCE(SUM(COALESCE(length(CAST(result_text AS BLOB)),0)"
+                "+COALESCE(length(CAST(result_source_text AS BLOB)),0)),0) "
                 "FROM native_workspace_claims_v1 WHERE workspace_id=?",
                 (operation.workspace_id,),
             ).fetchone()[0]
@@ -838,9 +841,10 @@ def complete_native_domain(
             if marker["authored_intent"] != _authored(operation):
                 raise ProjectError("Native domain publication intent changed.")
             _require_result_settlement(marker, job, call)
-            if any(marker[key] is not None for key in (
-                "result_text", "result_receipt_sha", "result_source_text"
-            )):
+            if any(
+                marker[key] is not None
+                for key in ("result_text", "result_receipt_sha", "result_source_text")
+            ):
                 if marker["result_source_text"] != text:
                     raise ProjectError("Native domain result conflicts with saved evidence.")
                 return _read_result(marker, operation)
