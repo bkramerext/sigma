@@ -49,9 +49,13 @@ def format_pmt(pmt: PMT) -> str | None:
         model = vertex.label.removeprefix("Gemini ").removeprefix("4 ")
     else:
         return None
-    thinking = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh"}.get(
-        pmt.thinking
-    )
+    thinking = {
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "XHigh",
+    }.get(pmt.thinking)
     if thinking is None:
         return None
     return f"{provider}:{model}:{thinking}"

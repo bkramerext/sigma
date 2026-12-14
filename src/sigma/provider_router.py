@@ -310,7 +310,10 @@ def _role_inventory(
         raise ValueError("Provider selection changed.")
     if secondary.requested is None and secondary.unresolved_legacy is None:
         return primary, "primary", True
-    return _inventory(store, session, snapshot, slot="secondary"), "secondary", False
+    current = _inventory(store, session, snapshot, slot="secondary")
+    if current["revision"] != secondary.revision:
+        raise ValueError("Provider selection changed.")
+    return current, "secondary", False
 
 
 async def read_selection(
@@ -322,6 +325,8 @@ async def read_selection(
     task: str | None = None,
 ) -> SelectedProvider:
     """Read current role selection; never reserve, dispatch, or consult history."""
+    if slot not in ("primary", "secondary") or (task is not None and slot != "primary"):
+        raise ValueError("Invalid provider role selection.")
     async with fence(session, None) as snapshot:
         if snapshot.owner != session.owner or snapshot.session_generation != session.generation:
             raise ValueError("Provider session changed.")
@@ -393,7 +398,7 @@ async def read_selection(
                         task,
                         scope=snapshot.scope,
                         models=snapshot.models,
-                        require_streaming=snapshot.transport_mode == "chatgpt",
+                        require_streaming=True,
                     )
                     if effective != selected.pmt:
                         selected = replace(
