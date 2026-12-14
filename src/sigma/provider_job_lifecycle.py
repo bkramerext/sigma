@@ -689,16 +689,29 @@ def _has_auxiliary_headroom(
     units: int,
 ) -> bool:
     """Count physical calls, retaining all unresolved liability; reject drift."""
-    rows = db.execute(
-        "SELECT c.status,c.token_reservation,c.amount_usd,c.maximum_liability_usd,"
-        "p.attempt_id,p.funding,p.state,p.token_hold,p.input_bound,p.output_bound,"
-        "p.held_units,p.charged_units,p.conflict,p.attempt_id AS registered,"
-        "n.attempt_id AS native,n.state AS native_state "
-        "FROM calls c LEFT JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
-        "AND p.workspace_id=c.workspace_id AND p.job_id=c.session_id "
+    native_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+    ).fetchone() is not None
+    native_join = (
         "LEFT JOIN native_session_attempts_v1 n ON n.attempt_id=c.call_id "
         "AND n.workspace_id=c.workspace_id AND n.job_id=c.session_id "
-        "WHERE c.session_id=? AND c.workspace_id=?",
+        if native_table
+        else ""
+    )
+    native_columns = (
+        "n.attempt_id AS native,n.state AS native_state "
+        if native_table
+        else "NULL AS native,NULL AS native_state "
+    )
+    rows = db.execute(
+        "SELECT c.status,c.token_reservation,c.amount_usd,c.maximum_liability_usd,"
+        "p.attempt_id AS registered,p.funding,p.state,p.token_hold,p.input_bound,p.output_bound,"
+        "p.held_units,p.charged_units,p.conflict,"
+        + native_columns
+        + "FROM calls c LEFT JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
+        "AND p.workspace_id=c.workspace_id AND p.job_id=c.session_id "
+        + native_join
+        + "WHERE c.session_id=? AND c.workspace_id=?",
         (run_id, workspace_id),
     ).fetchall()
     registered_count = db.execute(
