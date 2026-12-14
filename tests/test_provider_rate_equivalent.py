@@ -11,7 +11,7 @@ class RateEquivalentTests(TestCase):
         for model, reviewed in VERTEX_MODELS.items():
             with self.subTest(model=model):
                 tariff = reviewed.tariff
-                usage = {
+                usage: dict[str, int | None] = {
                     "input_tokens": 300_000,
                     "output_tokens": 1200,
                     "cached_input_tokens": 0,

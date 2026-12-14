@@ -80,7 +80,9 @@ class FundedResearchJobs:
         if not covers_requested_cost(
             self.all_provider_cost_ceiling, record.get("maximum_estimated_cost_usd")
         ):
-            raise projects.ProjectError("Registered budget does not cover the requested dollar cap.")
+            raise projects.ProjectError(
+                "Registered budget does not cover the requested dollar cap."
+            )
 
     def auxiliary_route(
         self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
