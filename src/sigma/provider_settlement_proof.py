@@ -347,8 +347,13 @@ def _read_original_run(
         raw = auxiliary_rows.get(attempt_id)
         if raw is not None:
             auxiliary = ResearchAuxiliaryIntent(
-                locator, project_id, session_id, raw["task_id"], attempt_id,
-                raw["purpose"], raw["context_sha256"]
+                locator,
+                project_id,
+                session_id,
+                raw["task_id"],
+                attempt_id,
+                raw["purpose"],
+                raw["context_sha256"],
             )
         proof = _read(
             db,
@@ -385,8 +390,7 @@ def read_original_run_attempts(
     Missing original ledger evidence is not a clean local run.
     """
     if not all(
-        isinstance(value, str) and value
-        for value in (project_id, session_id, idempotency_key)
+        isinstance(value, str) and value for value in (project_id, session_id, idempotency_key)
     ):
         return None
     try:

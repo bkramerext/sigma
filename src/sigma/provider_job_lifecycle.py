@@ -93,6 +93,14 @@ class FundedResearchJobs:
                 "Registered budget does not cover the requested dollar cap."
             )
 
+    def validate_requested_input(self, record: dict[str, Any]) -> None:
+        requested = record.get("maximum_input_tokens_per_session")
+        if (
+            (requested is not None and type(requested) is not int)
+            or requested != self._cumulative_input_limit
+        ):
+            raise projects.ProjectError("Registered research input cap changed.")
+
     def auxiliary_route(
         self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
     ) -> AbstractAsyncContextManager[research_role_ingress.ResearchRoleRoute]:
@@ -236,9 +244,12 @@ class FundedResearchJobs:
             raise projects.ProjectError(
                 "Existing research budget changed or requires reconciliation."
             )
-        _freeze_input_cap(
-            db, workspace_id, run_id, self._cumulative_input_limit, creating=creating
-        )
+        try:
+            _freeze_input_cap(
+                db, workspace_id, run_id, self._cumulative_input_limit, creating=creating
+            )
+        except cloud_research.CloudResearchUnavailable as exc:
+            raise projects.ProjectError(str(exc)) from exc
 
     def verified_budget(
         self, path: str, record: dict[str, Any]
@@ -249,6 +260,7 @@ class FundedResearchJobs:
         No schema creation or ledger mutation, and no permission to send.
         """
         self.validate_requested_cost(record)
+        self.validate_requested_input(record)
         identity = self._identity(path, record)
         with role_fence(self.browser) as live:
             workspace = cloud_workspaces.current()
@@ -277,12 +289,13 @@ class FundedResearchJobs:
                     ):
                         raise projects.ProjectError("Existing research budget changed.")
                     return self._original_budget
-            except (sqlite3.Error, OSError):
+            except (sqlite3.Error, OSError, cloud_research.CloudResearchUnavailable):
                 raise projects.ProjectError("Research budget is not durably registered.") from None
 
     def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None:
         """Synchronous preflight; rechecked atomically when the worker claims."""
         self.validate_requested_cost(record)
+        self.validate_requested_input(record)
         identity = self._identity(path, record)
         with role_fence(self.browser) as live:
             from sigma.provider_inventory import _live_policy
@@ -365,6 +378,7 @@ class FundedResearchJobs:
 
     def prepare_and_claim(self, path: str, record: dict[str, Any], project_limit: int) -> bool:
         self.validate_requested_cost(record)
+        self.validate_requested_input(record)
         identity = self._identity(path, record)
         run_id, project_id, key, locator = identity
         if type(project_limit) is not int or project_limit < 1:

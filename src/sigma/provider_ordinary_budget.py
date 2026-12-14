@@ -22,7 +22,7 @@ from sigma import (
     research_sessions,
 )
 from sigma.inference_adapter import Limits
-from sigma.provider_admission import FencedQuota, ProviderLimitError
+from sigma.provider_admission import FencedQuota, ProviderLimitError, _read_input_cap
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_pricing import research_headroom_upper_bound
@@ -118,18 +118,10 @@ def _table(db, name: str) -> bool:
 
 
 def _saved_input_cap(db, workspace_id: str, job_id: str) -> int | None:
-    if not _table(db, "provider_job_input_caps_v1"):
-        return None
-    row = db.execute(
-        "SELECT input_limit FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
-        (workspace_id, job_id),
-    ).fetchone()
-    if row is None:
-        return None
-    limit = row[0]
-    if type(limit) is not int or not 0 < limit <= 2**63 - 1:
-        raise projects.ProjectError("Original cumulative input cap requires reconciliation.")
-    return limit
+    try:
+        return _read_input_cap(db, workspace_id, job_id)
+    except cloud_research.CloudResearchUnavailable as exc:
+        raise projects.ProjectError("Original cumulative input cap requires reconciliation.") from exc
 
 
 def _existing_research(db, browser, workspace_id, identity, limits):
@@ -281,7 +273,14 @@ class OrdinaryExecutionBudgetPolicy:
             with cloud_research._transaction() as db:
                 _check_allowance(db, quota, selected)
                 if identity is not None:
-                    return _existing_research(db, browser, workspace_id, identity, limits)
+                    budget = _existing_research(db, browser, workspace_id, identity, limits)
+                    saved_input = record.get("maximum_input_tokens_per_session")
+                    if (
+                        (saved_input is not None and type(saved_input) is not int)
+                        or saved_input != budget.cumulative_input_limit
+                    ):
+                        raise projects.ProjectError("Original research input cap changed.")
+                    return budget
                 if kind == "paper":
                     previous = _existing_paper(
                         db, browser, workspace_id, project_id, locator, operation_id, limits

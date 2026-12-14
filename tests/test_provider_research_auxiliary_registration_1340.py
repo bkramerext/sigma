@@ -321,7 +321,8 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_research_auxiliary_settlement(intent, **kwargs), proof)
         self.assertIsNone(read_research_auxiliary_settlement(unknown, **unknown_kwargs))
         original = read_original_run_attempts(
-            project_id=self.view.project.id, session_id=self.run_id,
+            project_id=self.view.project.id,
+            session_id=self.run_id,
             idempotency_key="auxiliary-registry",
         )
         assert original is not None
@@ -361,8 +362,10 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(read_original_run_attempts(**{**args, "idempotency_key": "wrong"}))
         self.assertEqual(self._ledger_snapshot(), before)
         with cloud_research._transaction() as db:
-            db.execute("DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
-                       (intent.attempt_id,))
+            db.execute(
+                "DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                (intent.attempt_id,),
+            )
         missing = read_original_run_attempts(**args)
         assert missing is not None
         self.assertFalse(missing.clean)

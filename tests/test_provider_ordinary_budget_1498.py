@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from sigma import cloud_research, cloud_workspaces, projects
+from sigma import cloud_workspaces, projects
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_admission import FencedQuota, ProviderLimitError
 from sigma.provider_job_lifecycle import FundedResearchJobs
@@ -77,14 +77,29 @@ class OrdinaryBudgetTests(unittest.TestCase):
             db.execute("CREATE TABLE calls (session_id TEXT)")
             jobs._check_budget(db, "workspace", "run", creating=True)
             jobs._check_budget(db, "workspace", "run")
+            jobs.validate_requested_input({"maximum_input_tokens_per_session": 150})
+            for changed_input in (None, 151, True):
+                with self.assertRaises(projects.ProjectError):
+                    jobs.validate_requested_input(
+                        {"maximum_input_tokens_per_session": changed_input}
+                    )
             for cap in (None, 151):
                 changed = FundedResearchJobs(browser, budget, cumulative_input_limit=cap)
-                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                with self.assertRaises(projects.ProjectError):
                     changed._check_budget(db, "workspace", "run")
             legacy = FundedResearchJobs(browser, budget)
             legacy._check_budget(db, "workspace", "legacy", creating=True)
-            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            with self.assertRaises(projects.ProjectError):
                 jobs._check_budget(db, "workspace", "legacy")
+            self.assertEqual(
+                db.execute(
+                    "SELECT input_limit FROM provider_job_input_policy_v1 WHERE job_id='legacy'"
+                ).fetchone(),
+                (None,),
+            )
+            db.execute("DELETE FROM provider_job_input_caps_v1 WHERE job_id='run'")
+            with self.assertRaises(projects.ProjectError):
+                legacy._check_budget(db, "workspace", "run")
 
     def test_restore_original_scope_and_cap(self):
         budget = _restore_cap((4, 10000, "metered", 123456789), _limits("research"))

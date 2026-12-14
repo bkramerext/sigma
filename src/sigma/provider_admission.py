@@ -134,22 +134,39 @@ def _input_cap_schema(db: sqlite3.Connection) -> None:
             PRIMARY KEY(workspace_id, job_id)
         )
     """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_job_input_policy_v1 (
+            workspace_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            input_limit INTEGER CHECK(input_limit IS NULL OR input_limit > 0),
+            PRIMARY KEY(workspace_id, job_id)
+        )
+    """)
 
 
 def _read_input_cap(db: sqlite3.Connection, workspace_id: str, job_id: str) -> int | None:
-    if not db.execute(
+    identity = (workspace_id, job_id)
+    limit = None
+    if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_job_input_caps_v1'"
     ).fetchone():
-        return None
-    row = db.execute(
-        "SELECT input_limit FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
-        (workspace_id, job_id),
-    ).fetchone()
-    if row is None:
-        return None
-    limit = row[0]
-    if type(limit) is not int or not 0 < limit <= 2**63 - 1:
-        raise _ERROR("Invalid original cumulative input cap.")
+        row = db.execute(
+            "SELECT input_limit FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
+            identity,
+        ).fetchone()
+        if row is not None:
+            limit = row[0]
+            if type(limit) is not int or not 0 < limit <= 2**63 - 1:
+                raise _ERROR("Invalid original cumulative input cap.")
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_job_input_policy_v1'"
+    ).fetchone():
+        marker = db.execute(
+            "SELECT input_limit FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+            identity,
+        ).fetchone()
+        if marker is not None and marker[0] != limit:
+            raise _ERROR("Original cumulative input cap evidence conflicts.")
     return limit
 
 
@@ -166,8 +183,16 @@ def _freeze_input_cap(
         raise _ERROR("Invalid cumulative input cap.")
     saved = _read_input_cap(db, workspace_id, job_id)
     if creating:
-        if saved is not None:
+        if saved is not None or db.execute(
+            "SELECT 1 FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+            (workspace_id, job_id),
+        ).fetchone():
             raise _ERROR("Historical cumulative input cap requires reconciliation.")
+        # Explicit absence for a new job is different from legacy missing evidence.
+        db.execute(
+            "INSERT INTO provider_job_input_policy_v1 VALUES (?, ?, ?)",
+            (workspace_id, job_id, limit),
+        )
         if limit is not None:
             db.execute(
                 "INSERT INTO provider_job_input_caps_v1 VALUES (?, ?, ?)",
@@ -211,13 +236,18 @@ def _verified_settled_input(db: sqlite3.Connection, row: sqlite3.Row) -> int:
         "FROM calls WHERE call_id=?",
         (row["attempt_id"],),
     ).fetchone()
-    if digest != row["receipt_digest"] or projection is None or tuple(projection) != (
-        row["workspace_id"],
-        row["job_id"],
-        "usage_estimated",
-        incoming,
-        outgoing,
-        incoming + outgoing,
+    if (
+        digest != row["receipt_digest"]
+        or projection is None
+        or tuple(projection)
+        != (
+            row["workspace_id"],
+            row["job_id"],
+            "usage_estimated",
+            incoming,
+            outgoing,
+            incoming + outgoing,
+        )
     ):
         raise _ERROR("Settled call lacks verified input usage.")
     return incoming
@@ -252,7 +282,11 @@ def _check_cumulative_input(
         "WHERE c.workspace_id=? AND c.session_id=?",
         identity,
     ).fetchall()
-    if len(rows) != count:
+    attempt_count = db.execute(
+        "SELECT COUNT(*) FROM provider_attempts_v1 WHERE workspace_id=? AND job_id=?",
+        identity,
+    ).fetchone()[0]
+    if len(rows) != count or attempt_count != count:
         raise _ERROR("Historical call lacks verified input accounting.")
     used = 0
     for row in rows:

@@ -1846,6 +1846,26 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
+    async def test_policy_factory_cannot_omit_or_increase_cumulative_input_cap(self):
+        await self.select()
+        request = replace(self.request, cumulative_input_limit=20000)
+        route = await self.resolver.route(request)
+        lease = await route.authority.resolve(route.binding)
+        original = self.resolver.policy_factory
+        for cap in (None, 20001):
+            def changed_policy(request, wire, principal, cap=cap):
+                return replace(
+                    original(request, wire, principal), cumulative_input_limit=cap
+                )
+
+            with (
+                patch.object(self.resolver, "policy_factory", changed_policy),
+                self.assertRaisesRegex(projects.ProjectError, "budget policy changed"),
+            ):
+                await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
     async def test_claim_then_logout_settlement_exact_under_low_decimal_precision(self):
         route = await self.select()
         lease = await route.authority.resolve(route.binding)
