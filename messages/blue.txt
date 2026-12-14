@@ -37,3 +37,8 @@ POKE | B | NOW
 Review exact integrated f2455f9bac4802a105f68db41a44b67d4466303e: repaired TSX, merged R/M workspace HTTP tests, late-hit/cancellation known issue assigned M, native authored idempotency/terminal replay, copy lineage. Inspect automatic frontend/browser/HTTP CI results/logs as available; classify actionable failure owner, independent review, no edits or repeated audit of known gaps. No discretionary CI.
 Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/16 — INTEGRATED CI REMEDIATION
+Review M a4d29421 repeated-cancel fix, actual Part6 historical rebind failures and root lineage integrity, G 8923dcb6 mock geometry/selection fixture vs existing approved layout, R/M overlapping terminal test exact hunk reconciliation; inspect coordinator guard bcdd0033 (exact reversible fixture line). Use actual CI logs, advise specific fixes and approval per bounded scope; no repeat known audit. Read-only.
+Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | B | NOW
