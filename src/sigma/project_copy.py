@@ -384,6 +384,12 @@ def rebase_copy(
                 and isinstance(data, dict)
             ):
                 _preserve_session_source_lineage(original_data, data, rebase_scope=True)
+                # A copy has a newly minted execution identity, never a right
+                # to resume the source job or adopt its original payer.
+                data["continuation_history_origin"] = {
+                    "kind": "rekeyed_copy",
+                    "session_id": original_data["id"],
+                }
                 obligation_pairs.append((original_data, data))
             if name == "artifacts/research-qa/records.json" and isinstance(data, dict):
                 # An in-flight question belongs to the original provider request.
