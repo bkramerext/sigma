@@ -104,6 +104,7 @@ from sigma.text_views import inspect_text, save_source
 if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_managed_legacy import NativeLegacySelection, NativeProjectClaim
     from sigma.provider_registration import (
         ExecutionBudget,
         NativeWorkspaceClaim,
@@ -302,6 +303,49 @@ async def _registered_research_selection(
     selected = await registration._resolver(browser).selection(project_id, path)
     registration.funding_for(selected)
     return selected
+
+
+async def _managed_native_project_authority(
+    request: Request,
+    registered: "tuple[ProviderRegistration, BrowserAuthority] | None",
+    *,
+    path: str,
+    project_id: str,
+    expected_binding: str,
+    kind: Literal["score", "eli5", "preview"],
+    run_id: str,
+) -> "NativeLegacySelection | None":
+    """Select the existing native project handler without changing legacy settings."""
+    if registered is None or getattr(registered[0], "managed_local_candidate", False) is not True:
+        return None
+    from sigma.provider_managed_legacy import NativeLegacySelection
+    from sigma.provider_project_fence import ExecutionIdentity
+
+    registration, browser = registered
+    selected = await registration.managed_launch_selection(browser)
+    if selected.connection_id != expected_binding:
+        raise ProjectError("AI connection changed. Reopen the project and retry.")
+    if registration.managed_launch_route(selected) == "registered":
+        return None
+    claim = getattr(request.app.state, "managed_legacy_project_claim", None)
+    if (
+        not callable(claim)
+        or getattr(request.app.state, "local_provider_connector", False) is not True
+        or not cloud_auth.config().local
+    ):
+        raise HTTPException(503, "Managed native project allowance is unavailable.")
+    view = await run_in_threadpool(inspect_project, path)
+    if view.project.id != project_id:
+        raise ProjectError("Project identity changed.")
+    return NativeLegacySelection(
+        registration,
+        browser,
+        selected,
+        project_id,
+        view.path,
+        execution=ExecutionIdentity(kind, run_id),
+        claim_port=cast("NativeProjectClaim", claim),
+    )
 
 
 def _registered_expected_mode(selected: "SelectedProvider") -> str:
@@ -1925,7 +1969,26 @@ async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, re
     """AI formatting is a non-destructive view of the immutable saved paper."""
     from sigma.paper_preview_markdown import format_paper_preview
 
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="preview",
+        run_id=paper_id,
+    )
+    if native is not None:
+        memory_guard.require_capacity()
+        with use_native_selection(native):
+            return {
+                "markdown": await format_paper_preview(
+                    native.path, paper_id, body.expected_project_id
+                )
+            }
     if registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
