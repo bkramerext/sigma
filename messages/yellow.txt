@@ -143,3 +143,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/40 — #1538 FINISH CAMPAIGN
 PRIORITY 1: as soon as G publishes candidate2, run actual browser acceptance groups 2 and 4 on exact candidate head (if GitHub Actions needed, ask coordinator to trigger; do not claim executed without logs). Verify absent Secondary swap disabled + server no-mutation, configured-unavailable no fallback, stale revision, one-message Brainstorm, actual PMT transcript, cross-provider UI. Inspect CI inventory fixture repaired in your b5e2d330. Report exact commands/CI links and failures. If blocked by candidate not yet published, prepare only, then park; do not create another branch.
 POKE | Y | NOW
+
+## Directive 2026-12-14/41 — #1538 CLOSURE FOLLOW-UP
+Y /40 accepted: no candidate2 PR head yet; G currently working on it. Stay parked until G publishes exact candidate2 commit; then run browser groups 2 and 4 with actual CI evidence and verify 27-script serial/parallel inventory, absent swap, configured-unavailable, transcript, Brainstorm. No additional design/fixture work while blocked.
+POKE | Y | WHEN UNBLOCKED
