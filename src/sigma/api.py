@@ -1953,7 +1953,6 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
 @app.post("/api/projects/papers/{paper_id}/eli5", dependencies=[Depends(_legacy_model_admission)])
 async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Request):
     from sigma.paper_eli5 import explain
-
     from sigma.provider_managed_legacy import use_native_selection
 
     registered = _provider_execution_context(request)
@@ -2012,7 +2011,6 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
 async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
     from sigma.paper_preview_markdown import format_paper_preview
-
     from sigma.provider_managed_legacy import use_native_selection
 
     registered = _provider_execution_context(request)
@@ -3207,7 +3205,12 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 if selection.connection_id != body.expected_binding:
                     raise ProjectError("AI account or billing mode changed before admission.")
                 budget = await _registered_research_budget(
-                    request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
+                    request,
+                    browser,
+                    body.expected_project_id,
+                    body.path,
+                    "start",
+                    body.idempotency_key,
                 )
                 try:
                     await _require_unchanged_registered_selection(
@@ -3367,9 +3370,10 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
                 browser_presence_required=body.browser_presence_required,
                 acknowledge_only=body.request_only,
             )
-        elif body.action == "resume" and getattr(
-            registration, "managed_local_candidate", False
-        ) is True:
+        elif (
+            body.action == "resume"
+            and getattr(registration, "managed_local_candidate", False) is True
+        ):
             from sigma.provider_managed_legacy import use_native_selection
 
             project_id = checkpoint.get("project_id")
