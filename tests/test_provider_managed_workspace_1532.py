@@ -407,6 +407,259 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             registered_replay.assert_not_called()
             select.assert_not_awaited()
 
+    async def test_managed_startup_http_uses_one_explicit_selection_without_provider_calls(self):
+        from fastapi import FastAPI
+
+        from sigma import api, cloud_auth, cloud_workspaces, personal_browser, setup_configuration
+        from sigma.provider_router import ProviderSnapshot, SelectedTransportMode, VerifiedSession
+        from sigma.provider_routing import ConnectionOption, ModelEvidence, ReviewedCapability
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        application = FastAPI()
+        application.exception_handlers.update(api.app.exception_handlers)
+        application.add_api_route("/api/chat/config", api.chat_configuration_view, methods=["GET"])
+        browser = BrowserAuthority("owner", "generation", "proof")
+        principal = cloud_auth.Principal("owner", "owner@example.invalid", "member")
+        workspace = SimpleNamespace(
+            workspace_id="workspace",
+            verified_subject=browser.owner,
+            guest=False,
+            email=principal.email,
+            path=root,
+        )
+        cfg = cloud_auth.Config(
+            True,
+            "fixture-client",
+            "fixture-secret",
+            "http://test",
+            principal.email,
+            root / "access.sqlite3",
+            None,
+            True,
+        )
+        options = (
+            ConnectionOption(browser.owner, "sponsor", "chatgpt_sponsored", "available", True),
+            ConnectionOption(browser.owner, "personal", "chatgpt", "available", True),
+            ConnectionOption(browser.owner, "vertex", "gemini", "available", True),
+        )
+        scopes = {
+            "sponsor": CatalogScope(
+                browser.owner, "sponsor", "openai", "sponsor-principal", None, None, "g", "v"
+            ),
+            "personal": CatalogScope(
+                browser.owner, "personal", "openai", "personal-principal", None, None, "g", "v"
+            ),
+            "vertex": CatalogScope(
+                browser.owner, "vertex", "vertex", "vertex-principal", "billing", "global", "g", "v"
+            ),
+        }
+        modes: dict[str, SelectedTransportMode] = {
+            "sponsor": "chatgpt",
+            "personal": "chatgpt",
+            "vertex": "gemini",
+        }
+        capability = ReviewedCapability("model", "Fixture", (("high", "High"),), True, True)
+        unavailable = {"sponsor"}
+
+        def fixture_fence(_browser, _cache, **kwargs):
+            @asynccontextmanager
+            async def fence(session: VerifiedSession, connection_id: str | None):
+                scoped = tuple(
+                    replace(option, health="unavailable")
+                    if option.connection_id in unavailable
+                    or (option.kind != "gemini" and not kwargs.get("legacy_native_selection"))
+                    else option
+                    for option in options
+                )
+                scope = scopes[connection_id] if connection_id is not None else None
+                rows = (
+                    ((capability, ModelEvidence(scope, "model", True, True, "available")),)
+                    if scope is not None
+                    else ()
+                )
+                yield ProviderSnapshot(
+                    session.owner,
+                    session.generation,
+                    scoped,
+                    True,
+                    False,
+                    None,
+                    scope,
+                    rows,
+                    modes[connection_id] if connection_id is not None else None,
+                )
+
+            return fence
+
+        with (
+            patch.object(cloud_auth, "config", return_value=cfg),
+            patch.object(cloud_auth, "current_principal", return_value=principal),
+            patch.object(cloud_auth, "resolve_session", return_value=principal),
+            patch.object(cloud_auth, "_raw_session", return_value=browser.proof),
+            patch.object(
+                cloud_auth, "verified_provider_session_generation", return_value=browser.generation
+            ),
+            patch.object(cloud_auth, "_local_sponsored_test_mode", return_value=False),
+            patch.object(cloud_workspaces, "account_scoping_enabled", return_value=True),
+            patch.object(cloud_workspaces, "current", return_value=workspace),
+            patch.object(personal_browser, "enabled", return_value=False),
+            patch.object(setup_configuration, "gemini_configured", return_value=True),
+            patch.object(setup_configuration, "gemini_configuration_issues", return_value=()),
+            patch.object(
+                provider_registration, "make_snapshot_fence", side_effect=fixture_fence
+            ),
+            patch.object(
+                provider_native_claims,
+                "reserve_native_workspace",
+                side_effect=AssertionError("no inference reservation"),
+            ) as reserve,
+            patch.object(chat, "respond", side_effect=AssertionError("no paid call")) as respond,
+            patch.object(chat, "auth_context", side_effect=AssertionError("no ambient fallback")),
+        ):
+            api._compose_managed_local_candidate(application)
+            registration = application.state.provider_registration
+            self.assertTrue(registration.managed_local_candidate)
+            self.assertIs(application.state.managed_native_workspace_claim, reserve)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application),
+                base_url="http://test",
+                headers={"origin": "http://test"},
+            ) as client:
+                prefix = "/api/ai/providers"
+
+                async def inventory():
+                    response = await client.get(prefix)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    return response.json()
+
+                async def configure():
+                    response = await client.get("/api/chat/config")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    return response.json()
+
+                # Unchosen never falls back to another available payer.
+                initial = await inventory()
+                self.assertIsNone(initial["effective_connection_id"])
+                self.assertFalse((await configure())["available"])
+                unavailable.clear()
+                current = await inventory()
+                self.assertEqual(current["effective_connection_id"], "sponsor")
+                self.assertEqual(registration.store.initialize(browser.owner).requested, "sponsor")
+                self.assertEqual((await inventory())["revision"], current["revision"])
+                self.assertFalse((await configure())["available"])  # no reviewed model choice yet
+
+                for connection in ("sponsor", "personal", "vertex"):
+                    response = await client.put(
+                        prefix + f"/{connection}/preferences",
+                        json={
+                            "operation_id": str(uuid4()),
+                            "expected_revision": "0",
+                            "model_id": "model",
+                            "thinking_id": "high",
+                        },
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["status"], "applied")
+                    if connection != "sponsor":
+                        response = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": current["revision"],
+                                "connection_id": connection,
+                            },
+                        )
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()["status"], "applied")
+                        current = await inventory()
+                    config = await configure()
+                    self.assertEqual(config["binding"], connection)
+                    self.assertEqual(config["mode"], modes[connection])
+                    self.assertEqual(config["native_chat_only"], connection != "vertex")
+                    if connection != "vertex":
+                        # A native choice cannot be handed to the bounded
+                        # project/supervisor/Lean engine or an alternate payer.
+                        with self.assertRaises(ProjectError):
+                            await registration.workspace_selection(browser)
+                    else:
+                        self.assertEqual(
+                            (await registration.workspace_selection(browser)).connection_id,
+                            connection,
+                        )
+
+                unavailable.add("vertex")
+                self.assertIsNone((await inventory())["effective_connection_id"])
+                self.assertFalse((await configure())["available"])
+                unavailable.clear()
+                stale = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": initial["revision"],
+                        "connection_id": "personal",
+                    },
+                )
+                self.assertEqual(stale.status_code, 409)
+                self.assertEqual((await inventory())["effective_connection_id"], "vertex")
+                response = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": current["revision"],
+                        "connection_id": None,
+                        "model_selection_enabled": False,
+                    },
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "applied")
+                self.assertIsNone((await inventory())["effective_connection_id"])
+                self.assertFalse((await configure())["available"])
+                self.assertFalse(
+                    registration.store.initialize(browser.owner).model_selection_enabled
+                )
+            reserve.assert_not_called()
+            respond.assert_not_awaited()
+
+    async def test_research_detail_original_evidence_is_independent_of_selected_provider(self):
+        from sigma import api, cloud_auth, cloud_workspaces, research_sessions
+
+        browser = BrowserAuthority("owner", "generation", "proof")
+        principal = cloud_auth.Principal("owner", "owner@example.invalid", "member")
+        workspace = SimpleNamespace(
+            verified_subject=principal.subject, guest=False, email=principal.email
+        )
+        request = Mock()
+        history = {"id": "saved-session"}
+        with (
+            patch.object(cloud_auth, "current_principal", return_value=principal),
+            patch.object(cloud_workspaces, "current", return_value=workspace),
+            patch.object(cloud_auth, "_raw_session", return_value=browser.proof),
+            patch.object(BrowserAuthority, "verify", return_value=browser),
+            patch.object(
+                api, "_provider_execution_context", side_effect=AssertionError("payer lookup")
+            ),
+            patch.object(research_sessions, "get_session", return_value=history) as detail,
+        ):
+            self.assertEqual(
+                await api.research_session_view("saved-session", "/fixture.sigma", request),
+                history,
+            )
+            detail.assert_called_once_with("/fixture.sigma", "saved-session", browser=browser)
+        with (
+            patch.object(cloud_auth, "current_principal", return_value=None),
+            patch.object(cloud_workspaces, "current", return_value=None),
+            patch.object(BrowserAuthority, "verify") as verify,
+            patch.object(research_sessions, "get_session", return_value=history) as detail,
+        ):
+            self.assertEqual(
+                await api.research_session_view("saved-session", "/fixture.sigma", request),
+                history,
+            )
+            detail.assert_called_once_with("/fixture.sigma", "saved-session")
+            verify.assert_not_called()
+
     async def test_terminal_start_replay_needs_no_current_provider(self):
         from sigma import api, research_role_scheduler
 
