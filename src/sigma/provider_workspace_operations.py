@@ -209,6 +209,18 @@ def _replay(db, previous, operation: WorkspaceOperation, owner: str):
     return result
 
 
+def _require_no_native_claim(db, operation: WorkspaceOperation) -> None:
+    # Same ledger transaction as registered replay/reservation. Native claims
+    # perform the reciprocal check against the registered operation journal.
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"
+    ).fetchone() and db.execute(
+        "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
+        (operation.workspace_id, operation.operation_id),
+    ).fetchone():
+        raise ProjectError("Workspace operation already belongs to native execution.")
+
+
 def replay_workspace(
     browser: BrowserAuthority,
     operation: WorkspaceOperation,
@@ -220,6 +232,7 @@ def replay_workspace(
         raise ProjectError("Workspace operation authority changed.")
     with resource_fence(), role_fence(browser), cloud_research._transaction() as db:
         _schema(db)
+        _require_no_native_claim(db, operation)
         previous = db.execute(
             "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
             (operation.workspace_id, operation.operation_id),
@@ -286,6 +299,7 @@ def start_workspace(
         locked_job_quota(live, browser.owner, funding)
         with cloud_research._transaction() as db:
             _schema(db)
+            _require_no_native_claim(db, operation)
             previous = db.execute(
                 "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
                 (operation.workspace_id, operation.operation_id),
