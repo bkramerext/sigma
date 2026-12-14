@@ -37,7 +37,7 @@ def settlement_projection(proof: OriginalRunProof | None) -> dict[str, Any]:
         settlement = attempt.settlement
         assert settlement is not None
         units = settlement.charged_units
-        liability = getattr(settlement, "reserved_liability_units", None)
+        liability = settlement.reserved_liability_units
         if settlement.funding != "personal":
             charges.append(units)
             liabilities.append(liability)
