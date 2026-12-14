@@ -13,3 +13,8 @@ POKE | B | NOW
 Review G ef58d22d real React generation fixture (unexecuted; no acceptance waiver), M 4977d197 domain/physical identity reconciliation paired C 606fe17f typed auxiliary proof; your historical usage bucket, local copy lineage and canonical writer/ACL findings assigned M. Check R 49fd15e7 Lean packet freshness under resource fence and disconnect contract with G. Review exact successor and concrete new defects; read-only.
 Prior narrow connector authorization and review constraints persist; no discretionary CI, paid calls or merge. Report exact head, actual checks and blockers on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/10 — EXACT SUCCESSOR REVIEW
+Review exact M fe6ed08062c7c6435e2dc7450290a646bfdba7d5 paired C b04567b3914430f63ef1b701429d3566898f018f and R 96f00a81a2c743c8e2d0149146a4e121606172c4. Verify previous typed auxiliary slot, historical usage and lineage/ACL findings, original-run aggregate proof compatibility, both second-hit Lean replay paths and receipt consistency. G remains ef58d22d; review next adapter successor when published, check actual registered disconnect revision + legacy journal compatibility. Do not repeat unchanged known gaps as new findings. Report exact evidence; no source edits or CI.
+No paid calls, merge, or claim of unexecuted verification. Report on #1535.
+POKE | B | NOW

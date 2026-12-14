@@ -13,3 +13,8 @@ POKE | Y | NOW
 Review C 606fe17f and R 49fd15e7 exact heads; prior/new aggregate finding assigned C. Check Red disconnect CAS/credential/role fence and actual cap keyword, Lean source freshness, remaining ordinary launch/effective cap. Review corrected C aggregate successor as available. No edits; avoid repeating known blockers unless changed.
 Prior narrow connector authorization and review constraints persist; no discretionary CI, paid calls or merge. Report exact head, actual checks and blockers on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/10 — EXACT SUCCESSOR REVIEW
+Review exact new C b04567b3914430f63ef1b701429d3566898f018f (aggregate original accounting envelope) and R 96f00a81a2c743c8e2d0149146a4e121606172c4 (selected Sponsored transport). Check aggregate counts, cap/charge sums, marker and proof integrity, native funding/selection/credential/claim boundary and any regression in registered Vertex. Prior registered disconnect rejected-receipt HTTP inconsistency (connection_unknown initial 404 vs retry 200) and secondary Lean replay freshness assigned R; inspect if corrected. Report concrete new defects, exact-head MET/UNMET/UNVERIFIED and actual executed tests only. Review-only; no source edits or discretionary CI.
+No paid calls, merge, or claim of unexecuted verification. Report on #1535.
+POKE | Y | NOW
