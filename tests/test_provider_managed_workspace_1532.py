@@ -1,5 +1,6 @@
 """Offline managed workspace handler routing, never provider network."""
 
+import json
 import tempfile
 import unittest
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -8,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
+
+import httpx
 
 from sigma import chat, cloud_research, provider_openai_authority, provider_registration
 from sigma.projects import ProjectError
@@ -197,6 +200,91 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         if route in ("unavailable", "stale"):
                             respond.assert_not_awaited()
                             self.assertEqual(reads, [])
+
+    async def test_native_transport_claim_precedes_send_and_settles_original_handle(self):
+        from sigma import login_activity
+
+        model = chat.DEFAULT_MODEL
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "token": "fixture",
+            "identity": "fixture",
+        }
+        raw = {
+            "output_text": "native result",
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 10,
+                "input_tokens_details": {"cached_tokens": 0},
+            },
+        }
+        for funding in ("personal", "sponsored"):
+            with self.subTest(funding=funding):
+                sponsored = funding == "sponsored"
+                attempt = cloud_research.ProviderAttempt(
+                    "job" if sponsored else "",
+                    "call" if sponsored else "",
+                    model,
+                    native_claim=("workspace", str(uuid4()), "owner", "c" * 64),
+                    native_funding=funding,
+                )
+                payloads = []
+
+                async def claim(payload, limit, *, attempt=attempt, payloads=payloads):
+                    self.assertFalse(attempt.dispatched)
+                    self.assertEqual(limit, chat.MAX_OUTPUT_TOKENS)
+                    self.assertNotIn("max_output_tokens", payload)
+                    payloads.append(chat.response_body(payload))
+                    return attempt
+
+                def send(request, *, attempt=attempt, payloads=payloads):
+                    self.assertTrue(attempt.dispatched)
+                    self.assertEqual(request.headers["Authorization"], "Bearer fixture")
+                    self.assertEqual(request.content, payloads[0])
+                    self.assertTrue(json.loads(request.content)["stream"])
+                    return httpx.Response(200, content=b"fixture")
+
+                client = httpx.AsyncClient(transport=httpx.MockTransport(send))
+                with (
+                    patch.object(chat.httpx, "AsyncClient", return_value=client),
+                    patch.object(
+                        chat, "models",
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": model, "availability": "available"}],
+                        },
+                    ),
+                    patch.object(chat, "completed", return_value=raw),
+                    patch.object(login_activity, "require_execution_access"),
+                    patch.object(
+                        chat, "auth_context", side_effect=AssertionError("ambient auth")
+                    ),
+                    patch.object(
+                        chat.model_dispatch, "private_response_if_selected",
+                        side_effect=AssertionError("worker fallback"),
+                    ),
+                    patch.object(
+                        cloud_research, "start_provider_attempt",
+                        side_effect=AssertionError("legacy reserve"),
+                    ),
+                    patch.object(cloud_research, "settle_provider_attempt") as settle,
+                    patch.object(cloud_research, "finish_provider_attempt") as finish,
+                ):
+                    text = await chat.respond(
+                        speaker="ai_1",
+                        messages=[{"speaker": "human", "text": "fixture"}],
+                        conversation_id=str(uuid4()),
+                        model=model,
+                        reasoning_effort="high",
+                        native_launch=chat.NativeChatLaunch(
+                            credential, model, "high", sponsored, claim
+                        ),
+                    )
+                self.assertEqual(text, "native result")
+                self.assertEqual(len(payloads), 1)
+                settle.assert_called_once_with(attempt, raw)
+                finish.assert_called_once_with(attempt)
 
     async def test_terminal_start_replay_needs_no_current_provider(self):
         from sigma import api, research_role_scheduler
