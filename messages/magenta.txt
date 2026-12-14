@@ -123,3 +123,7 @@ POKE | M | NOW
 ## Directive 2026-12-14/34 — #1510 INTEGRATION
 Finish lifecycle validation then reconcile ONLY research_sessions.py overlapping your lifecycle and C exact f71297eec62e4b31ff74f32d26fae540a83ec348 native role/actual PMT hunks, using new isolated fix/1510-magenta-session-reconcile from exact current lifecycle head 7ba963f5f4607f00e60c6aee300adb49c9095493 (or your validated successor, record exact base). Preserve both changes and publish merged blob/input blobs, no original branch mutation by reconciliation. C still owns cross-transport successor; report any actual conflicts and PARK. No CI or main merge.
 POKE | M | NOW
+
+## Directive 2026-12-14/35 — #1510 CRITICAL PATH
+Your session reconciliation 7dc14dd7 accepted and integrated into prep branch 9b6d34a6. Resume #1536 paper lane from 97f48f8e; C authorized exact session clean-checkpoint seam, not a paper proof. Identify/implement concrete paper-side next-attempt route/remaining-limit boundary using actual existing paper registered jobs and native receipt proof; preserve old accepted work and unknown liabilities; coordinate minimal shared signature with C directly. Own papers.py/paper_scores.py and paper tests only, no edits to C schedulers. If dependent on C API, publish exact caller requirement and PARK. No CI, main merge or live calls.
+POKE | M | NOW
