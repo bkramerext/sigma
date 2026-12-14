@@ -125,8 +125,8 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
-        # Exercise explicitly opted-in local diagnostic execution. Ordinary
-        # configured startup must keep the existing subscription routes.
+        # Exercise ordinary startup with persisted administrator configuration
+        # and the source-owned release gate enabled only in this fixture.
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(gemini, "httpx", module_httpx),
@@ -167,18 +167,33 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             # This file runs in a fresh test process; exercise the actual app.
             self.assertFalse(api._PROVIDER_RELEASE_READY)
             migrated = FastAPI()
-            api._compose_local_provider_registration(migrated)
+            with patch.object(api, "_MANAGED_LOCAL_RELEASE_READY", False):
+                api._compose_local_provider_registration(migrated)
             self.assertFalse(getattr(migrated.state, "provider_registration_enabled", False))
             self.assertIsNone(getattr(migrated.state, "provider_registration", None))
             assert cfg.database is not None
             self.assertFalse((cfg.database.parent / "provider-registration").exists())
-            # A valid configuration is not execution activation. This test is
-            # the explicit diagnostic opt-in, never an automatic fallback.
-            os.environ["SIGMA_LOCAL_REGISTERED_EXECUTION"] = "1"
-            api._compose_local_provider_registration(api.app)
+            from sigma import provider_native_claims
+
+            self.assertNotIn("SIGMA_LOCAL_REGISTERED_EXECUTION", os.environ)
+            with patch.object(api, "_MANAGED_LOCAL_RELEASE_READY", True):
+                api._compose_local_provider_registration(api.app)
             self.assertTrue(api.app.state.local_provider_connector)
             registration = api.app.state.provider_registration
             self.assertTrue(registration.store.explicit_only)
+            self.assertTrue(registration.managed_local_candidate)
+            self.assertIs(
+                api.app.state.managed_native_workspace_claim,
+                provider_native_claims.reserve_native_workspace,
+            )
+            self.assertIs(
+                api.app.state.managed_legacy_project_claim,
+                provider_native_claims.reserve_legacy_project_attempt,
+            )
+            self.assertIs(
+                api.app.state.managed_native_session_reservation,
+                provider_native_claims.require_native_session_reservation,
+            )
             policy = api.app.state.registered_execution_budget_policy
             self.assertIsInstance(policy, OrdinaryExecutionBudgetPolicy)
             self.assertIs(policy.registration, registration)
