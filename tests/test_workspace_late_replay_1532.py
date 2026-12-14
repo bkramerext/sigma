@@ -1,9 +1,10 @@
 """Offline regression for the two late authored-resource replay fences."""
 
 import asyncio
+import sqlite3
 import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -70,6 +71,31 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
                 publish=lambda _: self.fail("unexpected publication"),
             )
 
+    def test_native_operation_collision_is_workspace_scoped_and_state_independent(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            ops._require_no_native_claim(db, self.operation)
+            db.execute(
+                "CREATE TABLE native_workspace_claims_v1 "
+                "(workspace_id TEXT, operation_id TEXT, owner TEXT, state TEXT)"
+            )
+            db.execute(
+                "INSERT INTO native_workspace_claims_v1 VALUES (?, ?, ?, ?)",
+                ("foreign-workspace", self.operation.operation_id, "foreign-owner", "unknown"),
+            )
+            ops._require_no_native_claim(db, self.operation)
+            for state in ("pending", "unknown", "settled"):
+                with self.subTest(state=state):
+                    db.execute(
+                        "INSERT INTO native_workspace_claims_v1 VALUES (?, ?, ?, ?)",
+                        ("workspace", self.operation.operation_id, "other-owner", state),
+                    )
+                    with self.assertRaisesRegex(ProjectError, "already belongs to native"):
+                        ops._require_no_native_claim(db, self.operation)
+                    db.execute(
+                        "DELETE FROM native_workspace_claims_v1 WHERE workspace_id=?",
+                        ("workspace",),
+                    )
+
     async def test_execute_replay_hit_uses_freshness_before_budget(self):
         def replay(browser, operation, *, resource_fence):
             with resource_fence():
@@ -91,7 +117,9 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
         def transaction():
             self.events.append("ledger")
             db = SimpleNamespace(
-                execute=lambda *_: SimpleNamespace(fetchone=lambda: {"saved": True})
+                execute=lambda sql, *_: SimpleNamespace(
+                    fetchone=lambda: None if "sqlite_master" in sql else {"saved": True}
+                )
             )
             yield db
 
