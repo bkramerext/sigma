@@ -54,7 +54,7 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
         self.events.append("fresh")
         yield
 
-    async def execute(self):
+    async def execute(self, publish=None):
         with patch.object(ingress, "operation_intent", return_value=self.operation):
             return await ingress.execute(
                 cast(Any, self.request),
@@ -69,7 +69,7 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
                 messages=[],
                 resource_fence=self.ordinary,
                 replay_resource_fence=self.fresh,
-                publish=lambda _: self.fail("unexpected publication"),
+                publish=publish or (lambda _: self.fail("unexpected publication")),
             )
 
     def test_native_operation_collision_is_workspace_scoped_and_state_independent(self):
@@ -241,3 +241,104 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
             reserve.assert_not_called()
             finish.assert_not_called()
         self.registration.workspace_route.assert_not_awaited()
+
+    async def test_changed_source_blocks_actual_publication_before_role_and_ledger(self):
+        @contextmanager
+        def changed():
+            self.assertNotEqual(threading.get_ident(), self.thread)
+            self.events.append("publication-source")
+            raise ProjectError("packet changed during generation")
+            yield
+
+        job = SimpleNamespace(
+            owner="owner", operation=self.operation, resource_fence=self.ordinary
+        )
+        self.fresh = changed
+        with (
+            patch.object(ingress, "replay_workspace", return_value=None),
+            patch.object(ingress, "start_workspace", return_value=job),
+            patch.object(
+                ingress.chat,
+                "respond_workspace",
+                new_callable=AsyncMock,
+                return_value=SimpleNamespace(text="result", observation=object()),
+            ),
+            patch.object(
+                ops, "verified_workspace", return_value=SimpleNamespace(workspace_id="workspace")
+            ),
+            patch.object(ops, "role_fence") as role,
+            patch.object(ops.cloud_research, "_transaction") as ledger,
+            patch.object(ingress, "finish_workspace") as finish,
+            self.assertRaisesRegex(ProjectError, "packet changed during generation"),
+        ):
+            await self.execute()
+        self.assertEqual(self.events, ["publication-source"])
+        role.assert_not_called()
+        ledger.assert_not_called()
+        finish.assert_called_once_with(job)
+
+    async def test_cancelled_publication_retains_fence_until_commit_and_retirement(self):
+        entered = threading.Event()
+        release = threading.Event()
+        job = SimpleNamespace(
+            owner="owner", operation=self.operation, resource_fence=self.ordinary
+        )
+
+        @contextmanager
+        def role(_browser):
+            self.events.append("role")
+            yield object()
+
+        @contextmanager
+        def transaction():
+            self.events.append("ledger")
+            yield SimpleNamespace(execute=lambda *_: SimpleNamespace(rowcount=1))
+            self.events.append("commit")
+
+        def publish(text):
+            self.assertNotEqual(threading.get_ident(), self.thread)
+            self.assertEqual(text, "result")
+            self.events.append("publish")
+            entered.set()
+            if not release.wait(timeout=5):
+                raise AssertionError("publication test timed out")
+            return {"saved": True}
+
+        def retire(candidate):
+            self.assertIs(candidate, job)
+            self.events.append("retire")
+
+        with (
+            patch.object(ingress, "replay_workspace", return_value=None),
+            patch.object(ingress, "start_workspace", return_value=job),
+            patch.object(
+                ingress.chat,
+                "respond_workspace",
+                new_callable=AsyncMock,
+                return_value=SimpleNamespace(text="result", observation=object()),
+            ),
+            patch.object(
+                ops, "verified_workspace", return_value=SimpleNamespace(workspace_id="workspace")
+            ),
+            patch.object(ops, "role_fence", side_effect=role),
+            patch.object(ops.cloud_research, "_transaction", side_effect=transaction),
+            patch.object(ops, "_pending"),
+            patch.object(ops, "_settlement"),
+            patch.object(ingress, "finish_workspace", side_effect=retire) as finish,
+        ):
+            task = asyncio.create_task(self.execute(publish))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                task.cancel("first")
+                await asyncio.sleep(0)
+                task.cancel("second")
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                finish.assert_not_called()
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError) as caught:
+                await task
+            self.assertEqual(caught.exception.args, ("first",))
+            finish.assert_called_once_with(job)
+        self.assertEqual(self.events, ["fresh", "role", "ledger", "publish", "commit", "retire"])
