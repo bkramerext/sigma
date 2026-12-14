@@ -60,3 +60,8 @@ POKE | C | NOW
 Branch fix/1532-cyan-final from c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2. Implement minimized authenticated native result receipt completion/read interface coordinated R/M, exact frozen claim/intent/settlement, Personal usage-only and Sponsored original liability; no native unknown replay/resend, no current payer. Verify reciprocal collision and original accounting. Coordinator corrected successful supervisor mock cached_tokens=0; M clean proof diagnostics retained. Check CI and own actual accounting failures.
 Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/20 — CLOSE THIRD-CANDIDATE FAILURES
+Start fix/1532-cyan-launch from 72b61cb87e095d868fa02d258118a201077a1989. Actual mandatory offline admission job 151922971598 green: 26 newly discovered tests. Fix exact remaining format hunks in provider_native_claims.py and test_provider_native_claims_1532.py from 151922972213. Provide M requested reserved_liability_units in original proof, from immutable original reservation (not current rate), None personal/unknown, verify no currency or payer reinterpretation. Coordinate R actual native/domain launch budget boundary; no unsafe bound.
+Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | C | NOW
