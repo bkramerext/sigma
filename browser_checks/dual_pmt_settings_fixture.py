@@ -96,7 +96,7 @@ class SettingsFixture:
             "model_selection_enabled": self.enabled,
             "requested_connection_id": self.selected["primary"],
             "effective_connection_id": self.effective("primary"),
-            "unavailable_reason": self.reason("primary"),
+            **({"unavailable_reason": reason} if (reason := self.reason("primary")) else {}),
             "connections": list(deepcopy(self.connections).values()),
             "secondary": {
                 "configured": self.selected["secondary"] is not None,
@@ -134,7 +134,14 @@ class SettingsFixture:
             model, thinking, _ = self.preferences[slot, connection]
             return SlotPMT(connection, model, thinking, self.connections[connection]["sponsored"])
 
-        return SettingsReadback(str(self.revision), self.enabled, pair("primary"), pair("secondary"))
+        def preference_revision(slot):
+            connection = self.selected[slot]
+            return str(self.preferences[slot, connection][2]) if connection else None
+
+        return SettingsReadback(
+            str(self.revision), self.enabled, pair("primary"), pair("secondary"),
+            preference_revision("primary"), preference_revision("secondary"),
+        )
 
     def _available(self, connection):
         return (
