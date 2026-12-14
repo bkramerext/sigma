@@ -448,9 +448,7 @@ def _original_project_rows(
         or attempt.native_claim is not None
         or attempt.native_funding != "sponsored"
         or (attempt.job_id, attempt.call_id) != (claim.job_id, claim.call_id)
-        or claim.epoch != (
-            ledger._PROCESS_EPOCH if historical_epoch is None else historical_epoch
-        )
+        or claim.epoch != (ledger._PROCESS_EPOCH if historical_epoch is None else historical_epoch)
     ):
         raise _ERROR("Original native project claim identity unavailable.")
     marker = db.execute(

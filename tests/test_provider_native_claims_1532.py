@@ -795,12 +795,12 @@ class NativeClaimsTests(unittest.TestCase):
         }
         with (
             patch.object(cloud_workspaces, "current", return_value=self.quota.workspace),
-            patch.object(text_conversion_requests, "project_write_lock", return_value=nullcontext()),
+            patch.object(
+                text_conversion_requests, "project_write_lock", return_value=nullcontext()
+            ),
             patch.object(text_conversion_requests, "_check_owner"),
             patch("sigma.provider_lifecycle.role_fence", return_value=nullcontext(self.live)),
-            patch(
-                "sigma.provider_managed_legacy.current_native_selection", return_value=authority
-            ),
+            patch("sigma.provider_managed_legacy.current_native_selection", return_value=authority),
             patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
             patch("sigma.provider_native_claims.current_project_admission") as current,
             patch("sigma.research_sessions._estimate_cost", return_value=0.02),
@@ -896,7 +896,11 @@ class NativeClaimsTests(unittest.TestCase):
                     with patch.object(cloud_research, "_PROCESS_EPOCH", "historical-replay"):
                         self.assertEqual(
                             text_conversion_requests.replay_completed(
-                                proof.path, operation_id, authored, verify, browser=authority.browser
+                                proof.path,
+                                operation_id,
+                                authored,
+                                verify,
+                                browser=authority.browser,
                             ),
                             result,
                         )
