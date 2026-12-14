@@ -316,7 +316,7 @@ async def _managed_native_project_authority(
     path: str,
     project_id: str,
     expected_binding: str | None,
-    kind: Literal["session", "paper", "score", "eli5", "preview"],
+    kind: Literal["session", "paper", "score", "eli5", "preview", "research_qa"],
     run_id: str,
 ) -> "NativeLegacySelection | None":
     """Select the existing native project handler without changing legacy settings."""
@@ -1313,9 +1313,27 @@ def research_qa_list(path: str):
 
 @app.post("/api/projects/research-qa", dependencies=[Depends(_legacy_model_admission)])
 async def research_qa_answer(body: ResearchQARequest, request: Request):
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="research_qa",
+        run_id=body.request_id,
+    )
     kwargs: dict[str, Any] = {}
-    if registered is None:
+    if native is not None:
+        # Preserve the opaque managed selection in the task fingerprint.
+        # The existing structured Q/A dispatch resolves the exact native
+        # credential and claims under this project/request identity.
+        memory_guard.require_capacity()
+        body = body.model_copy(update={"path": native.path})
+        registered = None
+    elif registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -1364,22 +1382,27 @@ async def research_qa_answer(body: ResearchQARequest, request: Request):
     # A collaborator must never attach to another creator's paid task by
     # replaying its request ID, even if both share the sponsored provider.
     creator = project_collaboration.collaborator_identity(body.path) or ""
+    if native is not None and not creator:
+        raise ProjectError("Verified Q/A creator is required.")
     fingerprint = (body.expected_project_id, body.expected_binding, body.question, creator)
     entry = _research_qa_tasks.get(key)
     if entry is not None and entry[0] != fingerprint:
         raise ProjectError("Q/A request identifier is in use with different request parameters")
     task = entry[1] if entry is not None else None
     if task is None:
-        task = asyncio.create_task(
-            research_qa.answer(
-                body.path,
-                body.question,
-                body.expected_project_id,
-                body.expected_binding,
-                body.request_id,
-                **kwargs,
+        # create_task copies the scoped selection. Reset it immediately in
+        # the HTTP waiter; the shielded answer owns it through publication.
+        with use_native_selection(native) if native is not None else nullcontext():
+            task = asyncio.create_task(
+                research_qa.answer(
+                    body.path,
+                    body.question,
+                    body.expected_project_id,
+                    body.expected_binding,
+                    body.request_id,
+                    **kwargs,
+                )
             )
-        )
         memory_guard.track_task(task)
         _research_qa_tasks[key] = (fingerprint, task)
         task.add_done_callback(
