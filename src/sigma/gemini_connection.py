@@ -65,16 +65,18 @@ class GeminiConnectionError(RuntimeError):
         self.diagnostic = diagnostic
 
 
-def _fail(
-    code: str, message: str, diagnostic: str | None = None
-) -> GeminiConnectionError:
+def _fail(code: str, message: str, diagnostic: str | None = None) -> GeminiConnectionError:
     return GeminiConnectionError(code, message, diagnostic)
 
 
 def _google_stage(url: str, data: dict[str, str] | None) -> str:
     # Fixed labels only. Never log URLs, request bodies, tokens, or identities.
     if url == _TOKEN:
-        return "token refresh" if (data or {}).get("grant_type") == "refresh_token" else "token exchange"
+        return (
+            "token refresh"
+            if (data or {}).get("grant_type") == "refresh_token"
+            else "token exchange"
+        )
     if url == _JWKS:
         return "identity signing keys"
     if url == _USERINFO:
@@ -418,7 +420,9 @@ class GeminiService:
         except (httpx.HTTPError, TimeoutError):
             diagnostic = f"{_google_stage(url, data)}: transport failure"
             _log.warning("Gemini connection: %s", diagnostic)
-            raise _fail("temporary", "Google Cloud is temporarily unavailable.", diagnostic) from None
+            raise _fail(
+                "temporary", "Google Cloud is temporarily unavailable.", diagnostic
+            ) from None
         try:
             value = json.loads(raw)
             if not isinstance(value, dict):

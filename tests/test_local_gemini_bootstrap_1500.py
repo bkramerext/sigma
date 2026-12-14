@@ -170,6 +170,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             api._compose_local_provider_registration(migrated)
             self.assertFalse(getattr(migrated.state, "provider_registration_enabled", False))
             self.assertIsNone(getattr(migrated.state, "provider_registration", None))
+            assert cfg.database is not None
             self.assertFalse((cfg.database.parent / "provider-registration").exists())
             # A valid configuration is not execution activation. This test is
             # the explicit diagnostic opt-in, never an automatic fallback.
