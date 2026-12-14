@@ -11,7 +11,7 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -191,6 +191,65 @@ def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: Prov
     return result
 
 
+async def initialize_verified_sponsored_default(
+    store: ProviderSettings, fence: SnapshotFence, session: VerifiedSession
+) -> None:
+    """Materialize only a pristine, independently verified Sponsored default.
+
+    This is a one-time server selection CAS, not fallback on failure. Never
+    replace an explicit choice, browse-only/None, or unresolved legacy intent.
+    A default connection still requires its own reviewed model preference.
+    """
+    if not store.explicit_only:
+        raise ValueError("Managed default requires explicit selection storage.")
+
+    def pristine(snapshot: ProviderSnapshot) -> bool:
+        saved = store.initialize(session.owner, legacy_explicit_kind=snapshot.legacy_explicit_kind)
+        return (
+            saved.revision == "1"
+            and saved.requested is None
+            and saved.unresolved_legacy is None
+            and not saved.last_selected
+            and saved.model_selection_enabled
+            and snapshot.legacy_explicit_kind is None
+        )
+
+    async with fence(session, None) as snapshot:
+        _check(session, snapshot)
+        if not pristine(snapshot):
+            return
+        sponsors = [
+            identifier
+            for identifier, kind in _authorized(snapshot).items()
+            if kind == "chatgpt_sponsored"
+        ]
+    if len(sponsors) != 1:
+        return
+    connection_id = sponsors[0]
+    async with fence(session, connection_id) as snapshot:
+        _check(session, snapshot, connection_id)
+        authorized = _authorized(snapshot)
+        if (
+            not pristine(snapshot)
+            or authorized.get(connection_id) != "chatgpt_sponsored"
+            or snapshot.scope is None
+            or snapshot.scope.family != "openai"
+            or snapshot.transport_mode not in ("chatgpt", "api_key")
+        ):
+            return
+        # Store CAS is authoritative even if a concurrent explicit choice
+        # arrived between the two verified snapshots. Never retry a stale CAS.
+        store.mutate(
+            session.owner,
+            session.generation,
+            str(uuid4()),
+            action="select",
+            expected_revision="1",
+            connection_id=connection_id,
+            verified_connections=authorized,
+        )
+
+
 @dataclass(frozen=True)
 class SelectedProvider:
     connection_id: str
@@ -273,6 +332,7 @@ def make_provider_router(
     fence: SnapshotFence | None = None,
     *,
     request_fence: Callable[[Request, VerifiedSession], SnapshotFence] | None = None,
+    managed_sponsored_default: bool = False,
 ) -> APIRouter:
     if (fence is None) == (request_fence is None):
         raise ValueError("Exactly one trusted snapshot fence source is required.")
@@ -288,7 +348,10 @@ def make_provider_router(
     async def inventory(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
         session = _verified(request)
-        async with for_request(request, session)(session, None) as snapshot:
+        request_snapshot = for_request(request, session)
+        if managed_sponsored_default:
+            await initialize_verified_sponsored_default(store, request_snapshot, session)
+        async with request_snapshot(session, None) as snapshot:
             _check(session, snapshot)
             result = _inventory(store, session, snapshot)
             if getattr(request.app.state, "provider_registration_enabled", False) is True:
