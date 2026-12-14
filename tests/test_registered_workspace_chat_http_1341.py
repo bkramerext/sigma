@@ -42,6 +42,41 @@ from sigma.provider_workspace_operations import WorkspaceOperation, workspace_sc
 
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
+    def test_minimal_thinking_can_reach_provider_specific_validation(self):
+        common = {
+            "model": "gemini-3.5-flash",
+            "reasoning_effort": "minimal",
+            "operation_id": str(uuid4()),
+            "expected_binding": "fixture",
+        }
+        conversation = str(uuid4())
+        messages = [
+            {"speaker": "human", "text": "Question"},
+            {"speaker": "ai_1", "text": "Answer"},
+        ]
+        for cls, extra in (
+            (
+                api.ChatTurnRequest,
+                {"conversation_id": conversation, "speaker": "ai_2", "messages": messages},
+            ),
+            (
+                api.ChatSupervisorRequest,
+                {
+                    "conversation_id": conversation,
+                    "messages": messages,
+                    "research_objective": "Question",
+                },
+            ),
+            (api.LeanAnalysisRequest, {"declaration": "Nat.add_comm"}),
+        ):
+            with self.subTest(schema=cls.__name__):
+                parsed = cls.model_validate({**common, **extra})
+                self.assertEqual(parsed.reasoning_effort, "minimal")
+                # Syntax does not grant a model/effort pair. The authenticated
+                # selected catalog is still checked at the actual ingress.
+                with self.assertRaises(ValueError):
+                    cls.model_validate({**common, **extra, "reasoning_effort": "invalid"})
+
     async def test_native_workspace_turn_supervisor_and_lean_replay(self):
         await self._exercise_workspace(ordinary=False)
 

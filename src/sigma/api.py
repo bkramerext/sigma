@@ -4830,7 +4830,7 @@ class ChatTurnRequest(BaseModel):
     speaker: Literal["ai_1", "ai_2"]
     messages: list[ChatMessageRequest] = Field(min_length=1, max_length=chat.MAX_MESSAGES)
     model: str = Field(min_length=1, max_length=100)
-    reasoning_effort: Literal["low", "medium", "high", "xhigh"]
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"]
     research_objective: str = ""
 
 
@@ -4846,7 +4846,7 @@ class ChatSupervisorRequest(BaseModel):
     )
     messages: list[ChatMessageRequest] = Field(min_length=2, max_length=chat.MAX_MESSAGES)
     model: str = Field(min_length=1, max_length=100)
-    reasoning_effort: Literal["low", "medium", "high", "xhigh"]
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"]
     research_objective: str = Field(min_length=1, max_length=10000)
     milestone_latched: bool = False
 
@@ -5044,7 +5044,7 @@ class LeanAnalysisRequest(BaseModel):
     include_guide: bool = True
     include_announcement: bool = True
     model: str = Field(min_length=1, max_length=100)
-    reasoning_effort: Literal["low", "medium", "high", "xhigh"]
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"]
     objective: str = Field(
         default="Explain this declaration and its precise mathematical role "
         "in an expository reconstruction of Alpöge's announced RH proof.",

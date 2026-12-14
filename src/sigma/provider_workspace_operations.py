@@ -210,8 +210,15 @@ def start_workspace(
     workspace = verified_workspace(browser)
     if workspace.workspace_id != operation.workspace_id or selected.scope.owner != browser.owner:
         raise ProjectError("Workspace operation authority changed.")
-    if selected.kind not in ("chatgpt_sponsored", "gemini"):
-        raise ProjectError("Workspace Personal grant unavailable.")
+    funding = {
+        "chatgpt": "personal",
+        "chatgpt_sponsored": "sponsored",
+        "gemini": "google_project",
+    }.get(selected.kind)
+    if funding is None:
+        raise ProjectError("Workspace provider grant unavailable.")
+    if funding == "personal" and budget.cost_scope != "metered":
+        raise ProjectError("Subscription dollar liability is unknown.")
     values = budget.auxiliary_budget()
     if (
         type(budget.call_limit) is not int
@@ -236,7 +243,6 @@ def start_workspace(
         values,
         resource_fence,
     )
-    funding = "google_project" if selected.kind == "gemini" else "sponsored"
     with role_fence(browser) as live:
         locked_job_quota(live, browser.owner, funding)
         with cloud_research._transaction() as db:
@@ -481,19 +487,33 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
     ).hexdigest()
     if digest != row["receipt_digest"]:
         raise ProjectError("Workspace settlement receipt digest changed.")
-    tariff = _read_tariff(row["tariff"])
-    if tariff is None:
-        raise ProjectError("Workspace settlement tariff unavailable.")
-    measured = receipt_usage_cost(tariff, binding, settled)
-    if (
-        measured is None
-        or saved["cost_limit_units"] is None
-        or row["charged_units"] != _units(measured)
-        or row["held_units"]
-        != _units(maximum_liability(tariff, row["input_bound"], row["output_bound"]))
-        or not 0 <= row["charged_units"] <= row["held_units"] <= saved["cost_limit_units"]
-    ):
-        raise ProjectError("Workspace settlement liability changed.")
+    if binding.funding == "personal":
+        # Subscription usage has observed tokens but no dollar tariff. A
+        # metered-only cap excludes that unknown monetary amount, exactly as
+        # in the registered research settlement proof.
+        if (
+            saved["cost_scope"] != "metered"
+            or row["tariff"] is not None
+            or row["charged_units"] is not None
+            or row["held_units"] is not None
+        ):
+            raise ProjectError("Workspace subscription liability changed.")
+    else:
+        tariff = _read_tariff(row["tariff"])
+        if tariff is None:
+            raise ProjectError("Workspace settlement tariff unavailable.")
+        measured = receipt_usage_cost(tariff, binding, settled)
+        if (
+            measured is None
+            or saved["cost_limit_units"] is None
+            or type(row["charged_units"]) is not int
+            or type(row["held_units"]) is not int
+            or row["charged_units"] != _units(measured)
+            or row["held_units"]
+            != _units(maximum_liability(tariff, row["input_bound"], row["output_bound"]))
+            or not 0 <= row["charged_units"] <= row["held_units"] <= saved["cost_limit_units"]
+        ):
+            raise ProjectError("Workspace settlement liability changed.")
     calls = db.execute(
         "SELECT call_id,workspace_id,session_id,status,input_tokens,output_tokens,token_reservation,"
         "amount_usd,maximum_liability_usd FROM calls WHERE session_id=?",

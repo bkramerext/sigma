@@ -206,13 +206,14 @@ class RouteResolver:
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
         if selected.kind == "chatgpt" and (
-            is_workspace_scope(project_id)
-            or self.personal_source is None
+            self.personal_source is None
             or not self.personal_source.verifies_scope(
                 selected.scope, project_id, selected.model, selected.effort
             )
         ):
-            raise projects.ProjectError("No verified Personal project output-bound evidence.")
+            # A tagged workspace scope needs its own verified observation.
+            # A grant for any individual project is not transferable.
+            raise projects.ProjectError("No verified Personal scope output-bound evidence.")
         if (
             selected.kind == "gemini"
             and not self.bounded_vertex_admission
