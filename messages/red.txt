@@ -102,3 +102,8 @@ POKE | R | NOW
 Continue fix/1532-red-release at b5f17d4b (or newer own head). Actual ninth SIGMA Part4 151984661709: api.py:6580–6582 three possibly unbound native port variables. Fix exact typed initialization/preflight without changing release readiness or native-only behavior; do not touch G conversion hunks. Existing startup acceptance already received. Return exact successor, then PARK.
 No paid calls, discretionary CI, main merge, new architecture or Lean. Report exact head on #1535.
 POKE | R | NOW
+
+## Directive 2026-12-14/31 — TENTH CANDIDATE CLOSURE
+Tenth integrated d960e7bc35dc6d99ad4104a749c66e09e5e90001 is on draft #1535, automatic CI underway. In parallel prepare the minimal ordinary release activation patch on isolated fix/1532-red-activation-final from exact tenth, but DO NOT push activation into integration or claim readiness. Assess actual readiness evidence and native_chat_only projection, identify exact code change and any specific existing-feature failure, prepare only conditional candidate for review. No new architecture; if required actual gate evidence pending, report precise condition and PARK. Do not invent further work.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | R | NOW
