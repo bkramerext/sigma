@@ -1114,7 +1114,7 @@ with sync_playwright() as playwright:
             options.get_by_role("option", name="None", exact=True).click()
         assert stale_pause.value.status == 409, stale_pause.value.text()
         expect(dialog.get_by_role("alert")).to_have_count(1)
-        expect(dialog.get_by_role("alert")).to_have_text(
+        expect(dialog.get_by_role("alert").locator("p")).to_have_text(
             "Selection was rejected. Close and reopen to refresh saved settings."
         )
         expect(provider).to_be_disabled()
