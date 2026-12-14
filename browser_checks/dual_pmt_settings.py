@@ -93,13 +93,17 @@ def main():
             open_dialog()
             assert_master_controls(primary, secondary, master, enabled=True)
             visible_pair(start.primary)
+            expect(swap_primary).to_be_disabled()
             secondary.click()
             expect(secondary).to_have_attribute("aria-selected", "true")
             assert_secondary_controls(dialog, master, swap_secondary)
+            expect(swap_secondary).to_be_disabled()
             expect(provider).to_have_attribute("data-value", "none")
             assert fixture.inventory()["secondary"]["configured"] is False
             assert fixture.role_connection("secondary") == SPONSORED
             assert not fixture.mutations
+            assert_unchanged(start, fixture.readback())
+            assert not fixture.receipts
 
             # Configure Secondary independently on the same connection.
             select(provider, "chatgpt_sponsored")
