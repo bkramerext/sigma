@@ -28,6 +28,11 @@ _MAX_OWNER_RECEIPTS = 4096
 PMTSlot = Literal["primary", "secondary"]
 
 
+class SecondaryUnconfiguredError(ValueError):
+    """Raised when a swap is requested without a configured Secondary slot."""
+
+
+
 @dataclass(frozen=True)
 class SavedSelection:
     revision: str
@@ -638,6 +643,10 @@ class ProviderSettings:
                 raise RuntimeError("Provider operation receipt capacity reached.")
             primary = self._selection(db, owner, "primary")
             secondary = self._selection(db, owner, "secondary")
+            # This operator-prohibited case is not a rejected mutation: it
+            # must leave no state change, revision bump, or durable receipt.
+            if secondary.requested is None:
+                raise SecondaryUnconfiguredError("Secondary is unconfigured.")
             first = self._preference(db, owner, primary_connection_id, "primary")
             second = self._preference(db, owner, secondary_connection_id, "secondary")
             error = None

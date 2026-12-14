@@ -413,6 +413,38 @@ class DualPMTSettingsTests(unittest.TestCase):
             "verified_connections": self.connections,
         }
 
+    def test_swap_rejects_unconfigured_secondary_without_receipt_or_mutation(self):
+        self.select("first", "s")
+        self.save("primary-model", "s", "sol", "high")
+        before_primary = self.store.selection("owner")
+        before_secondary = self.store.selection("owner", slot="secondary")
+        args = {
+            "expected_revision": before_primary.revision,
+            "primary_connection_id": "s",
+            "secondary_connection_id": "g",
+            "primary_preference_revision": self.store.preference("owner", "s").revision,
+            "secondary_preference_revision": self.store.preference(
+                "owner", "g", slot="secondary"
+            ).revision,
+            "verified_connections": self.connections,
+        }
+        with self.assertRaises(SecondaryUnconfiguredError):
+            self.store.swap("owner", "session", "swap-unconfigured", **args)
+        self.assertEqual(self.store.selection("owner"), before_primary)
+        self.assertEqual(self.store.selection("owner", slot="secondary"), before_secondary)
+        self.assertEqual(
+            self.store.operation_status("owner", "other", "swap-unconfigured")["status"],
+            "unknown",
+        )
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_mutations WHERE owner=? AND operation_id=?",
+                    ("owner", "swap-unconfigured"),
+                ).fetchone()[0],
+                0,
+            )
+
     def test_same_connection_independent_pairs_and_atomic_swap(self):
         self.assertEqual(self.select("first", "g")["status"], "applied")
         self.assertEqual(self.save("primary-model", "g", "neon", "high")["status"], "applied")
