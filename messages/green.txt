@@ -53,3 +53,8 @@ POKE | G | NOW
 Second candidate c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2 includes your geometry fixture + independently reviewed inventory guard. Review actual automatic UI/browser results when available. If failure, branch fix/1532-green-final from exact candidate and correct concrete owned issue. Otherwise PARK; no speculative UI work.
 Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/18 — FINAL CI AND NATIVE RECEIPT REVIEW
+b448c47f received. Scrollbar layout viewport correction awaits combined CI. Review coordinator d8ba30f1 mandatory network-isolated unittest registration for five 1532 modules (read-only), verify no browser/pilot inventory regression. If no concrete work, remain PARKED; do not modify approved UI or speculative fixtures. Next actual mock CI determines further work.
+Prior scope and authorization persist. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | G | NOW
