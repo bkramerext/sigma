@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from sigma.inference_adapter import (
@@ -22,10 +23,12 @@ from sigma.inference_adapter import (
     openai_usage,
     prepare_openai,
 )
+from sigma import api
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_pmt import PMT, format_pmt, pmt_for_binding, role_slot
 from sigma.provider_pricing import reviewed_openai_bounds
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, binding_for
 from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
@@ -309,3 +312,45 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         )
         self.preference("primary", self.connection, "gpt-6-astra", "high")
         self.assertEqual(format_pmt(pmt_for_binding(observation.binding)), "ChatGPT:Luna:Medium")
+
+    async def test_paper_auxiliary_preflight_uses_effective_task_not_scoring(self):
+        async def selection(project_id, path, *, task=None):
+            self.assertEqual((project_id, path), ("project", "project.sigma"))
+            return await self.resolve(task=task)
+
+        resolver = Mock()
+        resolver.selection = AsyncMock(side_effect=selection)
+        registration = Mock()
+        registration._resolver.return_value = resolver
+        budget = ExecutionBudget(
+            1, 100_000, Decimal("5"), "all_provider", Limits(30, 100_000, 100_000, 4000)
+        )
+        for task in ("paper_eli5", "paper_preview_markdown", None):
+            admitted = ProviderRegistration.paper_auxiliary(
+                registration, self.browser, budget, task=task
+            )
+            _, config = await admitted.preflight(
+                "project", "project.sigma", self.connection
+            )
+            self.assertEqual(
+                (config["model"], config["reasoning_effort"]),
+                ("gpt-6-luna", "medium") if task else ("gpt-6.1-sol", "high"),
+            )
+            selection_result = await api._registered_research_selection(
+                registration, self.browser, "project", "project.sigma", task=task
+            )
+            self.assertEqual(selection_result.model, config["model"])
+            self.assertEqual(selection_result.effort, config["reasoning_effort"])
+
+        self.assertFalse(
+            _matches_conversion_preferences(
+                {
+                    "provenance": {
+                        "provider": "openai",
+                        "model": "gpt-6-luna",
+                        "reasoning_effort": "medium",
+                    }
+                },
+                {},
+            )
+        )
