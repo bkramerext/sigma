@@ -283,8 +283,8 @@ class NativeChatLaunch:
     model: str
     effort: str
     sponsored: bool
-    claim: Callable[[dict[str, Any], int], Awaitable[cloud_research.ProviderAttempt | None]] = (
-        field(repr=False)
+    claim: Callable[[dict[str, Any], int], Awaitable[cloud_research.ProviderAttempt]] = field(
+        repr=False
     )
 
 
@@ -748,6 +748,9 @@ async def respond(
                     attempt is None
                     or attempt.native_claim is None
                     or attempt.model != model
+                    or attempt.native_funding != (
+                        "sponsored" if native_launch.sponsored else "personal"
+                    )
                     or attempt.dispatched
                     or attempt.settled
                 ):
