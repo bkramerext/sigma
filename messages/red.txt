@@ -188,3 +188,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/48 — CURRENT HEAD
 Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad integrated your a66bda2 fix. Fresh Ruff check failed: inspect exact current Ruff run/job and enumerate remaining diagnostics; fix only disjoint session/test issues; assign C-owned imports to C, M-owned paper to M, G-owned router to G. Publish exact patch if needed, no blanket formatter across overlapping files. CI current head, not prior.
 POKE | R | NOW
+
+## Directive 2026-12-14/49 — FINISH #1538
+Current PR head 9ff1b0954c7064b4cd1a378c8798cf03f83318c1. Ruff failure still present in prior 7093 head (15 lint/23 format). Inspect CURRENT run 49407908750 when complete and make disjoint Ruff corrections only, avoid C api/provider/native paper and M papers. Coordinate exact diagnostic-to-owner ledger with G. If no disjoint fixes, park with evidence. Do not run broad autoformatter on other workers' files.
+POKE | R | NOW
