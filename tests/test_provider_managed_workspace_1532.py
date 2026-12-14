@@ -862,9 +862,18 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         credential = AuthContext(
             mode="chatgpt", status="connected", token="fixture", identity="actual-native-identity"
         )
-        workspace = object()
+        workspace = SimpleNamespace(workspace_id="workspace")
         live = object()
-        sponsored_attempt = cloud_research.ProviderAttempt("job", "call", model)
+        sponsored_attempt = cloud_research.ProviderAttempt(
+            "job",
+            "call",
+            model,
+            native_funding="sponsored",
+            native_project_claim=cloud_research.NativeProjectClaimIdentity(
+                "job", "call", workspace.workspace_id, browser.owner, "project", "fixture",
+                "epoch", "a" * 64, 100, 100, False,
+            ),
+        )
         claim = Mock(side_effect=[None, sponsored_attempt])
         application = FastAPI()
         application.exception_handlers.update(api.app.exception_handlers)
