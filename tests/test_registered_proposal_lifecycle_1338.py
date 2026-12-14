@@ -5,10 +5,10 @@ import hashlib
 import json
 import os
 import unittest
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -29,7 +29,14 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
+from sigma.provider_managed_legacy import (
+    NativeLegacySelection,
+    current_native_selection,
+    use_native_selection,
+)
+from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_router import SelectedProvider
 from sigma.provider_resolver import RouteResolver
 
 
@@ -118,6 +125,126 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             else:
                 self.assertIsNone(row["charged_units"])
                 self.assertTrue(any(item["state"] == "unknown" for item in receipts))
+
+    async def test_native_preview_preserves_logical_marker_and_replay(self):
+        path, project_id = self.view.path, self.view.project.id
+        operation = str(uuid4())
+        selected = Mock(spec=SelectedProvider)
+        selected.model = "gpt-6.1-sol"
+        selected.effort = "high"
+        selected.kind = "chatgpt"
+        selected.connection_id = "fixture-native-personal"
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "identity": "fixture-native-identity",
+            "token": "fixture-native-token",
+        }
+        claims, sends = [], []
+        response = self.receipt().json()
+        response["output"][0]["content"][0]["text"] = json.dumps(
+            {"markdown": "## Independent boundary test"}
+        )
+
+        def original_claim(live, selection, candidate_project, candidate_path, wire, estimate):
+            self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            self.assertIs(selection, selected)
+            self.assertEqual(wire["model"], selected.model)
+            self.assertEqual(wire["reasoning"], {"effort": selected.effort})
+            self.assertTrue(wire["stream"])
+            self.assertNotIn("max_output_tokens", wire)
+            self.assertEqual(estimate, 8000)
+            claims.append(wire)
+            return None  # Personal has no Sponsored reservation.
+
+        @asynccontextmanager
+        async def lifecycle(candidate_path, candidate_project, request_id, owner):
+            self.assertEqual((candidate_path, candidate_project), (path, project_id))
+            self.assertEqual(request_id, operation)
+            native = NativeLegacySelection(
+                self.registration,
+                self.browser,
+                selected,
+                project_id,
+                path,
+                execution=ExecutionIdentity("preview", operation),
+                claim_port=original_claim,
+            )
+            with use_native_selection(native):
+                yield None
+
+        async def resolve():
+            self.assertIsNotNone(current_native_selection())
+            return credential
+
+        async def claim(scoped, binding, candidate_project, candidate_path, wire, estimate):
+            self.assertEqual(binding, credential)
+            self.assertEqual(scoped.execution, ExecutionIdentity("preview", operation))
+            self.assertEqual(
+                proposals.inference_status(path, project_id, operation)["status"],
+                "dispatched",
+            )
+            assert scoped.claim_port is not None
+            with projects.project_read_lock(path):
+                return scoped.claim_port(
+                    Mock(), selected, candidate_project, candidate_path, wire, estimate
+                )
+
+        async def handler(request):
+            self.assertEqual(len(claims), 1)
+            self.assertEqual(json.loads(request.content), claims[0])
+            sends.append(request)
+            return httpx.Response(200, json=response)
+
+        client = httpx.AsyncClient
+        with (
+            patch.object(proposals, "auth_context", side_effect=resolve),
+            patch.object(
+                proposals,
+                "configuration",
+                return_value={
+                    "model": selected.model,
+                    "reasoning_effort": selected.effort,
+                    "available": True,
+                },
+            ),
+            patch.object(
+                NativeLegacySelection, "claim_project_attempt", autospec=True, side_effect=claim
+            ),
+            patch.object(proposals, "completed", return_value=response),
+            patch.object(
+                proposals.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+            patch(
+                "sigma.model_dispatch.private_response_if_selected",
+                side_effect=AssertionError("Ambient worker fallback"),
+            ),
+            patch.object(
+                cloud_research,
+                "start_provider_attempt",
+                side_effect=AssertionError("Ambient billing fallback"),
+            ),
+        ):
+            accepted = await proposals.run_admitted_preview(
+                path, project_id, operation, "", suggestion_only=True, lifecycle=lifecycle
+            )
+            replay = await proposals.run_admitted_preview(
+                path,
+                project_id,
+                operation,
+                "",
+                suggestion_only=True,
+                lifecycle=self.forbidden_lifecycle,
+            )
+        self.assertEqual(replay, accepted)
+        self.assertEqual(accepted["markdown"], "## Independent boundary test")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(len(claims), 1)
+        self.assertIsNone(current_native_selection())
 
     async def test_registered_candidate_recovery_and_replay(self):
         await self.select()

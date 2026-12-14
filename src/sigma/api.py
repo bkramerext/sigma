@@ -192,6 +192,8 @@ async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
 # explicit connector opt-in after checking real identity, configuration and
 # server-owned funding. Unsupported transports still fail at admission.
 _PROVIDER_RELEASE_READY = False
+# Source-owned release gate: enable only after integrated existing-feature acceptance.
+_MANAGED_LOCAL_RELEASE_READY = False
 
 
 def _prepare_provider_registration(
@@ -316,7 +318,9 @@ async def _managed_native_project_authority(
     path: str,
     project_id: str,
     expected_binding: str | None,
-    kind: Literal["session", "paper", "score", "eli5", "preview"],
+    kind: Literal[
+        "session", "paper", "score", "eli5", "preview", "research_qa", "proposal", "agentic"
+    ],
     run_id: str,
 ) -> "NativeLegacySelection | None":
     """Select the existing native project handler without changing legacy settings."""
@@ -1313,9 +1317,27 @@ def research_qa_list(path: str):
 
 @app.post("/api/projects/research-qa", dependencies=[Depends(_legacy_model_admission)])
 async def research_qa_answer(body: ResearchQARequest, request: Request):
+    from sigma.provider_managed_legacy import use_native_selection
+
     registered = _provider_execution_context(request)
+    native = await _managed_native_project_authority(
+        request,
+        registered,
+        path=body.path,
+        project_id=body.expected_project_id,
+        expected_binding=body.expected_binding,
+        kind="research_qa",
+        run_id=body.request_id,
+    )
     kwargs: dict[str, Any] = {}
-    if registered is None:
+    if native is not None:
+        # Preserve the opaque managed selection in the task fingerprint.
+        # The existing structured Q/A dispatch resolves the exact native
+        # credential and claims under this project/request identity.
+        memory_guard.require_capacity()
+        body = body.model_copy(update={"path": native.path})
+        registered = None
+    elif registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -1364,22 +1386,27 @@ async def research_qa_answer(body: ResearchQARequest, request: Request):
     # A collaborator must never attach to another creator's paid task by
     # replaying its request ID, even if both share the sponsored provider.
     creator = project_collaboration.collaborator_identity(body.path) or ""
+    if native is not None and not creator:
+        raise ProjectError("Verified Q/A creator is required.")
     fingerprint = (body.expected_project_id, body.expected_binding, body.question, creator)
     entry = _research_qa_tasks.get(key)
     if entry is not None and entry[0] != fingerprint:
         raise ProjectError("Q/A request identifier is in use with different request parameters")
     task = entry[1] if entry is not None else None
     if task is None:
-        task = asyncio.create_task(
-            research_qa.answer(
-                body.path,
-                body.question,
-                body.expected_project_id,
-                body.expected_binding,
-                body.request_id,
-                **kwargs,
+        # create_task copies the scoped selection. Reset it immediately in
+        # the HTTP waiter; the shielded answer owns it through publication.
+        with use_native_selection(native) if native is not None else nullcontext():
+            task = asyncio.create_task(
+                research_qa.answer(
+                    body.path,
+                    body.question,
+                    body.expected_project_id,
+                    body.expected_binding,
+                    body.request_id,
+                    **kwargs,
+                )
             )
-        )
         memory_guard.track_task(task)
         _research_qa_tasks[key] = (fingerprint, task)
         task.add_done_callback(
@@ -4001,6 +4028,23 @@ async def _registered_proposal_preview(
 
     @asynccontextmanager
     async def lifecycle(path: str, project_id: str, operation: str, owner: str):
+        from sigma.provider_managed_legacy import use_native_selection
+
+        native = await _managed_native_project_authority(
+            request,
+            (registration, browser),
+            path=path,
+            project_id=project_id,
+            expected_binding=body.expected_binding,
+            kind="preview",
+            run_id=operation,
+        )
+        if native is not None:
+            if body.expected_mode != _registered_expected_mode(native.selected):
+                raise ProjectError("AI account or billing mode changed before admission.")
+            with use_native_selection(native):
+                yield None
+            return
         selection = await _registered_research_selection(registration, browser, project_id, path)
         if (
             selection.connection_id != body.expected_binding
@@ -4095,6 +4139,24 @@ async def strategy_inference_view(body: ProposalRequest, request: Request):
             # The domain calls this only for a new reserved logical mutation.
             # Terminal replay and accepted candidate recovery need neither a
             # current selection nor a new funded job.
+            from sigma.provider_managed_legacy import use_native_selection
+
+            native = await _managed_native_project_authority(
+                request,
+                registered,
+                path=path,
+                project_id=project_id,
+                expected_binding=body.expected_binding,
+                kind="proposal",
+                run_id=operation,
+            )
+            if native is not None:
+                if body.expected_mode != _registered_expected_mode(native.selected):
+                    raise ProjectError("AI account or billing mode changed before admission.")
+                memory_guard.require_capacity()
+                with use_native_selection(native):
+                    yield None
+                return
             selection = await _registered_research_selection(
                 registration, browser, project_id, path
             )
@@ -4248,6 +4310,32 @@ async def proposal_config(
             raise ProjectError("Registered AI configuration requires a project.")
         registration, browser = registered
         view = await run_in_threadpool(inspect_project, path)
+        if getattr(registration, "managed_local_candidate", False) is True:
+            selected = await registration.managed_launch_selection(browser)
+            if registration.managed_launch_route(selected) != "registered":
+                # Eligibility is not execution or a hard output bound. Do not
+                # expose the native credential identity to the browser.
+                available = request is not None and callable(
+                    getattr(request.app.state, "managed_legacy_project_claim", None)
+                )
+                available = available and purpose != "markdown"
+                return {
+                    "provider": selected.family,
+                    "mode": _registered_expected_mode(selected),
+                    "binding": selected.connection_id,
+                    "project_id": view.project.id,
+                    "model": selected.model,
+                    "reasoning_effort": selected.effort,
+                    "available": available,
+                    "message": (
+                        "Selected native model is eligible; execution requires its original allowance."
+                        if available
+                        else "Native execution for this purpose is not available."
+                    ),
+                    "connection": {"status": "connected", "guidance": "Verified selection."},
+                    "timeout_seconds": proposals.TIMEOUT_SECONDS,
+                    "max_context_characters": proposals.MAX_CONTEXT,
+                }
         selected = await _registered_research_selection(
             registration, browser, view.project.id, view.path
         )
@@ -4360,10 +4448,35 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
     from starlette.types import Send
 
     from sigma.agentic import AgenticRunScope
+    from sigma.provider_managed_legacy import use_native_selection
 
     registered = _provider_execution_context(request)
     run_scope: AgenticRunScope | None = None
-    if registered is None:
+    native = None
+    if registered is not None:
+        if not body.expected_project_id or not body.expected_binding:
+            raise ProjectError(
+                "Strategy generation requires the current project and AI connection."
+            )
+        # This server-owned identifier is the actual agentic evidence/run ID,
+        # not a separate synthetic allowance job identity.
+        native = await _managed_native_project_authority(
+            request,
+            registered,
+            path=body.path,
+            project_id=body.expected_project_id,
+            expected_binding=body.expected_binding,
+            kind="agentic",
+            run_id=uuid4().hex,
+        )
+    if native is not None:
+        if body.expected_mode is not None and body.expected_mode != _registered_expected_mode(
+            native.selected
+        ):
+            raise ProjectError("AI account or billing mode changed before admission.")
+        memory_guard.require_capacity()
+        body = body.model_copy(update={"path": native.path})
+    elif registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
@@ -4416,19 +4529,20 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
         run_scope = funded_run
 
     async def stream():
-        events = agentic_events(
-            body.path,
-            body.seed,
-            body.expected_binding,
-            body.expected_project_id,
-            admitted_run_scope=run_scope,
-        )
-        try:
-            async for event in events:
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-        finally:
-            with CancelScope(shield=True):
-                await events.aclose()
+        with use_native_selection(native) if native is not None else nullcontext():
+            events = agentic_events(
+                body.path,
+                body.seed,
+                body.expected_binding,
+                body.expected_project_id,
+                admitted_run_scope=run_scope,
+            )
+            try:
+                async for event in events:
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            finally:
+                with CancelScope(shield=True):
+                    await events.aclose()
 
     iterator = stream()
 
@@ -4469,9 +4583,16 @@ async def text_view_http(request: Request, path: str, scope: str, strategy_id: s
         if registered is not None:
             registration, browser = registered
             view = inspect_project(path)
-            selected = await _registered_research_selection(
-                registration, browser, view.project.id, view.path
-            )
+            if getattr(registration, "managed_local_candidate", False) is True:
+                selected = await registration.managed_launch_selection(browser)
+                if registration.managed_launch_route(selected) == "registered":
+                    selected = await _registered_research_selection(
+                        registration, browser, view.project.id, view.path
+                    )
+            else:
+                selected = await _registered_research_selection(
+                    registration, browser, view.project.id, view.path
+                )
             preferences = {
                 "provider": selected.family,
                 "ai_model": selected.model,
@@ -6356,19 +6477,17 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
 
 
 def _compose_local_provider_registration(application: FastAPI) -> None:
-    """Keep the existing diagnostic opt-in separate from ordinary launch."""
+    """Use approved managed composition on normal launch, not a user flag."""
+    if _MANAGED_LOCAL_RELEASE_READY:
+        _compose_local_provider_candidate(application, managed=True)
+        return
     if os.environ.get("SIGMA_LOCAL_REGISTERED_EXECUTION", "") != "1":
         return
     _compose_local_provider_candidate(application, managed=False)
 
 
 def _compose_managed_local_candidate(application: FastAPI) -> None:
-    """Explicit server-only acceptance composition; not an ordinary startup switch.
-
-    Registered domains use their bounded authority. Native direct subscription
-    chat uses its original allowance/claim and result journal. Other native
-    domains remain unavailable until their independent claim paths are proven.
-    """
+    """Server-only acceptance composition, independent of the release gate."""
     _compose_local_provider_candidate(application, managed=True)
 
 
@@ -6409,6 +6528,23 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
         )
         return
 
+    if managed:
+        from sigma.provider_native_claims import (
+            require_native_session_reservation,
+            reserve_legacy_project_attempt,
+            reserve_native_workspace,
+        )
+
+        if not all(
+            callable(port)
+            for port in (
+                reserve_native_workspace,
+                reserve_legacy_project_attempt,
+                require_native_session_reservation,
+            )
+        ):
+            raise RuntimeError("Managed native execution authority is incomplete.")
+
     def registration_factory(directory: Path) -> ProviderRegistration:
         registration = ProviderRegistration(
             directory,
@@ -6441,9 +6577,9 @@ def _compose_local_provider_candidate(application: FastAPI, *, managed: bool) ->
     # Public UX capability only; never a session or an execution grant.
     application.state.provider_ui_version = 2
     if managed:
-        from sigma.provider_native_claims import reserve_native_workspace
-
         application.state.managed_native_workspace_claim = reserve_native_workspace
+        application.state.managed_legacy_project_claim = reserve_legacy_project_attempt
+        application.state.managed_native_session_reservation = require_native_session_reservation
 
 
 app.include_router(cloud_auth.router)

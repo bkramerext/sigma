@@ -276,8 +276,7 @@ def require_unfunded_native_paper(authority: NativeLegacySelection, run_id: str)
     workspace = verified_workspace(authority.browser)
     with role_fence(authority.browser), cloud_research._transaction() as db:
         table = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='admitted_auxiliary_jobs_v1'"
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_auxiliary_jobs_v1'"
         ).fetchone()
         if (
             table is not None

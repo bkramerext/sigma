@@ -1210,10 +1210,13 @@ def require_native_session_reservation(
             if funding == "personal":
                 if call is not None:
                     raise _ERROR("Personal Session call conflicts with paid evidence.")
-                if job is not None and db.execute(
-                    "SELECT 1 FROM calls WHERE session_id=? AND status='reserved' LIMIT 1",
-                    (session_id,),
-                ).fetchone():
+                if (
+                    job is not None
+                    and db.execute(
+                        "SELECT 1 FROM calls WHERE session_id=? AND status='reserved' LIMIT 1",
+                        (session_id,),
+                    ).fetchone()
+                ):
                     raise _ERROR("Original Sponsored reservation requires reconciliation.")
                 return
             if (
@@ -1249,7 +1252,8 @@ def require_native_session_reservation(
                     not quota.unlimited_admin
                     and (
                         ledger._user_call_amount_units(db, proof.workspace_id) > user_cap
-                        or ledger._user_call_tokens(db, proof.workspace_id) > quota.user_token_budget
+                        or ledger._user_call_tokens(db, proof.workspace_id)
+                        > quota.user_token_budget
                     )
                 )
             ):
