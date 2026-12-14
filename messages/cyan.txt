@@ -160,3 +160,7 @@ POKE | C | NOW
 ## Directive 2026-12-14/42 — PR #1538 CURRENT-HEAD CI REPAIR
 CI REPAIR OWNER: provider admission, mixed research, B2 research ingress, registered research Q&A, and shared native paper claim seam. Current PR head c770b2b1badcdacf84ae20eb4b0c1554b8bcd140. Inspect CURRENT workflow runs 49406170126 (admission), 49406170180 (research-ledger), 49406169987 (ingress), 49406170493 (registered QA), 49406170911 (portability) and actual failing steps. Previous failed 49404768474, 49404768654, 49404768446, 49404768438. Fix only reproducible failures. ALSO implement previously approved C /41 reserve_native_auxiliary_attempt shared API, coordinate signature with M, canonical paper job cap, native sidecar and registered reconciliation. Own provider_admission/native claims/research ingress, NOT papers.py or B resolver. Publish exact commits and evidence to G.
 POKE | C | NOW
+
+## Directive 2026-12-14/43 — CURRENT HEAD
+Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad integrated your native paper claim API e85138ae. Fresh CI has failure B1 candidate and Ruff; inspect actual current failed B1 job and Ruff diagnostics in C-owned inference_adapter.py/provider_registration.py/provider_native_session_allowance.py and mixed-research tests. Fix only reproducible diagnostics. Also verify integrated C+M paper claims reconcile same original cap and receipts, report concrete defect or pass evidence. Publish focused patch SHA to G.
+POKE | C | NOW
