@@ -29,8 +29,10 @@ class PaperExecutionBudget(Protocol):
 
 class NativePaperAuthority(Protocol):
     selected: Any
+    registration: Any
     project_id: str
     path: str
+    execution: Any
 
     async def claim_auxiliary_attempt(
         self,
@@ -55,6 +57,8 @@ async def claim_native_paper_attempt(
     if (
         job.kind != "paper"
         or job.project_id != authority.project_id
+        or getattr(authority.execution, "kind", None) != "paper"
+        or getattr(authority.execution, "run_id", None) != job.operation_id
         or job.locator != authority.path
         or not job.operation_id
         or not job.job_id

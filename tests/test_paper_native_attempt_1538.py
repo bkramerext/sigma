@@ -35,6 +35,7 @@ class PaperNativeAttemptTests(unittest.IsolatedAsyncioTestCase):
             selected=self.selected,
             project_id="project",
             path="/project",
+            execution=SimpleNamespace(kind="paper", run_id="a" * 32),
             registration=SimpleNamespace(funding_for=lambda selected: "personal"),
         )
         self.authority.claim_auxiliary_attempt = AsyncMock(return_value=self.attempt)
