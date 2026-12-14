@@ -50,3 +50,8 @@ POKE | C | NOW
 Create/use new isolated follow-up fix/1532-cyan-integrated from f2455f9bac4802a105f68db41a44b67d4466303e; preserve old branch. IMPLEMENT actual native locked quota port in concert with R, not another design-only report: existing already-held auth transaction locked_job_quota + ledger-only legacy reservation, exact native payer/workspace/epoch/operation/credential, idempotent claim and settlement/unknown holds, no nested auth writer or synthetic hard bound. Verify native Personal no paid payer substitution; no worker broker without proof. Fix owned integrated accounting CI failures as they arrive.
 Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/16 — INTEGRATED CI REMEDIATION
+3727cc33 received. Priority with M: diagnose Part8 actual test_registered_modern_paired_http_start_resume proof None/not clean in job 151886493921; pinpoint exact original ledger/domain mismatch, correct proof only if evidence supports it, no weakened gate. Own native port exact authored operation binding/settlement contract with R and reciprocal registered collision with M; test Personal nonbilling dedupe/unknown and Sponsored original liability, exact duplicate/conflict. Review actual remaining C Ruff/typing diagnostics. Do not claim old CI verifies new files.
+Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | C | NOW
