@@ -562,25 +562,45 @@ class ProviderRegistration:
         resolver = self._resolver(browser)
 
         async def resolve(identity: research_role_scheduler.RoleIdentity):
-            route = await resolver.route(
-                AttemptRequest(
-                    identity.project_id,
-                    identity.path,
-                    identity.session_id,
-                    identity.session_id,
-                    budget.call_limit,
-                    budget.token_limit,
-                    budget.cost_limit,
-                    budget.cost_scope,
-                    ExecutionIdentity("session", identity.session_id),
-                    identity.attempt_id,
-                    cumulative_input_limit=budget.cumulative_input_limit,
-                    slot=role_slot(identity.role),
-                ),
-                require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
-                    identity, binding
-                ),
+            request = AttemptRequest(
+                identity.project_id,
+                identity.path,
+                identity.session_id,
+                identity.session_id,
+                budget.call_limit,
+                budget.token_limit,
+                budget.cost_limit,
+                budget.cost_scope,
+                ExecutionIdentity("session", identity.session_id),
+                identity.attempt_id,
+                cumulative_input_limit=budget.cumulative_input_limit,
+                slot=role_slot(identity.role),
             )
+
+            def require_intent(binding):
+                research_role_scheduler.require_saved_role_intent(identity, binding)
+
+            if self.managed_local_candidate:
+                selected = await self.research_selection(
+                    browser, identity.project_id, identity.path, slot=request.slot
+                )
+                if self.managed_launch_route(selected) != "registered":
+                    from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
+                    from sigma.provider_resolver import binding_for
+
+                    if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
+                        raise projects.ProjectError(
+                            "Native Session cannot prove the requested hard cumulative cap."
+                        )
+                    return research_role_ingress.ResearchRoleRoute(
+                        binding_for(browser, selected, request),
+                        NativeSessionAllowanceAuthority(
+                            browser, self.store, selected, identity.path, budget, require_intent
+                        ),
+                        budget.limits,
+                        native_allowance=True,
+                    )
+            route = await resolver.route(request, require_intent=require_intent)
             return research_role_ingress.ResearchRoleRoute(
                 route.binding,
                 route.authority,
