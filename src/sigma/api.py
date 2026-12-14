@@ -5041,8 +5041,13 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
                 return await registration.managed_workspace_response(
                     browser,
                     selection,
-                    operation_id=operation_id,
-                    conversation_id=str(UUID(body.conversation_id)),
+                    operation=workspace_inference_ingress.operation_intent(
+                        browser,
+                        kind="chat_turn",
+                        operation_id=operation_id,
+                        resource_id=str(UUID(body.conversation_id)),
+                        semantic_input=body.model_dump(),
+                    ),
                     speaker=body.speaker,
                     messages=[item.model_dump() for item in body.messages],
                     research_objective=body.research_objective,
