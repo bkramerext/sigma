@@ -513,7 +513,7 @@ def reserve_intent(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_auxiliary_claims_v1'"
             ).fetchone():
                 native = db.execute(
-                    "SELECT n.state,c.status,c.workspace_id,c.session_id,n.owner,n.project_id,"
+                    "SELECT n.state,c.status,c.workspace_id,c.session_id,n.owner,n.project_id,n.funding,"
                     "n.locator,n.operation_id,n.kind FROM native_auxiliary_claims_v1 n "
                     "LEFT JOIN calls c ON c.call_id=n.call_id "
                     "AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
@@ -525,6 +525,7 @@ def reserve_intent(
                     or row["state"] != "settled"
                     or row["owner"] != binding.owner
                     or row["project_id"] != binding.project
+                    or (policy.cost_scope == "all_provider" and row["funding"] == "personal")
                     or row["locator"] != policy.project_relpath
                     or row["operation_id"] != binding.operation_id
                     or row["kind"] != "paper"
