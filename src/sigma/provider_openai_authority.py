@@ -151,7 +151,7 @@ async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterat
 
 
 def _sponsored_plan_context_from_state(
-    workspace: cloud_workspaces.Workspace, state: Mapping
+    workspace: cloud_workspaces.Workspace, state: dict
 ) -> AuthContext:
     """Read only the operator's currently designated native plan account."""
     email = cloud_sponsor.expected_email()
