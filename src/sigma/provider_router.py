@@ -220,14 +220,18 @@ async def read_selection(
         if not isinstance(connection_id, str):
             raise TypeError("Invalid effective provider connection.")
     async with fence(session, connection_id) as snapshot:
-        inventory = _inventory(store, session, snapshot)
         if (
             snapshot.owner != session.owner
             or snapshot.session_generation != session.generation
-            or inventory["effective_connection_id"] != connection_id
             or snapshot.scope is None
             or snapshot.scope.owner != session.owner
             or snapshot.scope.connection_id != connection_id
+        ):
+            raise ValueError("Provider selection changed.")
+        current = _inventory(store, session, snapshot)
+        if (
+            current["effective_connection_id"] != connection_id
+            or current["revision"] != inventory["revision"]
         ):
             raise ValueError("Provider selection changed.")
         kind = _authorized(snapshot).get(connection_id)
@@ -257,7 +261,7 @@ async def read_selection(
                     preference.model_id,
                     preference.thinking_id,
                     snapshot.scope,
-                    inventory["revision"],
+                    current["revision"],
                     preference.revision,
                     snapshot.transport_mode,
                 )
