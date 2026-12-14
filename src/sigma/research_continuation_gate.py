@@ -3,11 +3,16 @@
 A saved result is not authority to resume or settle its original execution.
 """
 
+from __future__ import annotations
+
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sigma.projects import ProjectError
 from sigma.research_history_lineage import history_origins, root_project_id
+
+if TYPE_CHECKING:
+    from sigma.provider_settlement_proof import OriginalRunProof
 
 _ERROR = "Continuation requires a clean saved research checkpoint."
 
@@ -89,7 +94,9 @@ def _clean_attempt(row: Any) -> bool:
     return True
 
 
-def require_clean_attempt_history(source: dict[str, Any]) -> None:
+def require_clean_attempt_history(
+    source: dict[str, Any], *, report_workspace_id: str | None = None
+) -> OriginalRunProof | None:
     """Called only on an authorized, saved source under the project writer fence."""
     steps = source.get("steps", [])
     reviews = source.get("supervisor_reviews", [])
@@ -139,7 +146,7 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
                 raise ProjectError("Continuation source has unresolved original provider evidence.")
         presence = read_original_job_presence(session_id=root)
         if presence == "absent":
-            return
+            return None
         root_project = root_project_id(source)
         if (
             presence != "present"
@@ -147,11 +154,18 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             or root_project is None
         ):
             raise ProjectError("Continuation source has unresolved original provider evidence.")
-        proof = read_original_rekeyed_run_attempts(session_id=root, project_id=root_project)
+        if report_workspace_id is None:
+            proof = read_original_rekeyed_run_attempts(session_id=root, project_id=root_project)
+        else:
+            # Only the reporting caller supplies an authenticated workspace.
+            # Continuation proof remains independent of current billing.
+            proof = read_original_rekeyed_run_attempts(
+                session_id=root, project_id=root_project, required_workspace_id=report_workspace_id
+            )
     elif "inference_admission_version" not in source:
         if read_original_job_presence(session_id=session_id) != "absent":
             raise ProjectError("Continuation source has unresolved original provider evidence.")
-        return
+        return None
     else:
         if (
             source.get("inference_admission_version") != VERSION
@@ -297,3 +311,4 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             )
     if required_ids != set(physical):
         raise ProjectError("Continuation source is missing original provider attempt evidence.")
+    return proof

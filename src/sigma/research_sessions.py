@@ -7690,12 +7690,76 @@ async def ensure_queued_workers(path: str) -> None:
             _tasks[record["id"]] = asyncio.create_task(_worker(record["id"], path))
 
 
-def get_session(path: str, session_id: str) -> dict[str, Any]:
-    return _public(
-        _advance_mock(record)
-        if (record := _read(path, session_id)).get("simulated")
-        else _recover(record)
+def _authorized_original_settlement(
+    path: str, record: dict[str, Any], browser: BrowserAuthority
+) -> dict[str, Any]:
+    """Read only the accounting proof for an exact authorized saved checkpoint."""
+    from sigma import project_collaboration
+    from sigma.projects import project_read_lock
+    from sigma.provider_lifecycle import role_fence
+    from sigma.provider_workspace_operations import verified_workspace
+    from sigma.research_continuation_gate import require_clean_attempt_history
+    from sigma.research_original_accounting import settlement_projection
+
+    workspace = verified_workspace(browser)
+    with project_read_lock(path) as canonical:
+        view = inspect_project(canonical)
+        current = _read(view.path, record["id"])
+        if current.get("project_id") != view.project.id:
+            raise ProjectError("Research report project identity changed.")
+        with project_collaboration._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                shared = db.execute(
+                    "SELECT 1 FROM shared_projects WHERE path=?", (view.path,)
+                ).fetchone()
+                if shared is not None:
+                    row, _actor = project_collaboration._membership(db, view.path)
+                    if row["project_id"] != view.project.id:
+                        raise ProjectError("Research report project identity changed.")
+                elif not canonical.is_relative_to(workspace.path):
+                    raise ProjectError("Research report workspace identity changed.")
+                with role_fence(browser) as live:
+                    if (
+                        workspace.email is None
+                        or live.principal.email.casefold() != workspace.email.casefold()
+                    ):
+                        raise ProjectError("Research report workspace identity changed.")
+                    if (
+                        current != record
+                        or current.get("simulated")
+                        or current.get("status")
+                        not in {"ended", "completed", "stopped", "paused", "failed"}
+                    ):
+                        return settlement_projection(None)
+                    try:
+                        proof = require_clean_attempt_history(
+                            current, report_workspace_id=workspace.workspace_id
+                        )
+                    except (ProjectError, ValueError, KeyError, TypeError, OSError):
+                        # Unavailable or unresolved original evidence is not
+                        # authority to disclose a charge or release a hold.
+                        return {
+                            **settlement_projection(None),
+                            "basis": "original_evidence_unresolved",
+                        }
+                    return settlement_projection(proof)
+            finally:
+                db.rollback()
+
+
+def get_session(
+    path: str, session_id: str, *, browser: BrowserAuthority | None = None
+) -> dict[str, Any]:
+    record = _read(path, session_id)
+    record = _advance_mock(record) if record.get("simulated") else _recover(record)
+    original = (
+        _authorized_original_settlement(path, record, browser) if browser is not None else None
     )
+    result = _public(record)
+    if original is not None:
+        result["outcome"]["metrics"]["economics"]["original_settlement"] = original
+    return result
 
 
 def _reject_intervention(

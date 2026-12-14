@@ -35,10 +35,14 @@ from sigma.provider_workspace_operations import (
 
 
 async def configuration(
-    registration: ProviderRegistration, browser: BrowserAuthority
+    registration: ProviderRegistration, browser: BrowserAuthority, *, managed_chat: bool = False
 ) -> dict[str, Any]:
     try:
-        selected = await registration.workspace_selection(browser)
+        selected = (
+            await registration.managed_launch_selection(browser)
+            if managed_chat
+            else await registration.workspace_selection(browser)
+        )
         if selected.transport_mode is None:
             raise ProjectError("Selected provider transport is not verified.")
     except ProjectError as exc:
@@ -54,12 +58,20 @@ async def configuration(
             "mode": "",
             "status": "unavailable",
         }
+    native_chat_only = (
+        managed_chat and registration.managed_launch_route(selected) != "registered"
+    )
     return {
         "registered": True,
         "available": True,
+        "native_chat_only": native_chat_only,
         "mode": selected.transport_mode,
         "status": "connected",
-        "message": "Selected provider is eligible; execution requires a server funding grant.",
+        "message": (
+            "Native chat turns only; other native inference domains await reviewed admission."
+            if native_chat_only
+            else "Selected provider is eligible; execution requires a server funding grant."
+        ),
         "binding": selected.connection_id,
         "model": selected.model,
         "models": [

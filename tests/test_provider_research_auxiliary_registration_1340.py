@@ -381,6 +381,27 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         assert settled is not None
         self.assertEqual(settled.funding, binding.funding)
         self.assertEqual(settled.usage.input_tokens, 100)
+        with cloud_research._transaction() as db:
+            held = db.execute(
+                "SELECT held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                (intent.attempt_id,),
+            ).fetchone()[0]
+        self.assertEqual(settled.reserved_liability_units, held)
+        with cloud_research._transaction() as db:
+            workspace_id = db.execute(
+                "SELECT workspace_id FROM admitted_research_jobs_v1 WHERE session_id=?",
+                (self.run_id,),
+            ).fetchone()[0]
+        self.assertEqual(
+            read_original_rekeyed_run_attempts(**copied_root, required_workspace_id=workspace_id),
+            proof,
+        )
+        for invalid_workspace in ("different-workspace", ""):
+            self.assertIsNone(
+                read_original_rekeyed_run_attempts(
+                    **copied_root, required_workspace_id=invalid_workspace
+                )
+            )
         self.assertIsNone(read_original_run_attempts(**{**args, "idempotency_key": "wrong"}))
         self.assertEqual(self._ledger_snapshot(), before)
         self.assertIsNone(read_original_run_attempts(**{**args, "project_id": "wrong"}))
@@ -434,6 +455,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         assert missing is not None
         self.assertFalse(missing.clean)
         self.assertEqual(missing.attempts[0].state, "unverified")
+        self.assertIsNone(missing.attempts[0].settlement)
         self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), missing)
 
     async def test_rekeyed_root_rejects_orphan_and_conflicting_original_identity(self):

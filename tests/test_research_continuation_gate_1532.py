@@ -4,14 +4,17 @@ import unittest
 from copy import deepcopy
 from dataclasses import asdict
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
+from sigma.cloud_research import USD_UNITS
 from sigma.inference_adapter import UsageObservation
 from sigma.projects import ProjectError
 from sigma.research_admitted_compiler import _result_digest
 from sigma.research_admitted_curation import _digest
 from sigma.research_continuation_gate import require_clean_attempt_history
 from sigma.research_history_lineage import history_origins, rekeyed_origin, root_project_id
+from sigma.research_original_accounting import settlement_projection
 from sigma.research_role_ingress import VERSION
 
 
@@ -28,6 +31,47 @@ def _source():
 
 
 class ContinuationGateTests(unittest.TestCase):
+    def test_original_accounting_projection_separates_funding_and_unknown(self):
+        usage = UsageObservation(20, 10, 5, None)
+        attempts = []
+        for identifier, family, funding, charge, liability in (
+            ("p", "openai", "personal", None, None),
+            ("s", "openai", "sponsored", USD_UNITS, 2 * USD_UNITS),
+            ("g", "vertex", "google_project", 2 * USD_UNITS, 3 * USD_UNITS),
+        ):
+            settlement = SimpleNamespace(
+                attempt_id=identifier,
+                family=family,
+                model="original-model",
+                effort="high",
+                funding=funding,
+                usage=usage,
+                charged_units=charge,
+                reserved_liability_units=liability,
+                claim_id="private-claim",
+                wire_sha256="private-wire",
+            )
+            attempts.append(SimpleNamespace(settlement=settlement, auxiliary_purpose=None))
+        proof = SimpleNamespace(clean=True, attempts=attempts)
+        report = settlement_projection(cast(Any, proof))
+        self.assertEqual(report["verified_metered_estimate_usd"], 3)
+        self.assertEqual(report["sum_original_metered_reservations_usd"], 5)
+        self.assertIsNone(report["subscription_monetary_cost_usd"])
+        self.assertEqual(report["attempts"][0]["funding"], "personal")
+        self.assertIsNone(report["attempts"][0]["original_metered_estimate_usd"])
+        self.assertEqual(report["attempts"][2]["usage"], asdict(usage))
+        self.assertNotIn("private-claim", str(report))
+        self.assertNotIn("private-wire", str(report))
+        attempts[2].settlement.reserved_liability_units = None
+        self.assertIsNone(
+            settlement_projection(cast(Any, proof))["sum_original_metered_reservations_usd"]
+        )
+        for unavailable in (None, SimpleNamespace(clean=False, attempts=attempts)):
+            report = settlement_projection(cast(Any, unavailable))
+            self.assertEqual(report["status"], "unverified")
+            self.assertEqual(report["attempts"], [])
+            self.assertIsNone(report["verified_metered_estimate_usd"])
+
     def test_explicit_unknown_attempts_block_even_completed_history(self):
         cases = (
             {"steps": [{"id": "role", "status": "completed", "attempt_status": "unknown"}]},
@@ -345,7 +389,22 @@ class ContinuationGateTests(unittest.TestCase):
                 root_lookup.assert_called_once_with(
                     session_id="current-session", project_id="project"
                 )
+                require_clean_attempt_history(copied, report_workspace_id="original-workspace")
+                root_lookup.assert_called_with(
+                    session_id="current-session",
+                    project_id="project",
+                    required_workspace_id="original-workspace",
+                )
+                # Simulate the original ledger's same-snapshot scope denial,
+                # without changing the portability gate's default authority.
                 root_lookup.return_value = None
+                with self.assertRaisesRegex(ProjectError, "unresolved original"):
+                    require_clean_attempt_history(copied, report_workspace_id="foreign-workspace")
+                root_lookup.assert_called_with(
+                    session_id="current-session",
+                    project_id="project",
+                    required_workspace_id="foreign-workspace",
+                )
                 with self.assertRaisesRegex(ProjectError, "unresolved original"):
                     require_clean_attempt_history(copied)
             self.assertEqual(copied, copy_before)

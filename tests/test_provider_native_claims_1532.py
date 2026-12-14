@@ -324,10 +324,13 @@ class NativeClaimsTests(unittest.TestCase):
                         with self.assertRaises(ProjectError):
                             replay_native_workspace(replace(browser, owner="other"), switched)
                         self.assertEqual(self.path.read_bytes(), before)
-                    with patch(
-                        "sigma.provider_native_claims.role_fence",
-                        side_effect=ProjectError("role revoked"),
-                    ), self.assertRaises(ProjectError):
+                    with (
+                        patch(
+                            "sigma.provider_native_claims.role_fence",
+                            side_effect=ProjectError("role revoked"),
+                        ),
+                        self.assertRaises(ProjectError),
+                    ):
                         replay_native_workspace(browser, operation)
                     with cloud_research._transaction() as db:
                         db.execute(
