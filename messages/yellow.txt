@@ -67,3 +67,7 @@ POKE | Y | NOW
 Review integrated be06fe8c2d2bc76adb26343c67ed408a61019a72, actual new managed startup and original billing scope, and next automatic CI. Focus R/C/M shared native domain design and actual implementation, not repeat known gaps. Concrete defect or scoped approval; otherwise park.
 Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/23 — SCOPE FREEZE: EXISTING FEATURES ONLY
+Scope correction: Lean is NYI and explicitly not a parity acceptance blocker. Existing user-facing features only; review actual ordinary startup and existing domain coverage. Do not require new Lean behavior or identical provider internals, preserve payer/usage/cap correctness.
+This supersedes conflicting /22 Lean assignments. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
