@@ -92,8 +92,12 @@ def assert_secondary_controls(
 
 
 def assert_no_effective_secondary(
-    *, configured: bool, effective: SlotPMT | None, primary: SlotPMT | None,
-    available: bool, master_enabled: bool,
+    *,
+    configured: bool,
+    effective: SlotPMT | None,
+    primary: SlotPMT | None,
+    available: bool,
+    master_enabled: bool,
 ) -> None:
     """Absent may resolve Primary; configured but unavailable must never fall back.
 
@@ -103,6 +107,7 @@ def assert_no_effective_secondary(
     if not master_enabled:
         assert effective is None
     elif not configured:
+        assert primary is not None, "Fallback fixture must have an available Primary"
         assert effective == primary
     else:
         assert not available, "This assertion covers unavailable configuration only"
@@ -112,8 +117,8 @@ def assert_no_effective_secondary(
 def transcript_entry(page: Page, entry_id: str) -> Locator:
     # Reuse the stable entry identity already exercised by
     # browser_checks/transcript_reconciliation.py.
-    entry = page.locator('[data-transcript-entry]').filter(
-        has=page.locator('button[aria-expanded]')
+    entry = page.locator("[data-transcript-entry]").filter(
+        has=page.locator("button[aria-expanded]")
     )
     # An entry id comes from the test fixture, never a transport model string.
     exact = page.locator(f'[data-transcript-entry="{entry_id}"]')
@@ -123,7 +128,10 @@ def transcript_entry(page: Page, entry_id: str) -> Locator:
 
 
 def assert_actual_pmt(
-    entry: Locator, expected: str | None, *, not_current: str | None = None,
+    entry: Locator,
+    expected: str | None,
+    *,
+    not_current: str | None = None,
     forbidden_display: tuple[str, ...] = (),
 ) -> None:
     """Inspect reader-facing heading/metadata, not raw provider response JSON."""
@@ -133,6 +141,8 @@ def assert_actual_pmt(
     expect(heading).to_be_visible()
     if expected is not None:
         expect(visible.filter(has_text=expected).first).to_be_visible()
+    else:
+        assert not_current or forbidden_display, "Supply known incorrect labels for unknown provenance"
     if not_current is not None and not_current != expected:
         expect(visible.filter(has_text=not_current)).to_have_count(0)
     for label in forbidden_display:
