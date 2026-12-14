@@ -762,9 +762,8 @@ class ProviderRegistration:
             raise projects.ProjectError("Published scoring requires funded continuation.")
         execution = ExecutionIdentity("paper", run_id, published)
         locator = execution_locator(browser, project_path)
-        funding = self.funding_for(
-            await self._resolver(browser).selection(project_id, project_path)
-        )
+        selected = await self.research_selection(browser, project_id, project_path)
+        funding = self.funding_for(selected)
         with project_admission_fence(browser, project_id, project_path, execution, locator):
             job = start_auxiliary(
                 browser,
