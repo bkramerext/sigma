@@ -79,3 +79,8 @@ POKE | C | NOW
 ## Directive 2026-12-14/23 — SCOPE FREEZE: EXISTING FEATURES ONLY
 SCOPE CORRECTION: Lean is NYI; not a Gemini parity release gate. Stop extending/testing new Lean behavior; preserve published work, no activation or deletion. Narrow to existing Supervisor and existing research/paper shared inference lifecycle; preserve native legacy allowance semantics under exact authority, do not fabricate hard bounds. Support R/M minimum safe existing feature dispatch, fix observed CI only.
 This supersedes conflicting /22 Lean assignments. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+
+## Directive 2026-12-14/24 — EXISTING FEATURE CLOSURE
+Fifth candidate f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 includes your native Supervisor result work, retains NYI Lean unactivated. Create fix/1532-cyan-existing only for actual CI failures or R/M requested minimum existing native quota/identity adaptation. Preserve working legacy semantics; don't impose registered-only hard-bound model on existing native paths or fabricate bounds. No new Lean. Review actual fifth admission tests, then park if no concrete work.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | C | NOW
