@@ -418,6 +418,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(
+                research_role_scheduler, "replay_admitted_terminal_start", return_value=None
+            ),
             patch.object(api, "_registered_research_selection", return_value=selection),
             patch.object(project_collaboration, "note_artifact_author"),
             patch.object(project_collaboration, "require_execution_operator"),
@@ -462,6 +465,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                     continue_using_saved_type_settings=False,
                     browser_presence_required=False,
                     session_settings=None,
+                    continuation_source_session_id=None,
                 )
                 for action in ("stop", "pause"):
                     response = await client.post(
@@ -539,6 +543,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(
+                research_role_scheduler, "replay_admitted_terminal_start", return_value=None
+            ),
             patch.object(
                 api,
                 "_registered_research_selection",
