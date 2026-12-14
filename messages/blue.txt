@@ -57,3 +57,8 @@ POKE | B | NOW
 Review exact third integrated 72b61cb87e095d868fa02d258118a201077a1989 and M 328c47fc report projection (project→collab→auth→ledger lock, owner/role, no private original credentials, exports unverified), new liability contract C. Help G diagnose actual mock geometry 151922971530 and group2 collaboration failure 151922974695 artifact 16797980667, not speculative tolerance. Read-only. Actual new mandatory regression modules green; distinguish full ordinary launch still outstanding.
 Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/21 — BOUNDED CLOSURE
+Review exact M fb841b19, C 76c94bfe, R 4c7a0a27: copied root required_workspace_id, direct source authorization, passive report projection and GET route, no private payer exposure. Check G successor when available for artifact-proven hover transition fix and actual centering reference. Return concrete defects or bounded acceptance then PARK. Read-only.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | B | NOW
