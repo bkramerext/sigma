@@ -530,8 +530,12 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(observation["model"], "gemini-3.5-flash")
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
-                    denied = await client.post(endpoint + "/start", json=payload)
-                    self.assertEqual(denied.status_code, 400, denied.text)
+                    # Terminal replay is independent of the current provider.
+                    original_binding_replay = await client.post(endpoint + "/start", json=payload)
+                    self.assertEqual(
+                        original_binding_replay.status_code, 200, original_binding_replay.text
+                    )
+                    self.assertEqual(original_binding_replay.json()["id"], run_id)
                     self.assertEqual(ledger(), after)
                     self.assertEqual(cap(run_id), original_cap)
                     replay = await client.post(
