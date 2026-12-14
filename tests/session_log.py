@@ -2209,6 +2209,7 @@ def main() -> None:
         test_running_session_settings_update_preserves_in_flight_slots()
         test_live_settings_recheck_latest_checkpoint_before_persisting()
         test_transcript_conversion_uses_server_saved_event_only()
+        test_versioned_brainstorm_reader_export_and_recorded_pmt()
         from test_project_diagnostics import (
             test_client_report_and_copy_download_share_canonical_record,
             test_logging_failure_is_reported_without_breaking_admission,
@@ -2224,9 +2225,6 @@ def main() -> None:
         "Session log append, reference diagnostics, filenames, concurrency, redaction and recovery scenarios passed."
     )
 
-
-if __name__ == "__main__":
-    main()
 
 def test_versioned_brainstorm_reader_export_and_recorded_pmt():
     from sigma.provider_pmt import PMT, format_pmt
@@ -2304,3 +2302,7 @@ def test_versioned_brainstorm_reader_export_and_recorded_pmt():
         events, [], {}, "Project", rows, conversion_sources=conversion_sources
     )
     assert not conversion_sources
+
+
+if __name__ == "__main__":
+    main()
