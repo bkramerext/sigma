@@ -76,3 +76,8 @@ This supersedes conflicting /22 Lean assignments. No discretionary CI, paid call
 Review fifth f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 automatic mandatory offline tests and native Supervisor existing-feature behavior. Focus actual launch blockers and preservation of legacy native execution, not Lean or architectural symmetry. Concrete issue or scoped approval, then park.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/25 — EXISTING NATIVE LIFECYCLE
+Review exact R ce7de10c and M 8974fe8e against f0c51b16. Focus shared NativeLegacySelection and actual existing-feature dispatch, project/run authority and task scope inheritance, quota/frozen receipt contract with C. Review exact overlap papers.py; identify disjoint hunks or concrete conflict, advise merge without losing either path. Review new lifecycle test coverage, mandatory runner registration. Concrete issues only, then PARK.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | Y | NOW
