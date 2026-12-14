@@ -58,9 +58,7 @@ async def configuration(
             "mode": "",
             "status": "unavailable",
         }
-    native_chat_only = (
-        managed_chat and registration.managed_launch_route(selected) != "registered"
-    )
+    native_chat_only = managed_chat and registration.managed_launch_route(selected) != "registered"
     return {
         "registered": True,
         "available": True,
@@ -68,7 +66,7 @@ async def configuration(
         "mode": selected.transport_mode,
         "status": "connected",
         "message": (
-            "Native chat turns only; other native inference domains await reviewed admission."
+            "Native chat and Brainstorm supervision only; other native inference domains await reviewed admission."
             if native_chat_only
             else "Selected provider is eligible; execution requires a server funding grant."
         ),
