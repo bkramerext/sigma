@@ -178,9 +178,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(
                         registration.store, "dispatch_fence", side_effect=selection_writer
                     ),
-                    patch.object(
-                        provider_native_claims, "complete_native_workspace", completion
-                    ),
+                    patch.object(provider_native_claims, "complete_native_workspace", completion),
                     patch.object(chat, "respond", side_effect=native) as respond,
                     patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
                 ):
@@ -347,7 +345,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 expected_binding=binding,
                 conversation_id=conversation,
                 speaker="ai_1",
-                messages=[{"speaker": "human", "text": "fixture"}],
+                messages=[api.ChatMessageRequest(speaker="human", text="fixture")],
                 model="gemini-fixture",
                 reasoning_effort="high",
             )
@@ -400,7 +398,9 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=ProjectError("Native receipt unavailable."),
             ),
             patch.object(provider_workspace_operations, "replay_workspace") as registered_replay,
-            patch.object(workspace_inference_ingress, "selection", new_callable=AsyncMock) as select,
+            patch.object(
+                workspace_inference_ingress, "selection", new_callable=AsyncMock
+            ) as select,
         ):
             with self.assertRaises(ProjectError):
                 await api.chat_turn_view(body, Mock())
