@@ -7,7 +7,7 @@ allowance at the physical dispatch boundary.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -16,10 +16,18 @@ from typing import TYPE_CHECKING, Any
 from sigma import projects
 
 if TYPE_CHECKING:
+    from sigma.cloud_research import ProviderAttempt
     from sigma.openai_connection import AuthContext
-    from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_lifecycle import BrowserAuthority, FencedRole
+    from sigma.provider_project_fence import ExecutionIdentity
     from sigma.provider_registration import ProviderRegistration
     from sigma.provider_router import SelectedProvider
+
+
+    NativeProjectClaim = Callable[
+        [FencedRole, SelectedProvider, str, str, dict[str, Any], int],
+        ProviderAttempt | None,
+    ]
 
 
 @dataclass(frozen=True)
@@ -29,6 +37,8 @@ class NativeLegacySelection:
     selected: SelectedProvider
     project_id: str
     path: str
+    execution: ExecutionIdentity | None = None
+    claim_port: NativeProjectClaim | None = None
 
     async def resolve(self) -> AuthContext:
         """Re-read the exact selected native credential; never ambient auth."""
@@ -100,6 +110,83 @@ class NativeLegacySelection:
         ):
             raise projects.ProjectError("Managed native credential changed.")
         return fresh
+
+
+    async def claim_project_attempt(
+        self,
+        context: Mapping[str, Any],
+        project_id: str | None,
+        path: str | None,
+        payload: dict[str, Any],
+        output_tokens: int,
+    ) -> ProviderAttempt | None:
+        """Fence a legacy structured call using its original allowance port."""
+        from sigma.provider_lifecycle import locked_job_quota, role_fence
+        from sigma.provider_openai_authority import (
+            context_scope,
+            credential_fence,
+            sponsored_plan_credential_fence,
+        )
+        from sigma.provider_project_fence import execution_locator, project_admission_fence
+
+        registration, browser, selected = self.registration, self.browser, self.selected
+        if (
+            self.execution is None
+            or self.claim_port is None
+            or project_id != self.project_id
+            or path != self.path
+            or payload.get("model") != selected.model
+            or payload.get("reasoning") != {"effort": selected.effort}
+            or "max_output_tokens" in payload
+            or payload.get("stream") is not True
+        ):
+            raise projects.ProjectError("Managed native project claim is unavailable.")
+        frozen = await self.verify_context(context)
+        locator = execution_locator(browser, self.path)
+        writer = (
+            sponsored_plan_credential_fence(browser)
+            if selected.kind == "chatgpt_sponsored"
+            else credential_fence(browser, "chatgpt")
+        )
+        async with writer as fresh:
+            if (
+                context_scope(browser, selected.kind, fresh) != selected.scope
+                or fresh["token"] != frozen["token"]
+                or fresh["identity"] != frozen["identity"]
+                or fresh["mode"] != "chatgpt"
+            ):
+                raise projects.ProjectError("Managed native credential changed before claim.")
+            with (
+                project_admission_fence(
+                    browser, self.project_id, self.path, self.execution, locator
+                ),
+                role_fence(browser) as live,
+            ):
+                locked_job_quota(live, browser.owner, registration.funding_for(selected))
+                try:
+                    with registration.store.dispatch_fence(
+                        browser.owner,
+                        selected.connection_id,
+                        selected.selection_revision,
+                        selected.preference_revision,
+                        selected.model,
+                        selected.effort,
+                    ):
+                        attempt = self.claim_port(
+                            live, selected, self.project_id, self.path, payload, output_tokens
+                        )
+                except ValueError as exc:
+                    raise projects.ProjectError("Managed native project claim changed.") from exc
+        if selected.kind == "chatgpt_sponsored" and (
+            attempt is None
+            or attempt.model != selected.model
+            or attempt.dispatched
+            or attempt.settled
+        ):
+            raise projects.ProjectError("Managed Sponsored allowance claim unavailable.")
+        if selected.kind == "chatgpt" and attempt is not None:
+            raise projects.ProjectError("Personal execution cannot use a Sponsored reservation.")
+        return attempt
 
 
 _native: ContextVar[NativeLegacySelection | None] = ContextVar(
