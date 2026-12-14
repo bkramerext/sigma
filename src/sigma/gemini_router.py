@@ -322,6 +322,8 @@ async def disconnect(request: Request, response: Response, body: Connection):
         )
     if receipt.get("error_code") == "stale_revision":
         response.status_code = 409
+    elif receipt.get("error_code") == "connection_unknown":
+        response.status_code = 404
     return receipt
 
 
