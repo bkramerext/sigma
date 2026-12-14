@@ -496,7 +496,15 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             return fence
 
         with (
-            patch.dict(os.environ, {"SIGMA_MOCK_AUTH": "", "SIGMA_LOCAL_AUTO_ADMIN": ""}),
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_MOCK_AUTH": "",
+                    "SIGMA_LOCAL_AUTO_ADMIN": "",
+                    "SIGMA_LOCAL_REGISTERED_EXECUTION": "",
+                },
+            ),
+            patch.object(api, "_MANAGED_LOCAL_RELEASE_READY", True),
             patch.object(cloud_auth, "config", return_value=cfg),
             patch.object(cloud_auth, "current_principal", return_value=principal),
             patch.object(cloud_auth, "resolve_session", return_value=principal),
@@ -519,10 +527,36 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat, "respond", side_effect=AssertionError("no paid call")) as respond,
             patch.object(chat, "auth_context", side_effect=AssertionError("no ambient fallback")),
         ):
-            api._compose_managed_local_candidate(application)
+            # The production entrypoint, not the diagnostic helper, mounts
+            # all three actual authorities with no operator activation flag.
+            with patch.object(setup_configuration, "gemini_configured", return_value=False):
+                native_only = FastAPI()
+                api._compose_local_provider_registration(native_only)
+                self.assertFalse(
+                    getattr(native_only.state, "provider_registration_enabled", False)
+                )
+                self.assertIsNone(
+                    getattr(native_only.state, "managed_native_session_reservation", None)
+                )
+            with patch.object(provider_native_claims, "require_native_session_reservation", None):
+                incomplete = FastAPI()
+                with self.assertRaisesRegex(RuntimeError, "authority is incomplete"):
+                    api._compose_local_provider_registration(incomplete)
+                self.assertFalse(
+                    getattr(incomplete.state, "provider_registration_enabled", False)
+                )
+            api._compose_local_provider_registration(application)
             registration = application.state.provider_registration
             self.assertTrue(registration.managed_local_candidate)
             self.assertIs(application.state.managed_native_workspace_claim, reserve)
+            self.assertIs(
+                application.state.managed_legacy_project_claim,
+                provider_native_claims.reserve_legacy_project_attempt,
+            )
+            self.assertIs(
+                application.state.managed_native_session_reservation,
+                provider_native_claims.require_native_session_reservation,
+            )
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=application),
                 base_url="http://test",
