@@ -3242,7 +3242,7 @@ def _outcome_metrics(
         else f"{len(unique_python_files)} {file_label} file(s) (size unavailable)"
     )
     estimates = [
-        _estimate_cost(model, usage) if isinstance(model, str) else None
+        _report_rate_equivalent(model, usage) if isinstance(model, str) else None
         for model, usage in zip(usage_models, usage_steps, strict=True)
     ]
     estimate = (
@@ -3251,7 +3251,7 @@ def _outcome_metrics(
         else None
     )
     if estimate is not None:
-        cost_value = f"${estimate:.6f} estimated (rates checked 2026-10-23)"
+        cost_value = f"${estimate:.6f} API-rate equivalent (reviewed standard rates; not a bill)"
     else:
         cost_value = "— (complete usage metadata or applicable price unavailable)"
     if record.get("mode") == "chatgpt":
@@ -3538,7 +3538,7 @@ def _outcome_metrics(
             expanded_steps or [],
             inventory_complete=inventory_complete,
             unrecorded_attempts=unrecorded_calls,
-            estimate_cost=_estimate_cost,
+            estimate_cost=_report_rate_equivalent,
             continuity=outcome.get("continuity_synthesis"),
         ),
         "observability": {
@@ -4312,6 +4312,16 @@ def _estimate_cost(model: str, usage: dict[str, int | None]) -> float | None:
     except OverflowError:
         return None
     return round(cost, 9) if math.isfinite(cost) else None
+
+
+def _report_rate_equivalent(model: str, usage: dict[str, int | None]) -> float | None:
+    """Read-only economics across providers, separate from legacy admission."""
+    from sigma.provider_vertex_models import VERTEX_MODELS, vertex_rate_equivalent
+
+    if model in VERTEX_MODELS:
+        equivalent = vertex_rate_equivalent(model, usage)
+        return float(equivalent) if equivalent is not None else None
+    return _estimate_cost(model, usage)
 
 
 def _retain_unknown_cost_reservation(record: dict[str, Any], step: dict[str, Any]) -> None:

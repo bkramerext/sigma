@@ -24,7 +24,11 @@ from sigma import session_observability as obs
 from sigma.context_optimization import OptimizationConfig, mixed, pipeline, wire_context
 from sigma.context_optimization import diagnostics as optimization_diagnostics
 
-PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
+PRICE_BASIS = (
+    "Reviewed standard API-rate equivalents: OpenAI 2026-10-23; "
+    "Vertex global 2026-12-12 upper rates. Missing cache splits use conservative "
+    "uncached estimates. Not historical settlement, billing or plan allowance."
+)
 DIMENSIONS = (
     "objective_alignment",
     "originality",
