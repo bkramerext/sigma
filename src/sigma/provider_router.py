@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sigma import cloud_auth
 from sigma.provider_catalog_cache import CatalogRows
+from sigma.provider_pmt import PMT, PMTSlot
 from sigma.provider_routing import (
     CatalogScope,
     ConnectionOption,
@@ -261,18 +262,70 @@ class SelectedProvider:
     selection_revision: str = "0"
     preference_revision: str = "0"
     transport_mode: SelectedTransportMode | None = None
+    slot: PMTSlot = "primary"
+    require_secondary_absent: bool = False
+    configured_model: str | None = None
+    configured_effort: str | None = None
+    task: str | None = None
+
+    @property
+    def pmt(self) -> PMT:
+        return PMT(self.family, self.model, self.effort, self.kind == "chatgpt_sponsored")
+
+    @property
+    def requested_slot(self) -> PMTSlot:
+        return "secondary" if self.require_secondary_absent else self.slot
+
+    @property
+    def preference_pair(self) -> tuple[str, str]:
+        return self.configured_model or self.model, self.configured_effort or self.effort
+
+    def dispatch_fence(self, store: ProviderSettings, owner: str, **kwargs):
+        """Fence the saved pair, not the derived physical attempt pair."""
+        if self.slot != "primary" or self.require_secondary_absent:
+            kwargs.update(
+                slot=self.slot, require_secondary_absent=self.require_secondary_absent
+            )
+        return store.dispatch_fence(
+            owner,
+            self.connection_id,
+            self.selection_revision,
+            self.preference_revision,
+            *self.preference_pair,
+            **kwargs,
+        )
+
+
+def _role_inventory(
+    store: ProviderSettings,
+    session: VerifiedSession,
+    snapshot: ProviderSnapshot,
+    slot: PMTSlot,
+) -> tuple[dict, PMTSlot, bool]:
+    primary = _inventory(store, session, snapshot)
+    if slot == "primary":
+        return primary, "primary", False
+    secondary = store.selection(session.owner, slot="secondary")
+    if secondary.revision != primary["revision"]:
+        raise ValueError("Provider selection changed.")
+    if secondary.requested is None and secondary.unresolved_legacy is None:
+        return primary, "primary", True
+    return _inventory(store, session, snapshot, slot="secondary"), "secondary", False
 
 
 async def read_selection(
     store: ProviderSettings,
     fence: SnapshotFence,
     session: VerifiedSession,
+    *,
+    slot: PMTSlot = "primary",
+    task: str | None = None,
 ) -> SelectedProvider:
-    """Read current selection; never reserve, dispatch, or consult history."""
+    """Read current role selection; never reserve, dispatch, or consult history."""
     async with fence(session, None) as snapshot:
         if snapshot.owner != session.owner or snapshot.session_generation != session.generation:
             raise ValueError("Provider session changed.")
-        inventory = _inventory(store, session, snapshot)
+        inventory, effective_slot, fallback = _role_inventory(store, session, snapshot, slot)
         connection_id = inventory["effective_connection_id"]
         if connection_id is None:
             raise ValueError("Select an authorized provider connection.")
@@ -287,16 +340,21 @@ async def read_selection(
             or snapshot.scope.connection_id != connection_id
         ):
             raise ValueError("Provider selection changed.")
-        current = _inventory(store, session, snapshot)
+        current, current_slot, current_fallback = _role_inventory(store, session, snapshot, slot)
         if (
             current["effective_connection_id"] != connection_id
             or current["revision"] != inventory["revision"]
+            or (current_slot, current_fallback) != (effective_slot, fallback)
         ):
             raise ValueError("Provider selection changed.")
         kind = _authorized(snapshot).get(connection_id)
         if kind is None:
             raise ValueError("Provider connection is unavailable.")
-        preference = store.preference(session.owner, connection_id)
+        preference = (
+            store.preference(session.owner, connection_id)
+            if effective_slot == "primary"
+            else store.preference(session.owner, connection_id, slot=effective_slot)
+        )
         if preference.model_id is None or preference.thinking_id is None:
             raise ValueError("Select a reviewed model and Thinking level.")
         catalog = catalog_dto(
@@ -313,7 +371,7 @@ async def read_selection(
                 and row["availability"] == "available"
                 and any(item["id"] == preference.thinking_id for item in row["efforts"])
             ):
-                return SelectedProvider(
+                selected = SelectedProvider(
                     connection_id,
                     kind,
                     snapshot.scope.family,
@@ -323,7 +381,29 @@ async def read_selection(
                     current["revision"],
                     preference.revision,
                     snapshot.transport_mode,
+                    slot=effective_slot,
+                    require_secondary_absent=fallback,
+                    task=task,
                 )
+                if task is not None:
+                    from sigma.auxiliary_pmt import derive_auxiliary_pmt
+
+                    effective = derive_auxiliary_pmt(
+                        selected.pmt,
+                        task,
+                        scope=snapshot.scope,
+                        models=snapshot.models,
+                        require_streaming=snapshot.transport_mode == "chatgpt",
+                    )
+                    if effective != selected.pmt:
+                        selected = replace(
+                            selected,
+                            model=effective.model,
+                            effort=effective.thinking,
+                            configured_model=preference.model_id,
+                            configured_effort=preference.thinking_id,
+                        )
+                return selected
         raise ValueError("Saved model preference is unavailable.")
 
 
