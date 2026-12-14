@@ -9,11 +9,10 @@ import os
 from copy import deepcopy
 from urllib.parse import urlsplit
 
+from dual_pmt_assertions import assert_actual_pmt, assert_brainstorm_message, transcript_entry
 from playwright.sync_api import expect, sync_playwright
 
 from sigma.session_log import transcript_saved_steps
-
-from dual_pmt_assertions import assert_actual_pmt, assert_brainstorm_message, transcript_entry
 
 UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
 STRATEGY = "11111111-2222-3333-4444-555555555555"
@@ -84,7 +83,9 @@ def main():
     research = snapshot("research")
     brainstorm = snapshot("brainstorm")
     assert [row.get("pmt_label") for row in research["transcript_state"]] == [
-        "ChatGPT:Sol:High", "Gemini:Neon:Medium", None
+        "ChatGPT:Sol:High",
+        "Gemini:Neon:Medium",
+        None,
     ]
     assert [row.get("text") for row in brainstorm["transcript_state"]] == [FIRST, SECOND]
     assert all(row.get("brainstorm_message_version") == 1 for row in brainstorm["transcript_state"])
@@ -98,7 +99,9 @@ def main():
             headless=True,
         )
         try:
-            page = browser.new_page(service_workers="block", viewport={"width": 1200, "height": 900})
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
 
             def route_request(route):
                 url = urlsplit(route.request.url)
@@ -123,21 +126,28 @@ def main():
             page.route("**/*", route_request)
 
             def open_transcript(name):
-                page.goto(UI + f"/tests/dual-pmt-transcript.html?session_log={name}&path=/fixture/{name}")
+                page.goto(
+                    UI + f"/tests/dual-pmt-transcript.html?session_log={name}&path=/fixture/{name}"
+                )
                 expect(page).to_have_title(
-                    "Brainstorm fixture, Session 1" if name == "brainstorm" else "Research fixture, Session 1"
+                    "Brainstorm fixture, Session 1"
+                    if name == "brainstorm"
+                    else "Research fixture, Session 1"
                 )
 
             open_transcript("research")
             investigator = transcript_entry(page, "saved-investigator")
             skeptic = transcript_entry(page, "saved-skeptic")
             historical = transcript_entry(page, "saved-historical")
-            expect(investigator.locator(".chat-disclosure-button strong")).to_contain_text("Investigator")
+            expect(investigator.locator(".chat-disclosure-button strong")).to_contain_text(
+                "Investigator"
+            )
             expect(skeptic.locator(".chat-disclosure-button strong")).to_contain_text("Skeptic")
             assert_actual_pmt(investigator, "ChatGPT:Sol:High", forbidden_display=FORBIDDEN)
             assert_actual_pmt(skeptic, "Gemini:Neon:Medium", forbidden_display=FORBIDDEN)
             assert_actual_pmt(
-                historical, None,
+                historical,
+                None,
                 forbidden_display=FORBIDDEN + ("ChatGPT:Sol:High", "Gemini:Neon:Medium"),
             )
 
@@ -149,11 +159,18 @@ def main():
                 second = transcript_entry(page, "saved-second")
                 expect(first.locator(".chat-disclosure-button strong")).to_contain_text("AI #1")
                 expect(second.locator(".chat-disclosure-button strong")).to_contain_text("AI #2")
-                assert_brainstorm_message(first, FIRST, "ChatGPT:Sol:High", forbidden_display=FORBIDDEN)
-                assert_brainstorm_message(second, SECOND, "Gemini:Neon:Medium", forbidden_display=FORBIDDEN)
-                assert page.locator('[data-transcript-entry="saved-first"], [data-transcript-entry="saved-second"]').evaluate_all(
-                    "(rows) => rows.map(row => row.dataset.transcriptEntry)"
-                ) == ["saved-first", "saved-second"]
+                assert_brainstorm_message(
+                    first, FIRST, "ChatGPT:Sol:High", forbidden_display=FORBIDDEN
+                )
+                assert_brainstorm_message(
+                    second, SECOND, "Gemini:Neon:Medium", forbidden_display=FORBIDDEN
+                )
+                assert page.locator(
+                    '[data-transcript-entry="saved-first"], [data-transcript-entry="saved-second"]'
+                ).evaluate_all("(rows) => rows.map(row => row.dataset.transcriptEntry)") == [
+                    "saved-first",
+                    "saved-second",
+                ]
                 assert not escaped, escaped
             print("Dual-PMT saved transcript browser acceptance passed", flush=True)
         finally:
