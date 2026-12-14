@@ -1565,7 +1565,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     policy,
                     quota=locked_job_quota(live, self.owner, funding),
                 )
-            usage = UsageObservation(40, 10, None if incomplete else 0, 0)
+            usage = UsageObservation(40, None if incomplete else 10, 0, 0)
             finish_intent(binding, AttemptReceipt("terminal", usage, 200), binding.attempt_id)
             args = {
                 "path": path,

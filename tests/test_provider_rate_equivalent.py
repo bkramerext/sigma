@@ -17,9 +17,9 @@ class RateEquivalentTests(TestCase):
                     "cached_input_tokens": 0,
                     "reasoning_tokens": 1000,
                 }
-                expected = (
-                    300_000 * tariff.input_rate + 1200 * tariff.output_rate
-                ) / Decimal(1_000_000)
+                expected = (300_000 * tariff.input_rate + 1200 * tariff.output_rate) / Decimal(
+                    1_000_000
+                )
                 self.assertEqual(vertex_rate_equivalent(model, usage), expected)
                 usage["cached_input_tokens"] = 100_000
                 assert tariff.cached_input_rate is not None

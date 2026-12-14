@@ -230,6 +230,18 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
         self.assertEqual(self.rows(), before)
 
+    def test_short_gemini_reconciliation_keeps_incomplete_terminal_hold(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        receipt = AttemptReceipt("terminal", UsageObservation(119, None, None, None), 200)
+        finish_intent(binding, receipt, "claim")
+
+        before, projection = self.rows()
+        self.assertEqual(before["state"], "unknown")
+        self.assertEqual(projection["token_reservation"], 250)
+        self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
+        self.assertEqual(self.rows(), (before, projection))
+
     def test_short_gemini_cache_rule_is_narrow(self):
         binding = replace(self.binding, model="gemini-3.7-flash")
         receipt = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
@@ -287,7 +299,9 @@ class AdmissionTests(unittest.TestCase):
         self.assertIsNone(settlement_cache_tokens(binding, receipt))
         for cached in (0, 6144, 7000):
             observed = replace(receipt, usage=replace(receipt.usage, cached_input_tokens=cached))
-            self.assertLessEqual(receipt_usage_cost(tariff, binding, observed), estimate)
+            observed_cost = receipt_usage_cost(tariff, binding, observed)
+            assert observed_cost is not None
+            self.assertLessEqual(observed_cost, estimate)
         for invalid in (
             replace(receipt, state="unknown"),
             replace(receipt, http_status=404),
@@ -319,8 +333,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.rows()[0], settled)
         with self.transaction() as db:
             raw = db.execute(
-                "SELECT cached_input_tokens FROM provider_receipt_evidence_v1 "
-                "WHERE digest=?",
+                "SELECT cached_input_tokens FROM provider_receipt_evidence_v1 WHERE digest=?",
                 (settled["receipt_digest"],),
             ).fetchone()
             self.assertEqual(tuple(raw), (None,))
@@ -331,9 +344,7 @@ class AdmissionTests(unittest.TestCase):
         omitted = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
         with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
             finish_intent(binding, omitted, "claim")
-        finish_intent(
-            binding, replace(omitted, usage=UsageObservation(119, 30, 5, 28)), "claim"
-        )
+        finish_intent(binding, replace(omitted, usage=UsageObservation(119, 30, 5, 28)), "claim")
         row, projection = self.rows()
         self.assertEqual(row["state"], "unknown")
         self.assertEqual(row["conflict"], 1)

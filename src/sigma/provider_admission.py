@@ -532,20 +532,21 @@ def _record_observation(
         for row in prior:
             if row["state"] != "terminal" or row["digest"] == digest:
                 continue
-            old = tuple(
-                row[key]
-                for key in (
-                    "http_status",
-                    "input_tokens",
-                    "output_tokens",
-                    "cached_input_tokens",
-                    "reasoning_output_tokens",
-                )
+            old_usage = UsageObservation(
+                input_tokens=row["input_tokens"],
+                output_tokens=row["output_tokens"],
+                cached_input_tokens=row["cached_input_tokens"],
+                reasoning_output_tokens=row["reasoning_output_tokens"],
+                invalid=bool(row["invalid"]),
             )
-            old_receipt = AttemptReceipt(
-                "terminal", UsageObservation(*old[1:], bool(row["invalid"])), old[0]
+            old_receipt = AttemptReceipt("terminal", old_usage, row["http_status"])
+            old_comparison = (
+                old_receipt.http_status,
+                old_usage.input_tokens,
+                old_usage.output_tokens,
+                settlement_cache_tokens(binding, old_receipt),
+                old_usage.reasoning_output_tokens,
             )
-            old_comparison = (*old[:3], settlement_cache_tokens(binding, old_receipt), old[4])
             if (
                 row["invalid"]
                 or usage.invalid
@@ -719,8 +720,7 @@ def reconcile_short_gemini_terminal(operation_id: str) -> bool:
             (attempt_id,),
         ).fetchone()
         observed = db.execute(
-            "SELECT * FROM provider_receipt_evidence_v1 "
-            "WHERE attempt_id=? AND state='terminal'",
+            "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND state='terminal'",
             (attempt_id,),
         ).fetchall()
         if snapshot is None or not snapshot["session_generation"] or len(observed) != 1:

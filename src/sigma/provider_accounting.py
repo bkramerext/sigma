@@ -224,12 +224,16 @@ def receipt_usage_cost(
     if receipt.state != "terminal":
         return None
     expected = _vertex_cache_upper_revision(binding)
-    if tariff is not None and tariff.revision.endswith(_VERTEX_CACHE_UPPER_V1) and (
-        expected is None
-        or tariff.revision != expected + _VERTEX_CACHE_UPPER_V1
-        or receipt.http_status != 200
-        or tariff.cached_input_rate is None
-        or tariff.reasoning_output_rate is None
+    if (
+        tariff is not None
+        and tariff.revision.endswith(_VERTEX_CACHE_UPPER_V1)
+        and (
+            expected is None
+            or tariff.revision != expected + _VERTEX_CACHE_UPPER_V1
+            or receipt.http_status != 200
+            or tariff.cached_input_rate is None
+            or tariff.reasoning_output_rate is None
+        )
     ):
         return None
     usage = receipt.usage
@@ -260,9 +264,7 @@ def receipt_usage_cost(
     # This split is a mathematical maximum over all possible cached counts,
     # not a provider observation. Output still requires independently
     # sufficient evidence for its tariff; missing/invalid totals never settle.
-    worst_cache_split = (
-        usage.input_tokens if tariff.cached_input_rate > tariff.input_rate else 0
-    )
+    worst_cache_split = usage.input_tokens if tariff.cached_input_rate > tariff.input_rate else 0
     return usage_cost(
         tariff,
         input_tokens=usage.input_tokens,

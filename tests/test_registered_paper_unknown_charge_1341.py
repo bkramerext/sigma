@@ -172,7 +172,10 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                         event = json.loads(raw.decode().removeprefix("data: ").strip())
                     else:
                         event = json.loads(raw)
-                    self.assertEqual(event["usageMetadata"].pop("thoughtsTokenCount"), 0)
+                    usage = event["usageMetadata"]
+                    self.assertEqual(usage.pop("thoughtsTokenCount"), 0)
+                    usage.pop("candidatesTokenCount")
+                    usage.pop("totalTokenCount")
                     if kwargs.get("stream"):
                         return httpx2.Response(
                             200,
