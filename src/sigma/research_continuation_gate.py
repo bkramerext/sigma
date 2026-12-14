@@ -45,11 +45,16 @@ def _clean_attempt(row: Any) -> bool:
         return False
     if row.get("status") in ("running", "pending", "queued", "unknown"):
         return False
-    if row.get("status") == "interrupted" and row.get("attempt_status") not in (
-        "settled",
-        "not_dispatched",
-        "provider_rejected",
-    ) and row.get("usage_status") not in ("known", "rejected", "not_dispatched"):
+    if (
+        row.get("status") == "interrupted"
+        and row.get("attempt_status")
+        not in (
+            "settled",
+            "not_dispatched",
+            "provider_rejected",
+        )
+        and row.get("usage_status") not in ("known", "rejected", "not_dispatched")
+    ):
         return False
     if row.get("attempt_status") not in (
         None,
@@ -63,9 +68,7 @@ def _clean_attempt(row: Any) -> bool:
         return False
     if row.get("token_usage_status") not in (None, "reported", "known"):
         return False
-    if row.get("token_usage") is not None and not _valid_usage(
-        row["token_usage"], observed=False
-    ):
+    if row.get("token_usage") is not None and not _valid_usage(row["token_usage"], observed=False):
         return False
     observation = row.get("inference_observation")
     if observation is not None:
@@ -79,9 +82,8 @@ def _clean_attempt(row: Any) -> bool:
             projection = _projected_usage(raw)
             if any(key in saved and saved[key] != value for key, value in projection.items()):
                 return False
-            if (
-                "reasoning_output_tokens" in saved
-                and saved["reasoning_output_tokens"] != raw.get("reasoning_output_tokens")
+            if "reasoning_output_tokens" in saved and saved["reasoning_output_tokens"] != raw.get(
+                "reasoning_output_tokens"
             ):
                 return False
     return True
@@ -106,15 +108,14 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
     ):
         raise ProjectError(_ERROR)
     compiler = source.get("reference_compilation")
-    if compiler is not None:
-        if (
-            not _clean_attempt(compiler)
-            or compiler.get("status")
-            not in ("completed", "fallback", "disabled", "not_needed", "skipped")
-            or not isinstance(compiler.get("attempts", []), list)
-            or not all(_clean_attempt(row) for row in compiler.get("attempts", []))
-        ):
-            raise ProjectError(_ERROR)
+    if compiler is not None and (
+        not _clean_attempt(compiler)
+        or compiler.get("status")
+        not in ("completed", "fallback", "disabled", "not_needed", "skipped")
+        or not isinstance(compiler.get("attempts", []), list)
+        or not all(_clean_attempt(row) for row in compiler.get("attempts", []))
+    ):
+        raise ProjectError(_ERROR)
 
     # History may supply findings, never the original execution authority.
     # Check current and intermediate identities separately from the root.
