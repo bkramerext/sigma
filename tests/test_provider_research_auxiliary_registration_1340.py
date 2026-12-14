@@ -72,6 +72,8 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             "inference_admission_version": research_role_ingress.VERSION,
             "status": "interrupted",
         }
+        if budget.cumulative_input_limit is not None:
+            record["maximum_input_tokens_per_session"] = budget.cumulative_input_limit
         with cloud_research._transaction() as db:
             db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
@@ -418,6 +420,102 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         assert missing is not None
         self.assertFalse(missing.clean)
         self.assertEqual(missing.attempts[0].state, "unverified")
+
+    async def test_original_run_rejects_corrupted_aggregate_envelopes(self):
+        # Uses the integrated registration path so the cap must be propagated
+        # to the funded lifecycle and both physical claim factories.
+        budget = ExecutionBudget(
+            4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50),
+            cumulative_input_limit=50000,
+        )
+        _, jobs, record = await self._prepare(budget)
+        for index in range(2):
+            intent = self._intent(f"aggregate-{index}")
+            async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+                binding = route.binding
+                lease = await route.authority.resolve(binding)
+                await route.authority.before_dispatch(self.wire(binding), lease, f"claim-{index}")
+                await route.authority.finish(
+                    binding, AttemptReceipt("terminal", UsageObservation(8000, 50, 0, 0), 200),
+                    f"claim-{index}",
+                )
+        jobs.finish(self.view.path, record)
+        args = {
+            "project_id": self.view.project.id,
+            "session_id": self.run_id,
+            "idempotency_key": "auxiliary-registry",
+        }
+        proof = read_original_run_attempts(**args)
+        assert proof is not None
+        self.assertTrue(proof.clean)
+        self.assertEqual(proof.cumulative_input_limit, 50000)
+        self.assertEqual(len(proof.attempts), 2)
+        with cloud_research._transaction() as db:
+            original_cap = tuple(
+                db.execute(
+                    "SELECT call_limit,token_limit,cost_limit_units FROM provider_job_caps_v1"
+                ).fetchone()
+            )
+            bounds = db.execute(
+                "SELECT input_bound,output_bound,held_units FROM provider_attempts_v1"
+            ).fetchall()
+            single_input = max(row[0] for row in bounds)
+            single_tokens = max(row[0] + row[1] for row in bounds)
+            single_charge = max(row[2] for row in bounds)
+        # Each reduced cap permits either attempt in isolation but not both.
+        self.assertLess(single_input, 16000)
+        self.assertLess(single_tokens, 16100)
+        charges = [attempt.settlement for attempt in proof.attempts]
+        assert all(item is not None for item in charges)
+        total_charge = sum(
+            item.charged_units or 0 for item in charges if item is not None
+        )
+        self.assertLess(single_charge, total_charge)
+
+        def snapshot():
+            with cloud_research._transaction() as db:
+                return tuple(
+                    tuple(tuple(row) for row in db.execute(query))
+                    for query in (
+                        "SELECT * FROM calls ORDER BY call_id",
+                        "SELECT * FROM provider_attempts_v1 ORDER BY attempt_id",
+                        "SELECT * FROM provider_receipt_evidence_v1 ORDER BY attempt_id,digest",
+                        "SELECT * FROM provider_job_caps_v1",
+                        "SELECT * FROM provider_job_input_caps_v1",
+                        "SELECT * FROM provider_job_input_policy_v1",
+                    )
+                )
+
+        def assert_rejected_without_mutation():
+            before = snapshot()
+            with patch.object(cloud_auth, "current_principal", return_value=None):
+                self.assertIsNone(read_original_run_attempts(**args))
+            self.assertEqual(snapshot(), before)
+
+        for column, reduced, original in (
+            ("call_limit", 1, original_cap[0]),
+            ("token_limit", single_tokens, original_cap[1]),
+            ("cost_limit_units", single_charge, original_cap[2]),
+        ):
+            with self.subTest(column=column):
+                with cloud_research._transaction() as db:
+                    db.execute(f"UPDATE provider_job_caps_v1 SET {column}=?", (reduced,))
+                assert_rejected_without_mutation()
+                with cloud_research._transaction() as db:
+                    db.execute(f"UPDATE provider_job_caps_v1 SET {column}=?", (original,))
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_input_caps_v1 SET input_limit=?", (single_input,))
+            db.execute("UPDATE provider_job_input_policy_v1 SET input_limit=?", (single_input,))
+        assert_rejected_without_mutation()
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_input_caps_v1 SET input_limit=50000")
+        assert_rejected_without_mutation()  # conflicting markers
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_input_policy_v1 SET input_limit=50000")
+        self.assertEqual(read_original_run_attempts(**args), proof)
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM provider_job_input_policy_v1")
+        assert_rejected_without_mutation()  # positive cap without freeze evidence
 
     async def test_funded_job_auxiliary_ports_use_original_registered_cap(self):
         budget, jobs, record = await self._prepare()

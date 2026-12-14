@@ -17,7 +17,7 @@ from typing import Literal
 from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.provider_accounting import maximum_liability, receipt_usage_cost
-from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
+from sigma.provider_admission import _binding_json, _digest, _read_input_cap, _read_tariff, _units
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
@@ -249,6 +249,7 @@ class OriginalRunAttempt:
 class OriginalRunProof:
     job_status: str
     attempts: tuple[OriginalRunAttempt, ...]
+    cumulative_input_limit: int | None = None
 
     @property
     def clean(self) -> bool:
@@ -257,6 +258,59 @@ class OriginalRunProof:
             and bool(self.attempts)
             and all(item.state == "settled" and item.settlement is not None for item in self.attempts)
         )
+
+
+def _original_envelope_allows(
+    cap: tuple[str, int | None, int, int],
+    input_limit: int | None,
+    attempt_count: int,
+    settled: list[tuple[int, int, ResearchSettlementProof]],
+) -> bool:
+    """Check original per-call reservations and aggregate verified consumption.
+
+    Bounds were held per physical claim, then released on settlement. Do not
+    sum all historical maxima as if all calls were simultaneously in flight.
+    Unsettled attempts cannot make the caller's original-run proof clean.
+    """
+    scope, dollar_units, call_limit, token_limit = cap
+    if attempt_count > call_limit:
+        return False
+    total_input = total_tokens = total_units = 0
+    for input_bound, output_bound, proof in settled:
+        incoming, outgoing = proof.usage.input_tokens, proof.usage.output_tokens
+        charge = proof.charged_units
+        if (
+            type(input_bound) is not int
+            or input_bound < 1
+            or type(output_bound) is not int
+            or output_bound < 1
+            or input_bound + output_bound > token_limit
+            or (input_limit is not None and input_bound > input_limit)
+            or type(incoming) is not int
+            or not 0 <= incoming <= input_bound
+            or type(outgoing) is not int
+            or not 0 <= outgoing <= output_bound
+        ):
+            return False
+        if charge is None:
+            if proof.funding != "personal" or scope != "metered":
+                return False
+        elif (
+            proof.funding == "personal"
+            or type(charge) is not int
+            or charge < 0
+            or dollar_units is None
+        ):
+            return False
+        else:
+            total_units += charge
+        total_input += incoming
+        total_tokens += incoming + outgoing
+    return (
+        total_tokens <= token_limit
+        and (input_limit is None or total_input <= input_limit)
+        and (dollar_units is None or total_units <= dollar_units)
+    )
 
 
 def _read_original_run(
@@ -298,6 +352,21 @@ def _read_original_run(
     ):
         return None
     cap = (scope, units, calls, tokens)
+    input_limit = _read_input_cap(db, workspace_id, session_id)
+    # New positive ceilings require both pieces of durable evidence. Legacy
+    # jobs may have no input policy at all; their caller must not infer a cap.
+    if input_limit is not None and (
+        not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='provider_job_input_policy_v1'"
+        ).fetchone()
+        or not db.execute(
+            "SELECT 1 FROM provider_job_input_policy_v1 "
+            "WHERE workspace_id=? AND job_id=? AND input_limit=?",
+            (workspace_id, session_id, input_limit),
+        ).fetchone()
+    ):
+        return None
     # Include both ledger projections and every auxiliary slot, even if one
     # projection is missing. A missing/zero-send slot cannot prove clean history.
     ids = {
@@ -322,6 +391,7 @@ def _read_original_run(
         }
         ids.update(auxiliary_rows)
     attempts = []
+    settled: list[tuple[int, int, ResearchSettlementProof]] = []
     for attempt_id in sorted(ids):
         detail = db.execute(
             "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
@@ -374,6 +444,8 @@ def _read_original_run(
             cap=cap,
             auxiliary=auxiliary,
         )
+        if proof is not None:
+            settled.append((detail["input_bound"], detail["output_bound"], proof))
         attempts.append(
             OriginalRunAttempt(
                 attempt_id,
@@ -386,7 +458,9 @@ def _read_original_run(
             if proof is not None
             else OriginalRunAttempt(attempt_id, "unverified")
         )
-    return OriginalRunProof(marker["status"], tuple(attempts))
+    if not _original_envelope_allows(cap, input_limit, len(ids), settled):
+        return None
+    return OriginalRunProof(marker["status"], tuple(attempts), input_limit)
 
 
 def read_original_run_attempts(
