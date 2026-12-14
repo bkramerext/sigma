@@ -977,6 +977,17 @@ def _record_guidance_acknowledgments(
     guidance: list[dict[str, Any]],
     output: dict[str, Any],
 ) -> None:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        brainstorm_messages.BrainstormMessage.model_validate(output)
+        step = next(item for item in record["steps"] if item["id"] == step_id)
+        if (step.get("strategy_id"), step.get("role")) != (strategy_id, role):
+            raise ProjectError("Brainstorm step identity changed before acceptance.")
+        step[brainstorm_messages.KEY] = brainstorm_messages.VERSION
+        # A received response proves delivery, not a structured acknowledgment.
+        _record_guidance_interruption(record, step, "unacknowledged")
+        return
     reviews = output.get("human_guidance_reviews", [])
     expected_ids = [item["intervention_id"] for item in guidance]
     actual_ids = [item.get("intervention_id") for item in reviews]
@@ -1035,8 +1046,14 @@ def _record_guidance_acknowledgments(
 
 
 def _validate_guidance_acknowledgments(
-    guidance: list[dict[str, Any]], output: dict[str, Any]
+    guidance: list[dict[str, Any]], output: dict[str, Any], *,
+    brainstorm: bool = False,
 ) -> None:
+    if brainstorm:
+        from sigma import brainstorm_messages
+
+        brainstorm_messages.BrainstormMessage.model_validate(output)
+        return
     reviews = output.get("human_guidance_reviews", [])
     expected_ids = [item["intervention_id"] for item in guidance]
     actual_ids = [item.get("intervention_id") for item in reviews]
@@ -4803,7 +4820,15 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
     from sigma import brainstorm_messages
 
     if brainstorm_messages.enabled(context):
-        return brainstorm_messages.instructions(role)
+        instructions = brainstorm_messages.instructions(role)
+        if guidance := context.get("supervisor_guidance"):
+            instructions += (
+                " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
+                + str(guidance)
+                + " This is only a request for clarity or reflection;"
+                " do not treat it as a research direction or a verified finding."
+            )
+        return instructions
     # Keep the established wire schema and pair-slot IDs; only change agent behavior.
     # In Brainstorm mode both participants investigate and challenge their own ideas.
     session_settings = context.get("session_settings")
@@ -10120,6 +10145,10 @@ async def start_session(
             record["research_method_version"] = (
                 RESEARCH_METHOD_VERSION if paired_scheduler else "phase2-i2-v3"
             )
+            if paired_scheduler and frozen_session_settings.get("brainstorm_mode"):
+                from sigma import brainstorm_messages
+
+                record[brainstorm_messages.KEY] = brainstorm_messages.VERSION
             # New paired sessions freeze the independent-role policy. Legacy
             # request bodies retain their original instructions on Resume.
             if paired_scheduler:
@@ -13690,6 +13719,12 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     context.pop("_provider_response_audit", None)
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
+        _refresh_context_manifest_bytes(context)
+        return
     if "current_peer_access" in context:
         deduplicate_dispatch_notes(context)
         pool_dispatch_notes(context)
@@ -16214,6 +16249,67 @@ def _restore_requested_peers(
         context.omission_metadata["peer_retrieval_lineage"] = lineage
 
 
+def _brainstorm_context(
+    record: dict[str, Any], role: str, cycle: int
+) -> dict[str, Any]:
+    """Assemble portable messages and authorized source material, not proof bookkeeping."""
+    from sigma import brainstorm_messages
+
+    messages = brainstorm_messages.history(record, record["strategy_id"])
+    context: dict[str, Any] = {
+        brainstorm_messages.KEY: brainstorm_messages.VERSION,
+        "problem": record["problem"],
+        "strategy": {
+            "id": record["strategy_id"],
+            "title": record["strategy_title"],
+            "approach": record["strategy_text"],
+        },
+        "cycle": cycle,
+        "question": record["current_question"],
+        "session_settings": {
+            "brainstorm_mode": True,
+            "supervisor_mode": record.get("session_settings", {}).get("supervisor_mode", "none"),
+        },
+        "brainstorm_messages": messages,
+        "context_artifact_ids": [],
+        "prior_session_artifact_ids": [],
+        "context_manifest": {"sources": [], "assembled_context_bytes": 0},
+    }
+    if record.get("uploaded_project_evidence"):
+        context["uploaded_project_evidence"] = _supplied_evidence_wire_rows(record)
+    if research_source_versions.FIELD in record:
+        reference = research_source_versions.wire_reference(record)
+        receipt = research_source_versions.current_receipt(record)
+        if reference is None or receipt is None or record.get("pending_source_material"):
+            raise ProjectError("Source Material generation is not settled or failed integrity checks.")
+        context["source_material_generation"] = reference
+        context["source_material_delta"] = deepcopy(
+            receipt["boundary"].get(
+                "delta",
+                _source_material_delta([], receipt["descriptors"], receipt["parent"]),
+            )
+        )
+    if packet := record.get("approved_continuations", {}).get(record["strategy_id"]):
+        context["approved_continuation"] = packet
+    if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
+        context["desired_outcomes"] = record["desired_outcomes"]
+    # Retain complete messages in saved history; trim only oldest dispatch
+    # copies, always preserving the most recent complete exchange.
+    omitted = 0
+    while len(messages) > 2 and _json_bytes(context) > MAX_AGENT_CONTEXT_BYTES // 2:
+        messages.pop(0)
+        omitted += 1
+    context["brainstorm_messages_omitted"] = omitted
+    context["context_manifest"]["sources"].append({
+        "category": "brainstorm_messages",
+        "status": "selected",
+        "representation": "exact_saved_messages",
+        "reason": "Accepted messages in saved branch order; older originals remain durable.",
+        "source_ids": [item["step_id"] for item in messages],
+    })
+    return context
+
+
 def _portfolio_context(
     record: dict[str, Any],
     branch: dict[str, Any],
@@ -16242,7 +16338,12 @@ def _portfolio_context(
         "pending_investigation": branch.get("pending_investigation"),
         "protocol_completion_recovery": branch.get("protocol_completion_recovery"),
     }
-    context = _agent_context(branch_record, role, cycle, finalize=False)
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        context = _brainstorm_context(branch_record, role, cycle)
+    else:
+        context = _agent_context(branch_record, role, cycle, finalize=False)
     if branch_artifacts:
         previous = branch_artifacts[-1].get("skeptic_output")
         if isinstance(previous, dict):
@@ -16305,6 +16406,12 @@ def _portfolio_context(
             record["turns_per_round"],
             cycle,
         )
+    if brainstorm_messages.enabled(record):
+        if finalize:
+            _finalize_role_context(record, context)
+        else:
+            _refresh_context_manifest_bytes(context)
+        return context
     peer_candidates = [
         artifact for artifact in record["artifacts"] if artifact.get("strategy_id") != strategy_id
     ]
@@ -17820,8 +17927,10 @@ async def _service_optional_role_evidence(
     state_lock: asyncio.Lock,
 ) -> None:
     """Run the server-authorized advisory service outside admission and state locks."""
-    from sigma import research_supplied_evidence
+    from sigma import brainstorm_messages, research_supplied_evidence
 
+    if brainstorm_messages.enabled(_read(path, session_id)):
+        return
     service = getattr(research_supplied_evidence, "service_optional_role_evidence", None)
     if service is not None:
         await service(
@@ -17863,8 +17972,11 @@ def _portfolio_dispatch_context(
     validation_recovery_already_scheduled = any(
         item.get("validation_recovery_scheduled") is True for item in prior_role_attempts
     )
+    from sigma import brainstorm_messages
+
     if (
-        role == "skeptic"
+        not brainstorm_messages.enabled(record)
+        and role == "skeptic"
         and record.get("research_context_version") == 3
         and arm_marker is None
         and not _bounded_arm_external_guard(record)
@@ -17886,7 +17998,7 @@ def _portfolio_dispatch_context(
             "reason": "Bounded experiment arms do not authorize new external retrieval.",
         }
     else:
-        context["execution_tools"] = tools
+        context["execution_tools"] = [] if brainstorm_messages.enabled(record) else tools
     human_guidance = _guidance_for_target(record, strategy_id, role)
     context["human_guidance"] = human_guidance
     guidance_group = _manifest_source_group(
@@ -18723,7 +18835,11 @@ async def _portfolio_role_call(
                 call_record, role, context, timeout_seconds, step_id=step_id
             )
             response_received = True
-            _validate_guidance_acknowledgments(human_guidance, output)
+            from sigma import brainstorm_messages
+
+            _validate_guidance_acknowledgments(
+                human_guidance, output, brainstorm=brainstorm_messages.enabled(call_record)
+            )
             usage = response_usage
         except rq_bounded_admission.BoundedDispatchDenied as exc:
             # This exception is raised only before HTTP transport starts.
@@ -19680,9 +19796,45 @@ def _fail_portfolio_review(record: dict[str, Any], branch: dict[str, Any], exc: 
     )
 
 
+def _commit_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> None:
+    """Commit the pair cursor; accepted messages themselves are the durable history."""
+    from sigma import brainstorm_messages
+
+    cycle = branch["cycle"]
+    messages = [
+        item for item in brainstorm_messages.history(record, branch["strategy_id"])
+        if item["cycle"] == cycle
+    ]
+    if (
+        [item["speaker"] for item in messages] != ["ai_1", "ai_2"]
+        or messages[0]["message"] != branch["pending_investigation"]["message"]
+        or messages[1]["message"] != branch["pending_skeptic"]["message"]
+    ):
+        raise ProjectError("Brainstorm pair does not match the accepted message steps.")
+    branch.pop("pending_investigation")
+    branch.pop("pending_skeptic")
+    branch["last_decision"] = "continue"
+    branch["status"] = "running"
+    branch["current_action"] = "Investigator"
+    branch["reason"] = "Both co-investigator messages saved."
+    _event(
+        record,
+        "brainstorm.pair_completed",
+        f"{branch['strategy_title']}: co-investigator exchange {cycle} saved.",
+    )
+
+
 def _commit_portfolio_review_safely(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], path: str
 ) -> None:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        try:
+            _commit_brainstorm_pair(record, branch)
+        except (ValueError, TypeError, KeyError, ProjectError) as exc:
+            _fail_portfolio_review(record, branch, exc)
+        return
     if record.get("iteration_contract_version") == CONTRACT_VERSION:
         created = False
         try:
@@ -21606,7 +21758,16 @@ def _supervisor_pair_input(
                     "guidance_receipt": row["guidance_receipt"],
                 }
             )
-    texts = {role: json.dumps(step["output"], ensure_ascii=False) for role, step in pair.items()}
+    from sigma import brainstorm_messages
+
+    texts = {
+        role: (
+            brainstorm_messages.BrainstormMessage.model_validate(step["output"]).message
+            if brainstorm_messages.enabled(step)
+            else json.dumps(step["output"], ensure_ascii=False)
+        )
+        for role, step in pair.items()
+    }
     details: dict[str, Any] = {
         "participant_access": access,
         "current_output_chars": {
