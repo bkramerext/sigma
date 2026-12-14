@@ -6306,8 +6306,23 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
                 accepted[step_id] = (
                     slot,
                     message.message,
-                    step.get("admitted_attempt_id"),
-                    step.get("pmt"),
+                    *(
+                        deepcopy(step.get(field))
+                        for field in (
+                            "attempt_id",
+                            "request_id",
+                            "admitted_attempt_id",
+                            "model",
+                            "reasoning_effort",
+                            "provider",
+                            "connection_id",
+                            "funding",
+                            "pmt",
+                            "usage",
+                            "provenance",
+                            "inference_observation",
+                        )
+                    ),
                 )
             return accepted
 

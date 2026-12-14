@@ -106,6 +106,11 @@ class BrainstormMessagesTests(unittest.TestCase):
             ("cycle", 2),
             ("role", "skeptic"),
             ("strategy_id", "other"),
+            ("attempt_id", "other"),
+            ("model", "other-model"),
+            ("reasoning_effort", "high"),
+            ("provider", "vertex"),
+            ("connection_id", "other-connection"),
             ("status", "failed"),
             (bm.KEY, None),
         ):
