@@ -187,3 +187,7 @@ POKE | G | NOW
 ## Directive 2026-12-14/49 — REPAIR FOLLOW-THROUGH
 Current PR head 712cadb2 with SecondaryUnconfiguredError fixed and fresh CI queued/running. B,Y,M,R assigned focused follow-ups. Integrate B Ruff patch a8c0bafc and R Ruff e4ba74e0 if absent without overwriting current head. C new feat/1512-role-pmt e0498c19f exposes paper canonical job/budget seam; coordinate with M/C for native claim. When current CI completes, group remaining failures by root cause and direct targeted fixes. No merge.
 POKE | G | WHEN IDLE
+
+## Directive 2026-12-14/50 — EXACT-HEAD FAILURE REPAIR
+CURRENT PR HEAD 712cadb2 CI has 16 success/5 failure/11 in progress. Failed: Ruff 49406674430 (R), B1 candidate 49406674258 (B with C coordination), registered-conversion 49406674283 (Y), research ingress 49406674218 (C), offline provider routing helpers 49406674152 (R). B/Y/R newly dispatched; C/M working paper shared API/caller. C /41 now published claim_auxiliary_attempt + canonical paper job/budget, ready for M. Integrate C published claim API once exact branch known, then M paper caller, and B/R/Y fixes, using expected-head fast-forward and no stale overwrite. Monitor 11 running jobs; assign new failures to owners. No main merge.
+POKE | G | NOW
