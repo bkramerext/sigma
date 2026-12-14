@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 from sigma.provider_routing import validate_choice
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sigma.provider_catalog_cache import CatalogRows
     from sigma.provider_pmt import PMT
     from sigma.provider_routing import CatalogScope
@@ -56,6 +58,7 @@ def choose_auxiliary_pair(
     effort: str,
     models: CatalogRows,
     require_streaming: bool,
+    pair_authorized: Callable[[str, str], bool] | None = None,
 ) -> tuple[str, str]:
     """Choose a lower-tier Medium pair only from the same verified catalog.
 
@@ -81,7 +84,9 @@ def choose_auxiliary_pair(
         return original
 
     for candidate in candidates:
-        if candidate not in rows:
+        if candidate not in rows or (
+            pair_authorized is not None and not pair_authorized(candidate, "medium")
+        ):
             continue
         try:
             validate_choice(
@@ -104,6 +109,7 @@ def derive_auxiliary_pmt(
     scope: CatalogScope,
     models: CatalogRows,
     require_streaming: bool,
+    pair_authorized: Callable[[str, str], bool] | None = None,
 ) -> PMT:
     """Preserve the declarative provider and sponsorship metadata."""
     model, thinking = choose_auxiliary_pair(
@@ -113,6 +119,7 @@ def derive_auxiliary_pmt(
         effort=pmt.thinking,
         models=models,
         require_streaming=require_streaming,
+        pair_authorized=pair_authorized,
     )
     if (model, thinking) == (pmt.model, pmt.thinking):
         return pmt

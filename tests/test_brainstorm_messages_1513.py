@@ -4,6 +4,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -41,9 +42,8 @@ class BrainstormMessagesTests(unittest.TestCase):
             {"message": "Idea", "score": 1},
             {"message": "x" * 12001},
         ):
-            with self.subTest(data_type=type(data["message"])):
-                with self.assertRaises(ValidationError):
-                    bm.BrainstormMessage.model_validate(data)
+            with self.subTest(data_type=type(data["message"])), self.assertRaises(ValidationError):
+                bm.BrainstormMessage.model_validate(data)
         for version in (None, True, 2, "1"):
             self.assertFalse(bm.enabled({bm.KEY: version}))
         with self.assertRaises(ProjectError):
@@ -86,6 +86,103 @@ class BrainstormMessagesTests(unittest.TestCase):
         )
 
 
+    def test_accepted_messages_are_immutable(self):
+        step = {
+            "id": "one",
+            "strategy_id": "s",
+            "cycle": 1,
+            "role": "investigator",
+            "status": "completed",
+            bm.KEY: bm.VERSION,
+            "output": {"message": "original"},
+        }
+        original = {bm.KEY: bm.VERSION, "steps": [step]}
+        updated = deepcopy(original)
+        updated["steps"][0]["duration"] = 1
+        rs._assert_session_build_immutable(original, updated)
+        for key, value in (
+            ("output", {"message": "changed"}),
+            ("id", "other"),
+            ("cycle", 2),
+            ("role", "skeptic"),
+            ("strategy_id", "other"),
+            ("attempt_id", "other"),
+            ("model", "other-model"),
+            ("reasoning_effort", "high"),
+            ("provider", "vertex"),
+            ("connection_id", "other-connection"),
+            ("status", "failed"),
+            (bm.KEY, None),
+        ):
+            updated = deepcopy(original)
+            updated["steps"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ProjectError):
+                rs._assert_session_build_immutable(original, updated)
+        for steps in ([], [step, {**step, "id": "two"}], [step, step]):
+            with self.subTest(steps=steps), self.assertRaises(ProjectError):
+                rs._assert_session_build_immutable(original, {**original, "steps": steps})
+        legacy = {"steps": [{**step, bm.KEY: None}]}
+        rs._assert_session_build_immutable(legacy, {"steps": []})
+
+    def test_stopped_complete_pending_pair_recovers_next_round_without_artifact(self):
+        branch = {
+            "strategy_id": "s",
+            "strategy_title": "Idea",
+            "status": "stopped",
+            "cycle": 1,
+            "pending_investigation": {"message": "first"},
+            "pending_skeptic": {"message": "second"},
+        }
+        record = {
+            bm.KEY: bm.VERSION,
+            "id": "session",
+            "status": "stopped",
+            "cycle_limit": 2,
+            "scheduler_version": 2,
+            "strategy_runs": [branch],
+            "artifacts": [],
+            "steps": [
+                {
+                    bm.KEY: bm.VERSION,
+                    "id": role,
+                    "role": role,
+                    "status": "completed",
+                    "strategy_id": "s",
+                    "cycle": 1,
+                    "output": {"message": message},
+                }
+                for role, message in (("investigator", "first"), ("skeptic", "second"))
+            ],
+        }
+        original = deepcopy(record)
+        plan, error = rs._protocol_completion_recovery_plan(record)
+        self.assertIsNone(error)
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        self.assertEqual(plan["required_calls"], 2)
+        self.assertEqual(plan["completed_turns"], 2)
+        self.assertEqual(
+            (plan["branches"][0]["role"], plan["branches"][0]["cycle"]), ("investigator", 2)
+        )
+        self.assertEqual(record, original)
+        branch["pending_skeptic"] = {"message": "wrong"}
+        self.assertIsNone(rs._protocol_completion_recovery_plan(record)[0])
+        branch["pending_skeptic"] = {"message": "second"}
+        duplicate_id = deepcopy(record)
+        duplicate_id["steps"][1]["id"] = duplicate_id["steps"][0]["id"]
+        with self.assertRaisesRegex(ProjectError, "does not match"):
+            rs._require_accepted_brainstorm_pair(duplicate_id, branch)
+        wrong_cycle = deepcopy(record)
+        wrong_cycle["steps"][1]["cycle"] = 2
+        with self.assertRaisesRegex(ProjectError, "does not match"):
+            rs._require_accepted_brainstorm_pair(wrong_cycle, branch)
+        rs._commit_brainstorm_pair(record, branch)
+        self.assertNotIn("pending_skeptic", branch)
+        self.assertNotIn("pending_investigation", branch)
+        self.assertEqual(record["steps"], original["steps"])
+        self.assertEqual(record["artifacts"], [])
+
+
 class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_worker_stop_resume_preserves_first_message(self):
         from research_sessions_part1 import setup, wait_for
@@ -104,7 +201,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def provider(record, role, context, timeout_seconds=None, step_id=None):
                 self.assertTrue(bm.enabled(record))
                 self.assertTrue(bm.enabled(context))
-                self.assertEqual(list(rs._role_wire_schema(role, context)["properties"]), ["message"])
+                self.assertEqual(
+                    list(rs._role_wire_schema(role, context)["properties"]), ["message"]
+                )
                 self.assertNotIn("obligation_ledger", context)
                 messages = [row["message"] for row in context["brainstorm_messages"]]
                 observed.append((role, messages, step_id))
@@ -117,7 +216,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.dict(os.environ, {"SIGMA_REFERENCE_COMPILATION_ENABLED": "false"}),
-                patch("sigma.research_reference_content._read_remote", side_effect=OSError("offline")),
+                patch(
+                    "sigma.research_reference_content._read_remote", side_effect=OSError("offline")
+                ),
                 patch.object(rs, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(rs, "configuration", new=AsyncMock(return_value=config)),
                 patch.object(rs, "_call", new=AsyncMock(side_effect=provider)),
@@ -151,7 +252,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     saved = rs._read(str(path), session_id)
                     history = bm.history(saved, strategy.id)
                     self.assertEqual([row["message"] for row in history], [first])
-                    original = next(step for step in saved["steps"] if step["id"] == history[0]["step_id"])
+                    original = next(
+                        step for step in saved["steps"] if step["id"] == history[0]["step_id"]
+                    )
                     resumed = await rs.control_session(str(path), session_id, "resume")
                     self.assertEqual(resumed["status"], "queued")
                     result = await wait_for(path, session_id)
@@ -162,7 +265,9 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         [first, second],
                     )
                     self.assertEqual(final["steps"][0], original)
-                    self.assertEqual([row[0] for row in observed], ["investigator", "skeptic", "skeptic"])
+                    self.assertEqual(
+                        [row[0] for row in observed], ["investigator", "skeptic", "skeptic"]
+                    )
                     self.assertEqual(observed[-1][1], [first])
                     self.assertEqual(len({row[2] for row in observed}), 3)
                     self.assertEqual(final["artifacts"], [])

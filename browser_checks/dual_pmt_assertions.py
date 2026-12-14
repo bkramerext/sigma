@@ -42,8 +42,14 @@ def assert_slot_edit(
     assert after.enabled == before.enabled
     assert (
         after.revision != before.revision
-        or (slot == "primary" and after.primary_preference_revision != before.primary_preference_revision)
-        or (slot == "secondary" and after.secondary_preference_revision != before.secondary_preference_revision)
+        or (
+            slot == "primary"
+            and after.primary_preference_revision != before.primary_preference_revision
+        )
+        or (
+            slot == "secondary"
+            and after.secondary_preference_revision != before.secondary_preference_revision
+        )
     )
     if slot == "primary":
         assert after.primary == expected
@@ -89,9 +95,7 @@ def assert_master_controls(
         expect(secondary_tab).to_be_disabled()
 
 
-def assert_secondary_controls(
-    dialog: Locator, secondary_master: Locator, swap: Locator
-) -> None:
+def assert_secondary_controls(dialog: Locator, secondary_master: Locator, swap: Locator) -> None:
     # Check the actual dialog, not a mock implementation of the wording.
     for phrase in ("Skeptic", "Supervisor", "second co-investigator", "Brainstorm", "Primary"):
         expect(dialog).to_contain_text(phrase)
@@ -150,7 +154,9 @@ def assert_actual_pmt(
     if expected is not None:
         expect(visible.filter(has_text=expected).first).to_be_visible()
     else:
-        assert not_current or forbidden_display, "Supply known incorrect labels for unknown provenance"
+        assert not_current or forbidden_display, (
+            "Supply known incorrect labels for unknown provenance"
+        )
     if not_current is not None and not_current != expected:
         expect(visible.filter(has_text=not_current)).to_have_count(0)
     for label in forbidden_display:

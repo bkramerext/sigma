@@ -6,6 +6,7 @@ settlement and domain-specific freshness require separate acceptance.
 """
 
 import hashlib
+import hmac
 import json
 import tempfile
 import unittest
@@ -13,10 +14,10 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
-from sigma import api
+from sigma import api, cloud_auth, personal_browser
 from sigma.inference_adapter import (
     AttemptReceipt,
     InferenceObservation,
@@ -27,10 +28,15 @@ from sigma.inference_adapter import (
 from sigma.projects import ProjectError
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_personal_evidence import (
+    PersonalBoundObservation,
+    SignedPersonalObservation,
+    VerifiedPersonalBoundSource,
+)
 from sigma.provider_pmt import PMT, format_pmt, pmt_for_binding, role_slot
 from sigma.provider_pricing import reviewed_openai_bounds
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
-from sigma.provider_resolver import AttemptRequest, binding_for
+from sigma.provider_resolver import AttemptRequest, RouteResolver, binding_for
 from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
 from sigma.provider_settings import ProviderSettings
@@ -51,7 +57,14 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             "owner", self.connection, "openai", "principal", None, None, "auth", "capability"
         )
         self.vertex_scope = CatalogScope(
-            "owner", "vertex", "vertex", "google-principal", "billing", "global", "auth", "capability"
+            "owner",
+            "vertex",
+            "vertex",
+            "google-principal",
+            "billing",
+            "global",
+            "auth",
+            "capability",
         )
         self.options = (
             ConnectionOption("owner", self.connection, "chatgpt_sponsored", "available", True),
@@ -85,10 +98,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             action="select",
             expected_revision=self.store.selection(self.browser.owner, slot=slot).revision,
             connection_id=connection,
-            verified_connections={
-                self.connection: "chatgpt_sponsored",
-                "vertex": "gemini",
-            },
+            verified_connections={option.connection_id: option.kind for option in self.options},
             slot=slot,
             model_selection_enabled=enabled,
         )
@@ -108,10 +118,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
                 self.browser.owner, connection, slot=slot
             ).revision,
             connection_id=connection,
-            verified_connections={
-                self.connection: "chatgpt_sponsored",
-                "vertex": "gemini",
-            },
+            verified_connections={option.connection_id: option.kind for option in self.options},
             model_id=model,
             thinking_id=effort,
             current_scope=scope,
@@ -153,16 +160,14 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             transport_mode=(
                 None
                 if connection is None
-                else "api_key"
+                else ("chatgpt" if self.options[0].kind == "chatgpt" else "api_key")
                 if connection == self.connection
                 else "gemini"
             ),
         )
 
     async def resolve(self, *, slot="primary", task=None):
-        return await read_selection(
-            self.store, self.snapshot, self.session, slot=slot, task=task
-        )
+        return await read_selection(self.store, self.snapshot, self.session, slot=slot, task=task)
 
     def binding(self, selected, *, slot="primary", task=None):
         request = AttemptRequest(
@@ -172,7 +177,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             "operation",
             4,
             100_000,
-            Decimal("5"),
+            Decimal(5),
             "all_provider",
             attempt_id=uuid4().hex,
             slot=slot,
@@ -243,8 +248,9 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.resolve(slot=slot)
         for selected in (primary, secondary):
-            with self.assertRaises(ValueError), selected.dispatch_fence(
-                self.store, self.browser.owner
+            with (
+                self.assertRaises(ValueError),
+                selected.dispatch_fence(self.store, self.browser.owner),
             ):
                 self.fail("browse-only setting admitted an attempt")
 
@@ -336,15 +342,13 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         registration = Mock()
         registration._resolver.return_value = resolver
         budget = ExecutionBudget(
-            1, 100_000, Decimal("5"), "all_provider", Limits(30, 100_000, 100_000, 4000)
+            1, 100_000, Decimal(5), "all_provider", Limits(30, 100_000, 100_000, 4000)
         )
         for task in ("paper_eli5", "paper_preview_markdown", None):
             admitted = ProviderRegistration.paper_auxiliary(
                 registration, self.browser, budget, task=task
             )
-            _, config = await admitted.preflight(
-                "project", "project.sigma", self.connection
-            )
+            _, config = await admitted.preflight("project", "project.sigma", self.connection)
             self.assertEqual(
                 (config["model"], config["reasoning_effort"]),
                 ("gpt-6-luna", "medium") if task else ("gpt-6.1-sol", "high"),
@@ -367,3 +371,102 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
                 {},
             )
         )
+
+    async def test_personal_auxiliary_requires_original_and_candidate_project_grants(self):
+        self.connection = "personal"
+        self.scope = replace(
+            self.scope,
+            connection_id=self.connection,
+            inference_principal="cloud_personal_chatgpt:fixture",
+            capability_revision="openai-reviewed-2026-10-23",
+        )
+        self.options = (
+            ConnectionOption("owner", self.connection, "chatgpt", "available", True),
+            self.options[1],
+        )
+        self.models[self.connection] = tuple(
+            self.row(self.scope, model)
+            for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna")
+        )
+        self.select("primary", self.connection)
+        self.preference("primary", self.connection, "gpt-6-astra", "high")
+
+        key = b"synthetic-test-key-not-a-real-secret"
+        signed = []
+        for project, model, effort in (
+            ("project-a", "gpt-6-astra", "high"),
+            ("project-a", "gpt-6-luna", "medium"),
+            ("project-b", "gpt-6.1-sol", "medium"),
+            ("project-c", "gpt-6-astra", "high"),
+        ):
+            observation = PersonalBoundObservation(
+                self.scope.owner,
+                project,
+                self.scope.connection_id,
+                self.scope.inference_principal,
+                self.scope.authorization_generation,
+                model,
+                effort,
+                4000,
+                100,
+                200,
+                uuid4().hex,
+                "bounded_direct_subscription_generation",
+            )
+            signed.append(
+                SignedPersonalObservation(
+                    observation, hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest()
+                )
+            )
+        source = VerifiedPersonalBoundSource(
+            verifier_key=key, observations=tuple(signed), clock=lambda: 150
+        )
+        resolver = RouteResolver(
+            self.browser, self.store, self.snapshot, Mock(), personal_source=source
+        )
+        derived = await resolver._selection_for_scope("project-a", task="paper_eli5")
+        self.assertEqual(derived.pmt, PMT("openai", "gpt-6-luna", "medium"))
+        self.assertEqual(derived.preference_pair, ("gpt-6-astra", "high"))
+        retained = await resolver._selection_for_scope("project-c", task="paper_eli5")
+        self.assertEqual(retained.pmt, PMT("openai", "gpt-6-astra", "high"))
+        with self.assertRaises(ProjectError):
+            await resolver._selection_for_scope("project-b", task="paper_eli5")
+        substantive = await resolver._selection_for_scope("project-a")
+        self.assertEqual(substantive.pmt, PMT("openai", "gpt-6-astra", "high"))
+
+    async def test_managed_native_personal_auxiliary_does_not_require_registered_bound(self):
+        self.connection = "personal"
+        self.scope = replace(
+            self.scope,
+            connection_id=self.connection,
+            inference_principal="cloud_personal_chatgpt:fixture",
+            capability_revision="openai-reviewed-2026-10-23",
+        )
+        self.options = (
+            ConnectionOption("owner", self.connection, "chatgpt", "available", True),
+            self.options[1],
+        )
+        self.models[self.connection] = tuple(
+            self.row(self.scope, model) for model in ("gpt-6.1-sol", "gpt-6-luna")
+        )
+        self.select("primary", self.connection)
+        self.preference("primary", self.connection, "gpt-6.1-sol", "high")
+        with tempfile.TemporaryDirectory() as directory:
+            registration = ProviderRegistration(Path(directory), bounded_vertex_admission=True)
+            registration.store = self.store
+            with (
+                patch.object(registration, "_managed_snapshot_fence", return_value=self.snapshot),
+                patch.object(cloud_auth, "config", return_value=Mock(local=True)),
+                patch.object(personal_browser, "enabled", return_value=False),
+            ):
+                selected = await registration.managed_launch_selection(
+                    self.browser, task="paper_eli5"
+                )
+                self.assertEqual(selected.pmt, PMT("openai", "gpt-6-luna", "medium"))
+                self.assertEqual(selected.preference_pair, ("gpt-6.1-sol", "high"))
+                self.assertEqual(registration.managed_launch_route(selected), "native_personal")
+                with selected.dispatch_fence(self.store, self.browser.owner):
+                    pass
+        resolver = RouteResolver(self.browser, self.store, self.snapshot, Mock())
+        with self.assertRaises(ProjectError):
+            await resolver._selection_for_scope("project-a", task="paper_eli5")

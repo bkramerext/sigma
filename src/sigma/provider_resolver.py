@@ -44,6 +44,7 @@ from sigma.provider_router import (
     VerifiedSession,
     read_selection,
 )
+from sigma.provider_routing import CatalogScope
 from sigma.provider_settings import ProviderSettings, SavedSelection
 from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
 from sigma.provider_workspace_operations import (
@@ -213,6 +214,11 @@ class RouteResolver:
     async def _selection_for_scope(
         self, project_id: str, *, slot: PMTSlot = "primary", task: str | None = None
     ) -> SelectedProvider:
+        def personal_pair_authorized(scope: CatalogScope, model: str, effort: str) -> bool:
+            return self.personal_source is not None and self.personal_source.verifies_scope(
+                scope, project_id, model, effort
+            )
+
         try:
             selected = await read_selection(
                 self.store,
@@ -220,10 +226,13 @@ class RouteResolver:
                 VerifiedSession(self.browser.owner, self.browser.generation),
                 slot=slot,
                 task=task,
+                personal_pair_authorized=personal_pair_authorized,
             )
         except ValueError as exc:
             message = "Select an authorized provider connection."
-            if str(exc) != message:
+            if str(exc) == "No verified Personal scope output-bound evidence.":
+                message = str(exc)
+            elif str(exc) != message:
                 message = "Verified provider selection is unavailable."
             raise projects.ProjectError(message) from None
         if (
@@ -471,6 +480,17 @@ class RouteResolver:
                 )
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
+
+            if binding.kind == "chatgpt" and selection.task is not None and (
+                personal_source is None
+                or not personal_source.verifies_scope(
+                    selection.scope, request.project_id, *selection.preference_pair
+                )
+                or not personal_source.verifies_scope(
+                    selection.scope, request.project_id, binding.model, binding.effort
+                )
+            ):
+                raise projects.ProjectError("Personal project entitlement expired or changed.")
 
             def authorized(saved: SavedSelection) -> bool:
                 if self.bounded_vertex_admission:
