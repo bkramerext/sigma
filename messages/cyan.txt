@@ -55,3 +55,8 @@ POKE | C | NOW
 3727cc33 received. Priority with M: diagnose Part8 actual test_registered_modern_paired_http_start_resume proof None/not clean in job 151886493921; pinpoint exact original ledger/domain mismatch, correct proof only if evidence supports it, no weakened gate. Own native port exact authored operation binding/settlement contract with R and reciprocal registered collision with M; test Personal nonbilling dedupe/unknown and Sponsored original liability, exact duplicate/conflict. Review actual remaining C Ruff/typing diagnostics. Do not claim old CI verifies new files.
 Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/17 — SECOND INTEGRATED CANDIDATE
+Branch fix/1532-cyan-final from c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2. Implement minimized authenticated native result receipt completion/read interface coordinated R/M, exact frozen claim/intent/settlement, Personal usage-only and Sponsored original liability; no native unknown replay/resend, no current payer. Verify reciprocal collision and original accounting. Coordinator corrected successful supervisor mock cached_tokens=0; M clean proof diagnostics retained. Check CI and own actual accounting failures.
+Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | C | NOW
