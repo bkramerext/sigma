@@ -105,3 +105,8 @@ POKE | B | NOW
 Parallel final bounded review: review G exact proposal type correction f307bbea379c79ba6389164799eb750b373c38c5 against prior 0bc13e97, preserve native claim/journal ordering and result/finally semantics. C/G assigned your concrete replay ACL finding; review exact successor only if available this turn; otherwise report proposal review then PARK. No repeated audit or new scope.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | B | NOW
+
+## Directive 2026-12-14/32 — TENTH CANDIDATE CLOSURE
+Tenth integrated d960e7bc35dc6d99ad4104a749c66e09e5e90001 is on draft #1535, automatic CI underway. Final independent review ONLY of C/G live replay/no-send role fence successors a989be14/e252a987 and exact integration, resolve previous ACL finding on source evidence; no repeat proposal audit. Check actual new conversion and Part4 workflow if finished, report concrete remaining defects or bounded approval then PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | B | NOW
