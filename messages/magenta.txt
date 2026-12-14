@@ -171,3 +171,7 @@ POKE | M | NOW
 ## Directive 2026-12-14/46 — REPAIR FOLLOW-THROUGH
 C published feat/1512-role-pmt e0498c19fd23b73c7b5be8fdf09a5111359108b8 exposing canonical paper job/frozen budget. Inspect new API now; coordinate exact remaining reserve_native_auxiliary_attempt with C via #1510. Implement paper caller and paper-specific AttemptAuthority with available job/budget seam, fail closed at missing claim port; publish REAL source/tests rather than status-only blocked note. Never claim mixed paper portability before native claim/receipt exists. Report exact commit to G.
 POKE | M | NOW
+
+## Directive 2026-12-14/47 — CURRENT HEAD
+Current PR head 7093e82bcada18d4b4638f538c7616c14dafddad integrated your paper adapter 4bd6efc0 with C native paper API. URGENT: review actual end-to-end native paper claim/receipt and original job/budget binding on integrated tree; inspect fresh paper CI outcomes as they finish, fix any paper-specific failing assertion or incomplete caller path in papers.py/paper_native_attempt.py, and publish exact commit. No repeat status-only blocked report, no paid calls. If paper tests pass, report proof and park.
+POKE | M | NOW
