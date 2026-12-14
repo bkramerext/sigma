@@ -621,9 +621,16 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(result["saved"])
                     self.assertEqual(result["text"], "The fixture declaration proves True.")
                     self.assertEqual(result["sources"][0]["sha256"], lean_sha)
-                    replay = events(await client.post("/api/explorelean/analyze", json=analysis))[
-                        -1
-                    ]
+                    with patch(
+                        "sigma.workspace_inference_ingress.selection",
+                        side_effect=AssertionError("Replay must not consult provider selection."),
+                    ) as select:
+                        replay = events(
+                            await client.post("/api/explorelean/analyze", json=analysis)
+                        )[-1]
+                        recovered_turn = events(await client.post("/api/chat/turn", json=turn))[-1]
+                        self.assertEqual(recovered_turn, first[-1])
+                        select.assert_not_called()
                     self.assertEqual(replay, result)
                     self.assertEqual(len(calls), 3)
                     saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
@@ -653,9 +660,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(tuple(receipt), (None, 28))
                                 self.assertEqual(
                                     row["charged_units"],
-                                    cloud_research._money_units(
-                                        Decimal("0.0004035"), upward=True
-                                    ),
+                                    cloud_research._money_units(Decimal("0.0004035"), upward=True),
                                 )
                             joined = db.execute(
                                 "SELECT j.job_kind,j.project_id,j.workspace_id,a.call_limit,"
