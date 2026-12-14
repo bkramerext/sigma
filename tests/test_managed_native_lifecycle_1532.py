@@ -414,7 +414,10 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 "input_tokens_details": {"cached_tokens": 0},
             },
             "output": [
-                {"type": "message", "content": [{"type": "output_text", "text": json.dumps(output)}]}
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": json.dumps(output)}],
+                }
             ],
         }
         sends = []
@@ -452,7 +455,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(provider_lifecycle, "role_fence", return_value=nullcontext(live)),
                 patch.object(provider_lifecycle, "locked_job_quota", return_value=quota),
                 patch.object(provider_native_claims, "locked_job_quota", return_value=quota),
-                patch.object(provider_native_claims, "current_project_admission", return_value=proof),
+                patch.object(
+                    provider_native_claims, "current_project_admission", return_value=proof
+                ),
                 patch.object(
                     provider_project_fence, "execution_locator", return_value=project_path.name
                 ),
@@ -475,7 +480,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                     side_effect=AssertionError("ambient allowance"),
                 ),
                 patch.object(rs, "_require_current_local_backend"),
-                patch.object(rs.rq_bounded_admission, "validate_execution_record", return_value=None),
+                patch.object(
+                    rs.rq_bounded_admission, "validate_execution_record", return_value=None
+                ),
                 patch.object(rs, "_role_schema_model"),
                 patch.object(rs, "_role_request_payload", return_value=payload),
                 patch.object(rs, "_assert_safe_role_request"),
