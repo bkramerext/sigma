@@ -20,6 +20,23 @@ export function effectiveConnection(inventory: Inventory): Connection | undefine
   if ((inventory.mode === 'explicit' || inventory.explicit_selection) && inventory.requested_connection_id !== inventory.effective_connection_id) return undefined;
   return inventory.connections.find(c => c.connection_id === inventory.effective_connection_id && c.availability === 'available');
 }
+/** A dialog draft is not a persisted browse-only choice. Preserve a server
+ * resolved automatic selection, and permit explicit None from unchosen or
+ * unresolved states without ever inferring a fallback connection. */
+export function dialogInitialConnection(inventory: Inventory): Connection | undefined {
+  if (inventory.mode === 'browse' || inventory.model_selection_enabled === false) return undefined;
+  if (inventory.mode === 'auto' && inventory.requested_connection_id === null) return effectiveConnection(inventory);
+  return inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
+}
+export function isUnchangedProviderDraft(inventory: Inventory, enabled: boolean, kind: ProviderKind, next: ProviderKind, active: boolean): boolean {
+  return active ? enabled && next === kind : !enabled && inventory.mode === 'browse';
+}
+/** Registered disconnects are selection-revision fenced; legacy setup is not.
+ * The operation ID is added once by the existing durable journal. */
+export function geminiDisconnectBody(connectionId: string, revision: string, registered: boolean): { connection_id: string; expected_revision?: string } {
+  if (registered && !revision) throw new Error('Current provider inventory revision is required');
+  return registered ? { connection_id: connectionId, expected_revision: revision } : { connection_id: connectionId };
+}
 export type ProjectDiscovery = {
   pending_id: string; account_label: string; projects: { project_id: string; label: string }[];
   discovery_status: 'ready' | 'empty' | 'discovery_denied' | 'truncated' | 'error';

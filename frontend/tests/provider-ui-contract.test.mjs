@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -9,7 +9,7 @@ test('server selection is authoritative, explicit mismatch never falls back', ()
   assert.equal(effectiveConnection({ ...base, mode: 'explicit', requested_connection_id: 'c1' }), undefined);
   assert.equal(effectiveConnection({ ...base, effective_connection_id: null }), undefined);
   assert.equal(effectiveConnection({ ...base, connections: [personal, { ...gemini, availability: 'temporarily_throttled' }] }), undefined);
-  assert.deepEqual(providerKinds, ['chatgpt', 'chatgpt_sponsored', 'gemini', 'claude']);
+  assert.deepEqual(providerKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini', 'claude']);
 });
 test('singleton preselection is data only; invalid and unauthorized manual IDs rejected', () => {
   const d = { pending_id: 'p', account_label: 'fixture', projects: [{ project_id: 'sample-project', label: 'Sample' }], discovery_status: 'ready', manual_allowed: false };
@@ -35,7 +35,7 @@ test('catalog and thinking capabilities are connection-specific and preserve tra
 
 test('explicit selection and browse never derive an effective provider from saved history', () => {
   const base = { revision: '1', explicit_selection: true, mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [personal, gemini] };
-  assert.deepEqual(explicitProviderKinds, ['chatgpt', 'chatgpt_sponsored', 'gemini']);
+  assert.deepEqual(explicitProviderKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini']);
   assert.equal(effectiveConnection(base), personal);
   assert.equal(effectiveConnection({ ...base, mode: 'browse', model_selection_enabled: false }), undefined);
   assert.equal(effectiveConnection({ ...base, requested_connection_id: null }), undefined);
@@ -48,4 +48,135 @@ test('normalized manual fallback distinguishes provider-specific and shared limi
   assert.doesNotMatch(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'shared' }), /Choose another provider/);
   assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'provider' }), null);
   assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'unknown', scope: 'provider' }), null);
+});
+
+test('unchosen and unresolved are not persisted None; automatic selection is server authoritative', () => {
+  const unchosen = { revision: '1', mode: 'explicit', explicit_selection: true, model_selection_enabled: true, requested_connection_id: null, effective_connection_id: null, connections: [personal, gemini] };
+  const browse = { ...unchosen, mode: 'browse', model_selection_enabled: false };
+  const unresolved = { ...unchosen, requested_connection_id: 'unresolved-legacy:chatgpt' };
+  assert.equal(dialogInitialConnection(unchosen), undefined);
+  assert.equal(dialogInitialConnection(unresolved), undefined);
+  assert.equal(isUnchangedProviderDraft(unchosen, false, 'chatgpt', 'chatgpt', false), false);
+  assert.equal(isUnchangedProviderDraft(unresolved, false, 'chatgpt', 'chatgpt', false), false);
+  assert.equal(isUnchangedProviderDraft(browse, false, 'chatgpt', 'chatgpt', false), true);
+  assert.equal(isUnchangedProviderDraft(browse, false, 'chatgpt', 'chatgpt', true), false);
+  assert.equal(isUnchangedProviderDraft(unchosen, true, 'chatgpt', 'chatgpt', true), true);
+  assert.equal(isUnchangedProviderDraft(unchosen, true, 'chatgpt', 'gemini', true), false);
+  const sponsored = { connection_id: 's1', provider: 'chatgpt_sponsored', availability: 'available' };
+  const auto = { ...unchosen, explicit_selection: undefined, mode: 'auto', effective_connection_id: 's1', connections: [personal, sponsored] };
+  assert.equal(dialogInitialConnection(auto), sponsored);
+  assert.equal(dialogInitialConnection({ ...auto, effective_connection_id: null }), undefined);
+  assert.equal(dialogInitialConnection({ ...auto, connections: [personal, { ...sponsored, availability: 'unavailable' }] }), undefined);
+  assert.equal(dialogInitialConnection({ ...unchosen, requested_connection_id: 'c1', connections: [{ ...personal, availability: 'unavailable' }] })?.connection_id, 'c1');
+  assert.equal(dialogInitialConnection({ ...browse, requested_connection_id: 'c1', effective_connection_id: 'c1' }), undefined);
+});
+
+test('Minimal is retained by identity, not by provider-specific effort index', () => {
+  const minimal = { id: 'minimal', label: 'Minimal' };
+  const high = { id: 'high', label: 'High' };
+  assert.equal(compatibleEffort({ efforts: [high, minimal] }, 'minimal'), 'minimal');
+  assert.equal(compatibleEffort({ efforts: [minimal, high] }, 'minimal'), 'minimal');
+  assert.equal(compatibleEffort({ efforts: [high] }, 'minimal'), 'high');
+  assert.equal(compatibleEffort({ efforts: [] }, 'minimal'), null);
+});
+
+import { createProviderSessionFence, createGeminiSetupRequest } from '../src/provider-session-fence.ts';
+const deferred = () => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+};
+test('provider generation replacement rejects late inventory and old cleanup before dispatch', async () => {
+  const old = createProviderSessionFence();
+  old.activate();
+  const pending = deferred();
+  let oldSignal;
+  const read = old.run(undefined, signal => { oldSignal = signal; return pending.promise; });
+  old.deactivate();
+  const replacement = createProviderSessionFence();
+  replacement.activate();
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(await replacement.run(undefined, async () => 'new inventory'), 'new inventory');
+  let dispatched = false;
+  await assert.rejects(old.run(undefined, async () => { dispatched = true; }), { name: 'AbortError' });
+  assert.equal(dispatched, false);
+  pending.resolve('old inventory');
+  await assert.rejects(read, { name: 'AbortError' });
+  assert.equal(replacement.isActive(), true);
+});
+
+test('generation replacement fences a delayed write receipt and never clears the old journal', async () => {
+  const old = createProviderSessionFence();
+  old.activate();
+  const pending = deferred();
+  const journal = new Map([['old', 'pending'], ['new', 'pending']]);
+  const controller = new AbortController();
+  const receipt = old.run(controller.signal, async scoped => {
+    await pending.promise;
+    scoped.throwIfAborted();
+    journal.delete('old');
+    return 'applied';
+  });
+  old.deactivate();
+  const replacement = createProviderSessionFence();
+  replacement.activate();
+  await replacement.run(undefined, async scoped => { scoped.throwIfAborted(); journal.delete('new'); });
+  pending.resolve();
+  await assert.rejects(receipt, { name: 'AbortError' });
+  assert.deepEqual([...journal.entries()], [['old', 'pending']]);
+  assert.equal(controller.signal.aborted, false);
+});
+
+test('session fence honors caller abort and keeps prior effect activation retired', async () => {
+  const fence = createProviderSessionFence();
+  fence.activate();
+  const pending = deferred();
+  const old = fence.run(undefined, () => pending.promise);
+  fence.deactivate();
+  fence.activate();
+  pending.resolve('old');
+  await assert.rejects(old, { name: 'AbortError' });
+  const caller = new AbortController();
+  caller.abort();
+  let called = false;
+  await assert.rejects(fence.run(caller.signal, async () => { called = true; }), { name: 'AbortError' });
+  assert.equal(called, false);
+  assert.equal(await fence.run(undefined, async () => 'current'), 'current');
+});
+
+test('Gemini disconnect binds the confirmed inventory revision only for registered execution', () => {
+  assert.deepEqual(geminiDisconnectBody('connection', 'inventory-r1', true), { connection_id: 'connection', expected_revision: 'inventory-r1' });
+  assert.deepEqual(geminiDisconnectBody('connection', 'inventory-r1', false), { connection_id: 'connection' });
+  assert.throws(() => geminiDisconnectBody('connection', '', true), /inventory revision/);
+});
+
+test('legacy Gemini setup preserves diagnostics but fences delayed start and stale cleanup', async () => {
+  const original = globalThis.fetch;
+  const fence = createProviderSessionFence();
+  fence.activate();
+  const request = createGeminiSetupRequest(fence);
+  const pending = deferred();
+  const seen = [];
+  globalThis.fetch = (path, init) => {
+    seen.push({ path, init });
+    if (path.endsWith('/start')) return pending.promise;
+    return Promise.resolve(new Response(JSON.stringify({ detail: { code: 'busy' } }), { status: 409 }));
+  };
+  try {
+    const diagnostic = await request('status', { attempt_id: 'old' });
+    assert.deepEqual(diagnostic, { ok: false, status: 409, value: { detail: { code: 'busy' } } });
+    await request('connections');
+    assert.equal(seen[1].init.method, 'GET');
+    assert.equal(seen[1].init.body, undefined);
+    const start = request('start', {});
+    fence.deactivate();
+    assert.equal(seen[2].init.signal.aborted, true);
+    await assert.rejects(request('cancel', { attempt_id: 'old' }), { name: 'AbortError' });
+    pending.resolve(new Response(JSON.stringify({ attempt_id: 'old' })));
+    await assert.rejects(start, { name: 'AbortError' });
+    assert.equal(seen.length, 3);
+  } finally {
+    globalThis.fetch = original;
+    fence.deactivate();
+  }
 });

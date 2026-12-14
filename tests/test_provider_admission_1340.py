@@ -109,6 +109,117 @@ class AdmissionTests(unittest.TestCase):
             effort="high",
         )
 
+    def test_cumulative_input_serializes_claims_and_retains_unknown_hold(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        policy = replace(self.policy, cumulative_input_limit=150)
+        bindings = (self.binding, replace(self.binding, attempt_id="competing"))
+        barrier = Barrier(2)
+
+        def claim(binding):
+            barrier.wait(timeout=5)
+            try:
+                reserve_intent(self.wire(binding), binding.attempt_id, policy)
+            except cloud_research.CloudResearchUnavailable as exc:
+                self.assertIn("cumulative input cap", str(exc))
+                return None
+            return binding
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = [binding for binding in pool.map(claim, bindings) if binding is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        loser = next(binding for binding in bindings if binding != winner)
+        finish_intent(winner, AttemptReceipt("unknown"), winner.attempt_id)
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "cumulative input cap"
+        ):
+            reserve_intent(self.wire(loser), loser.attempt_id, policy)
+
+        # Each attempt reopens the database; omitting or changing a saved cap fails.
+        for new_limit in (None, 151):
+            with self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "explicit reconciliation"
+            ):
+                reserve_intent(
+                    self.wire(loser),
+                    loser.attempt_id,
+                    replace(policy, cumulative_input_limit=new_limit),
+                )
+        finish_intent(
+            winner,
+            AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200),
+            winner.attempt_id,
+        )
+        reserve_intent(self.wire(loser), loser.attempt_id, policy)
+        self.assertEqual(self.rows(loser.attempt_id)[0]["state"], "intent")
+
+    def test_reopened_input_cap_and_conflicting_receipt(self):
+        from sigma.provider_ordinary_budget import _saved_input_cap
+
+        policy = replace(self.policy, cumulative_input_limit=180)
+        reserve_intent(self.wire(), "claim", policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        finish_intent(self.binding, receipt, "claim")
+        with self.transaction() as db:
+            saved_limit = _saved_input_cap(db, "workspace", "job")
+            self.assertIsNone(_saved_input_cap(db, "other-workspace", "job"))
+        self.assertEqual(saved_limit, 180)
+        finish_intent(self.binding, replace(receipt, usage=UsageObservation(41, 20, 0, 0)), "claim")
+        second = replace(self.binding, attempt_id="second")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "receipt conflict"):
+            reserve_intent(
+                self.wire(second), "second", replace(policy, cumulative_input_limit=saved_limit)
+            )
+        self.assertEqual(self.rows()[0]["conflict"], 1)
+
+    def test_cumulative_input_rejects_corrupt_terminal_evidence(self):
+        policy = replace(self.policy, cumulative_input_limit=150)
+        reserve_intent(self.wire(), "claim", policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200), "claim"
+        )
+        second = replace(self.binding, attempt_id="second")
+        # Even matching stale digest columns cannot release input capacity.
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET digest='bad'")
+            db.execute("UPDATE provider_attempts_v1 SET receipt_digest='bad'")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        # The original raw counts, charge, and liability remain recorded.
+        self.assertEqual(self.rows()[0]["observed_input"], 40)
+
+    def test_cumulative_input_rejects_changed_counts_and_missing_evidence(self):
+        policy = replace(self.policy, cumulative_input_limit=150)
+        reserve_intent(self.wire(), "claim", policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200), "claim"
+        )
+        second = replace(self.binding, attempt_id="second")
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET input_tokens=30")
+            db.execute("UPDATE provider_attempts_v1 SET observed_input=30,token_hold=50")
+            db.execute("UPDATE calls SET input_tokens=30,token_reservation=50")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET invalid=1")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        with self.transaction() as db:
+            db.execute("DELETE FROM provider_receipt_evidence_v1")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+
+    def test_cumulative_input_rejects_retroactive_caps(self):
+        reserve_intent(self.wire(), "original", self.policy)
+        second = replace(self.binding, attempt_id="second")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "no verified"):
+            reserve_intent(
+                self.wire(second), "second", replace(self.policy, cumulative_input_limit=200)
+            )
+
     def test_legacy_binding_digest_and_explicit_sponsor_mode(self):
         legacy = asdict(self.binding)
         self.assertIsNone(legacy.pop("openai_mode"))
@@ -230,6 +341,18 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
         self.assertEqual(self.rows(), before)
 
+    def test_short_gemini_reconciliation_keeps_incomplete_terminal_hold(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        receipt = AttemptReceipt("terminal", UsageObservation(119, None, None, None), 200)
+        finish_intent(binding, receipt, "claim")
+
+        before, projection = self.rows()
+        self.assertEqual(before["state"], "unknown")
+        self.assertEqual(projection["token_reservation"], 250)
+        self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
+        self.assertEqual(self.rows(), (before, projection))
+
     def test_short_gemini_cache_rule_is_narrow(self):
         binding = replace(self.binding, model="gemini-3.7-flash")
         receipt = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
@@ -287,7 +410,9 @@ class AdmissionTests(unittest.TestCase):
         self.assertIsNone(settlement_cache_tokens(binding, receipt))
         for cached in (0, 6144, 7000):
             observed = replace(receipt, usage=replace(receipt.usage, cached_input_tokens=cached))
-            self.assertLessEqual(receipt_usage_cost(tariff, binding, observed), estimate)
+            observed_cost = receipt_usage_cost(tariff, binding, observed)
+            assert observed_cost is not None
+            self.assertLessEqual(observed_cost, estimate)
         for invalid in (
             replace(receipt, state="unknown"),
             replace(receipt, http_status=404),
@@ -319,8 +444,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.rows()[0], settled)
         with self.transaction() as db:
             raw = db.execute(
-                "SELECT cached_input_tokens FROM provider_receipt_evidence_v1 "
-                "WHERE digest=?",
+                "SELECT cached_input_tokens FROM provider_receipt_evidence_v1 WHERE digest=?",
                 (settled["receipt_digest"],),
             ).fetchone()
             self.assertEqual(tuple(raw), (None,))
@@ -331,9 +455,7 @@ class AdmissionTests(unittest.TestCase):
         omitted = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
         with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
             finish_intent(binding, omitted, "claim")
-        finish_intent(
-            binding, replace(omitted, usage=UsageObservation(119, 30, 5, 28)), "claim"
-        )
+        finish_intent(binding, replace(omitted, usage=UsageObservation(119, 30, 5, 28)), "claim")
         row, projection = self.rows()
         self.assertEqual(row["state"], "unknown")
         self.assertEqual(row["conflict"], 1)

@@ -43,9 +43,7 @@ def legacy_model() -> str:
 
 def validate_historical_effort(effort: str) -> None:
     """Validate a descriptive ID, without requiring a live provider catalog."""
-    if not isinstance(effort, str) or not re.fullmatch(
-        r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}", effort
-    ):
+    if not isinstance(effort, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}", effort):
         raise ValueError("Invalid historical Thinking identifier")
 
 

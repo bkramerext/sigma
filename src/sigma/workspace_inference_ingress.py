@@ -6,6 +6,7 @@ connection expectation and operation UUID identify intent, never funding.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any, cast
@@ -95,6 +96,31 @@ async def selection(
     return selected
 
 
+def operation_intent(
+    browser: BrowserAuthority,
+    *,
+    kind: WorkspaceKind,
+    operation_id: str,
+    resource_id: str,
+    semantic_input: dict[str, Any],
+) -> WorkspaceOperation:
+    """Recognize the same authored operation across provider selections."""
+    workspace = verified_workspace(browser)
+    removed = {"model", "reasoning_effort", "expected_binding"}
+    request_input = semantic_input["request"] if kind == "lean_analysis" else semantic_input
+    authored = {key: value for key, value in request_input.items() if key not in removed}
+    if kind == "lean_analysis":
+        authored = {**semantic_input, "request": authored}
+    return WorkspaceOperation(
+        workspace.workspace_id,
+        kind,
+        operation_id,
+        resource_id,
+        semantic_digest(semantic_input),
+        semantic_digest(authored),
+    )
+
+
 async def execute(
     request: Request,
     registration: ProviderRegistration,
@@ -113,13 +139,22 @@ async def execute(
     instructions_override: str | None = None,
     before_publish: Callable[[], Awaitable[None]] | None = None,
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
+    replay_resource_fence: Callable[[], AbstractContextManager[None]] | None = None,
     publish: Callable[[str], dict[str, Any]],
 ) -> dict[str, Any]:
-    workspace = verified_workspace(browser)
-    operation = WorkspaceOperation(
-        workspace.workspace_id, kind, operation_id, resource_id, semantic_digest(semantic_input)
+    operation = operation_intent(
+        browser,
+        kind=kind,
+        operation_id=operation_id,
+        resource_id=resource_id,
+        semantic_input=semantic_input,
     )
-    previous = replay_workspace(browser, operation, selected)
+    if replay_resource_fence is None:
+        previous = replay_workspace(browser, operation, resource_fence=resource_fence)
+    else:
+        previous = await asyncio.to_thread(
+            replay_workspace, browser, operation, resource_fence=replay_resource_fence
+        )
     if previous is not None:
         return previous
     policy = getattr(request.app.state, "registered_workspace_budget_policy", None)
@@ -139,7 +174,37 @@ async def execute(
         raise ProjectError("Workspace provider selection changed before admission.")
     if before_publish is not None:
         await before_publish()
-    reserved = start_workspace(browser, operation, selected, budget, resource_fence=resource_fence)
+    if replay_resource_fence is None:
+        reserved = start_workspace(
+            browser, operation, selected, budget, resource_fence=resource_fence
+        )
+    else:
+        # Keep source I/O and its fence in the same synchronous transaction
+        # as the late replay check; no network or await while locks are held.
+        reservation = asyncio.create_task(
+            asyncio.to_thread(
+                start_workspace,
+                browser,
+                operation,
+                selected,
+                budget,
+                resource_fence=resource_fence,
+                replay_resource_fence=replay_resource_fence,
+            )
+        )
+        try:
+            reserved = await asyncio.shield(reservation)
+        except asyncio.CancelledError:
+            # A running thread cannot be cancelled. Drain it and retire any
+            # newly reserved job without dispatching provider work.
+            try:
+                abandoned = await reservation
+            except Exception:
+                pass
+            else:
+                if not isinstance(abandoned, dict):
+                    finish_workspace(abandoned)
+            raise
     if isinstance(reserved, dict):
         return reserved
     try:

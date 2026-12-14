@@ -44,6 +44,7 @@ class Connection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
     connection_id: str = Field(min_length=20, max_length=128)
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class Cancellation(BaseModel):
@@ -277,11 +278,53 @@ async def cancel(request: Request, response: Response, body: Cancellation):
 
 
 @router.post(_PREFIX + "/disconnect")
-async def disconnect(request: Request, body: Connection):
+async def disconnect(request: Request, response: Response, body: Connection):
+    from sigma.provider_lifecycle import BrowserAuthority, role_fence
+
+    response.headers["Cache-Control"] = "no-store"
+    registration = _explicit_registration(request)
     async with _service(request) as service:
-        return await service.disconnect(
-            body.connection_id, _browser(request), operation_id=body.operation_id
+        binding = _browser(request)
+        if registration is None:
+            if body.expected_revision is not None:
+                raise HTTPException(409, "Transactional Gemini disconnect is unavailable.")
+            return await service.disconnect(body.connection_id, binding, operation_id=body.operation_id)
+        if body.expected_revision is None:
+            raise HTTPException(422, "Current provider inventory revision is required.")
+        try:
+            authority = BrowserAuthority.verify(binding)
+        except ProjectError:
+            raise HTTPException(401, "Verified provider session required.") from None
+
+        @contextmanager
+        def fence():
+            try:
+                with role_fence(authority) as live:
+                    workspace = cloud_workspaces.current()
+                    if (
+                        workspace is None
+                        or workspace.guest
+                        or workspace.verified_subject != authority.owner
+                        or workspace.email != live.principal.email
+                    ):
+                        raise ProjectError("Gemini disconnect is not authorized.")
+                    yield
+            except ProjectError:
+                raise gemini._fail("access_denied", "Gemini disconnect is not authorized.") from None
+
+        receipt = await service.disconnect(
+            body.connection_id,
+            binding,
+            operation_id=body.operation_id,
+            expected_revision=body.expected_revision,
+            selection_store=registration.store,
+            commit_fence=fence,
         )
+    if receipt.get("error_code") == "stale_revision":
+        response.status_code = 409
+    elif receipt.get("error_code") == "connection_unknown":
+        response.status_code = 404
+    return receipt
 
 
 @router.get(_PREFIX + "/operations/{operation_id}")

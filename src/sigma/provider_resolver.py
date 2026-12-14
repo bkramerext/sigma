@@ -72,6 +72,7 @@ class AttemptRequest:
     execution: ExecutionIdentity | None = None
     attempt_id: str | None = None
     workspace_job: WorkspaceJob | None = None
+    cumulative_input_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -84,9 +85,15 @@ def binding_for(
     browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
 ) -> InferenceBinding:
     scope = selected.scope
-    if scope.owner != browser.owner or scope.connection_id != selected.connection_id:
+    if (
+        scope.owner != browser.owner
+        or scope.connection_id != selected.connection_id
+        or scope.family != selected.family
+    ):
         raise projects.ProjectError("Selected provider scope changed.")
     if selected.kind == "gemini":
+        if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
+            raise projects.ProjectError("Selected provider transport changed.")
         return InferenceBinding(
             browser.owner,
             request.project_id,
@@ -104,6 +111,8 @@ def binding_for(
             selected.effort,
         )
     if selected.kind == "chatgpt":
+        if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt"):
+            raise projects.ProjectError("Selected provider transport changed.")
         return InferenceBinding(
             browser.owner,
             request.project_id,
@@ -120,6 +129,12 @@ def binding_for(
             selected.model,
             selected.effort,
         )
+    if (
+        selected.kind != "chatgpt_sponsored"
+        or scope.family != "openai"
+        or selected.transport_mode not in (None, "api_key", "chatgpt")
+    ):
+        raise projects.ProjectError("Selected provider transport changed.")
     return InferenceBinding(
         browser.owner,
         request.project_id,
@@ -135,7 +150,9 @@ def binding_for(
         scope.authorization_generation,
         selected.model,
         selected.effort,
-        openai_mode="api_key",
+        # The absent mode is retained only for detached legacy bindings.
+        # A verified native Sponsored choice must never become an API route.
+        openai_mode="chatgpt" if selected.transport_mode == "chatgpt" else "api_key",
     )
 
 
@@ -160,6 +177,7 @@ class RouteResolver:
         bounded_vertex_admission: bool = False,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
+        sponsored_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
@@ -169,6 +187,7 @@ class RouteResolver:
         self.bounded_vertex_admission = bounded_vertex_admission
         self.vertex_scope_verifier = vertex_scope_verifier
         self.personal_source = personal_source
+        self.sponsored_bound_verifier = sponsored_bound_verifier
 
     async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
@@ -205,6 +224,14 @@ class RouteResolver:
                 or (self.bounded_vertex_admission and saved.requested != selected.connection_id)
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
+        if selected.transport_mode is None:
+            raise projects.ProjectError("Verified provider transport is unavailable.")
+        if (
+            selected.kind == "chatgpt_sponsored"
+            and selected.transport_mode == "chatgpt"
+            and self.sponsored_bound_verifier is None
+        ):
+            raise projects.ProjectError("No verified Sponsored plan output-bound evidence.")
         if selected.kind == "chatgpt" and (
             self.personal_source is None
             or not self.personal_source.verifies_scope(
@@ -374,6 +401,7 @@ class RouteResolver:
                 or result.token_limit != request.token_limit
                 or result.cost_limit != request.cost_limit
                 or result.cost_scope != request.cost_scope
+                or result.cumulative_input_limit != request.cumulative_input_limit
             ):
                 raise projects.ProjectError("Provider budget policy changed.")
             return replace(
@@ -481,6 +509,7 @@ class RouteResolver:
                 selection_fence=selection_fence,
                 require_competing_vertex_vault=auto and binding.kind != "chatgpt",
                 personal_bound_verifier=self.personal_source,
+                sponsored_bound_verifier=self.sponsored_bound_verifier,
                 personal_competition=personal_competition,
             )
         return AdmittedRoute(binding, authority)
@@ -525,4 +554,5 @@ def reviewed_policy(
         True,
         request.cost_scope,
         browser.generation,
+        cumulative_input_limit=request.cumulative_input_limit,
     )

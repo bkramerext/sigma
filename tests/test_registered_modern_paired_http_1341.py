@@ -28,6 +28,7 @@ from sigma import (
     project_diagnostics,
     projects,
     research_role_ingress,
+    research_role_scheduler,
     research_sessions,
 )
 from sigma.context_optimization import OptimizationConfig
@@ -468,6 +469,48 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         policy_calls, [("start", key), ("resume", run_id), ("resume", run_id)]
                     )
+                    original_rows = ledger()
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
+                    try:
+                        with self.assertRaisesRegex(projects.ProjectError, "clean saved"):
+                            rs._continuation_source(
+                                [{**final, "steps": [{"status": "unknown"}]}],
+                                run_id,
+                                self.view.project.id,
+                                [strategy.id],
+                            )
+                        segment = await research_role_scheduler.start_admitted_session(
+                            path,
+                            strategy.id,
+                            str(uuid4()),
+                            self.view.project.id,
+                            self.connection,
+                            selection=research_role_scheduler.AdmittedSelection(
+                                self.connection, "gpt-6.1-sol", "high"
+                            ),
+                            resolver=self.registration.research_resolver(self.browser, budget),
+                            lifecycle=self.registration.research_jobs(
+                                self.browser, budget=budget, funding="sponsored"
+                            ),
+                            session_settings=payload["session_settings"],
+                            continuation_source_session_id=run_id,
+                        )
+                        self.assertNotEqual(segment["id"], run_id)
+                        self.assertEqual(segment["continuation_source_session_id"], run_id)
+                        self.assertEqual(segment["steps"], [])
+                        self.assertEqual(
+                            {item["session_id"] for item in segment["prior_session_findings"]},
+                            {run_id},
+                        )
+                        task = rs._tasks[segment["id"]]
+                        await asyncio.wait_for(task, timeout=30)
+                        self.assertEqual(rs._read(path, segment["id"])["calls_used"], 6)
+                        self.assertEqual(read_checkpoint(), final)
+                        for table, rows in original_rows.items():
+                            self.assertEqual(ledger()[table][: len(rows)], rows)
+                        self.assertEqual(len(set(sends)), 12)
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
                 finally:
                     if task is not None and not task.done():
                         task.cancel()

@@ -960,7 +960,14 @@ def import_bundle(
             if old_session_id in session_members:
                 updated["project_path"] = str(path.resolve())
                 updated["imported_via_bundle"] = True
-                updated["source_session_id"] = document.get("source_session_id", old_session_id)
+                from sigma.research_history_lineage import rekeyed_origin
+
+                try:
+                    origin = rekeyed_origin(document)
+                except ProjectError as exc:
+                    raise BundleError("Invalid imported research session lineage.") from exc
+                updated["continuation_history_origin"] = origin
+                updated["source_session_id"] = origin["session_id"]
                 # A sender's idempotency key is not transferable to a
                 # recipient account or another copy of the same project.
                 updated["idempotency_key"] = str(uuid4())

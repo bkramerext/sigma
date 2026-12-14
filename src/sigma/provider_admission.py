@@ -82,6 +82,7 @@ class AdmissionPolicy:
     auxiliary_job: AuxiliaryJob | None = None
     research_auxiliary: ResearchAuxiliaryIntent | None = None
     workspace_job: WorkspaceJob | None = None
+    cumulative_input_limit: int | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:
@@ -122,6 +123,208 @@ def _read_tariff(raw: str | None) -> Tariff | None:
         Decimal(row["cached_input_rate"]) if row["cached_input_rate"] is not None else None,
         Decimal(row["reasoning_output_rate"]) if row["reasoning_output_rate"] is not None else None,
     )
+
+
+def _input_cap_schema(db: sqlite3.Connection) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_job_input_caps_v1 (
+            workspace_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            input_limit INTEGER NOT NULL CHECK(input_limit > 0),
+            PRIMARY KEY(workspace_id, job_id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_job_input_policy_v1 (
+            workspace_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            input_limit INTEGER CHECK(input_limit IS NULL OR input_limit > 0),
+            PRIMARY KEY(workspace_id, job_id)
+        )
+    """)
+
+
+def _read_input_cap(db: sqlite3.Connection, workspace_id: str, job_id: str) -> int | None:
+    identity = (workspace_id, job_id)
+    limit = None
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_job_input_caps_v1'"
+    ).fetchone():
+        row = db.execute(
+            "SELECT input_limit FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
+            identity,
+        ).fetchone()
+        if row is not None:
+            limit = row[0]
+            if type(limit) is not int or not 0 < limit <= 2**63 - 1:
+                raise _ERROR("Invalid original cumulative input cap.")
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_job_input_policy_v1'"
+    ).fetchone():
+        marker = db.execute(
+            "SELECT input_limit FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+            identity,
+        ).fetchone()
+        if marker is not None and marker[0] != limit:
+            raise _ERROR("Original cumulative input cap evidence conflicts.")
+    return limit
+
+
+def _read_frozen_input_policy(
+    db: sqlite3.Connection, workspace_id: str, job_id: str
+) -> tuple[bool, int | None]:
+    """Return explicit policy presence and cap; absent legacy is never a positive cap."""
+    limit = _read_input_cap(db, workspace_id, job_id)
+    marker = None
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_job_input_policy_v1'"
+    ).fetchone():
+        marker = db.execute(
+            "SELECT input_limit FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+            (workspace_id, job_id),
+        ).fetchone()
+    if marker is None and limit is not None:
+        raise _ERROR("Original cumulative input cap lacks freeze evidence.")
+    return marker is not None, limit
+
+
+def _freeze_input_cap(
+    db: sqlite3.Connection,
+    workspace_id: str,
+    job_id: str,
+    limit: int | None,
+    *,
+    creating: bool,
+) -> None:
+    _input_cap_schema(db)
+    if limit is not None and (type(limit) is not int or not 0 < limit <= 2**63 - 1):
+        raise _ERROR("Invalid cumulative input cap.")
+    saved = _read_input_cap(db, workspace_id, job_id)
+    if creating:
+        if saved is not None or db.execute(
+            "SELECT 1 FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+            (workspace_id, job_id),
+        ).fetchone():
+            raise _ERROR("Historical cumulative input cap requires reconciliation.")
+        # Explicit absence for a new job is different from legacy missing evidence.
+        db.execute(
+            "INSERT INTO provider_job_input_policy_v1 VALUES (?, ?, ?)",
+            (workspace_id, job_id, limit),
+        )
+        if limit is not None:
+            db.execute(
+                "INSERT INTO provider_job_input_caps_v1 VALUES (?, ?, ?)",
+                (workspace_id, job_id, limit),
+            )
+    else:
+        _, original = _read_frozen_input_policy(db, workspace_id, job_id)
+        if original != limit:
+            raise _ERROR("Existing cumulative input cap requires explicit reconciliation.")
+
+
+def _verified_settled_input(db: sqlite3.Connection, row: sqlite3.Row) -> int:
+    """Release capacity only against reconstructed, conflict-free terminal usage."""
+    raw = db.execute(
+        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+        (row["attempt_id"], row["receipt_digest"]),
+    ).fetchone()
+    if raw is None or raw["state"] != "terminal" or raw["invalid"] != 0 or row["conflict"]:
+        raise _ERROR("Settled call lacks verified input usage.")
+    incoming, outgoing = raw["input_tokens"], raw["output_tokens"]
+    cached, reasoning = raw["cached_input_tokens"], raw["reasoning_output_tokens"]
+    if (
+        type(incoming) is not int
+        or type(outgoing) is not int
+        or not 0 <= incoming <= row["input_bound"]
+        or not 0 <= outgoing <= row["output_bound"]
+        or (cached is not None and (type(cached) is not int or not 0 <= cached <= incoming))
+        or (
+            reasoning is not None and (type(reasoning) is not int or not 0 <= reasoning <= outgoing)
+        )
+        or (incoming, outgoing, incoming + outgoing)
+        != (row["observed_input"], row["observed_output"], row["token_hold"])
+    ):
+        raise _ERROR("Settled call lacks verified input usage.")
+    receipt = AttemptReceipt(
+        "terminal", UsageObservation(incoming, outgoing, cached, reasoning), raw["http_status"]
+    )
+    digest = hashlib.sha256(
+        json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    projection = db.execute(
+        "SELECT workspace_id,session_id,status,input_tokens,output_tokens,token_reservation "
+        "FROM calls WHERE call_id=?",
+        (row["attempt_id"],),
+    ).fetchone()
+    if (
+        digest != row["receipt_digest"]
+        or projection is None
+        or tuple(projection)
+        != (
+            row["workspace_id"],
+            row["job_id"],
+            "usage_estimated",
+            incoming,
+            outgoing,
+            incoming + outgoing,
+        )
+    ):
+        raise _ERROR("Settled call lacks verified input usage.")
+    return incoming
+
+
+def _check_cumulative_input(
+    db: sqlite3.Connection, policy: AdmissionPolicy, binding: InferenceBinding, count: int
+) -> None:
+    _input_cap_schema(db)
+    identity = (policy.workspace_id, policy.job_id)
+    registered = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_research_jobs_v1'"
+    ).fetchone() and db.execute(
+        "SELECT 1 FROM admitted_research_jobs_v1 WHERE session_id=?", (policy.job_id,)
+    ).fetchone()
+    stored = (
+        _read_frozen_input_policy(db, *identity)[1]
+        if registered
+        else _read_input_cap(db, *identity)
+    )
+    limit = policy.cumulative_input_limit
+    if stored is not None and stored != limit:
+        raise _ERROR("Existing cumulative input cap requires explicit reconciliation.")
+    if limit is None:
+        return
+    if type(limit) is not int or not 0 < limit <= 2**63 - 1:
+        raise _ERROR("Invalid cumulative input cap.")
+    if stored is None:
+        # Registered research caps are frozen at job preparation, not first send.
+        if count or registered:
+            raise _ERROR("Historical job has no verified cumulative input cap.")
+        _freeze_input_cap(db, *identity, limit, creating=True)
+    rows = db.execute(
+        "SELECT a.* FROM calls c JOIN provider_attempts_v1 a ON a.attempt_id=c.call_id "
+        "AND a.workspace_id=c.workspace_id AND a.job_id=c.session_id "
+        "WHERE c.workspace_id=? AND c.session_id=?",
+        identity,
+    ).fetchall()
+    attempt_count = db.execute(
+        "SELECT COUNT(*) FROM provider_attempts_v1 WHERE workspace_id=? AND job_id=?",
+        identity,
+    ).fetchone()[0]
+    if len(rows) != count or attempt_count != count:
+        raise _ERROR("Historical call lacks verified input accounting.")
+    used = 0
+    for row in rows:
+        bound = row["input_bound"]
+        if type(bound) is not int or bound <= 0:
+            raise _ERROR("Historical input bound is invalid.")
+        if row["state"] == "settled":
+            used += _verified_settled_input(db, row)
+        else:
+            used += bound
+    if used + policy.input_bound > limit:
+        raise ProviderLimitError(
+            binding.kind, "operation_cap", "Project cumulative input cap would be exceeded."
+        )
 
 
 def _schema(db: sqlite3.Connection) -> None:
@@ -335,6 +538,7 @@ def reserve_intent(
             (policy.job_id, policy.workspace_id),
         ).fetchone():
             raise _ERROR("Provider attempt receipt conflict requires reconciliation.")
+        _check_cumulative_input(db, policy, binding, count)
         cap = db.execute(
             "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
             "WHERE workspace_id=? AND job_id=?",
@@ -532,20 +736,21 @@ def _record_observation(
         for row in prior:
             if row["state"] != "terminal" or row["digest"] == digest:
                 continue
-            old = tuple(
-                row[key]
-                for key in (
-                    "http_status",
-                    "input_tokens",
-                    "output_tokens",
-                    "cached_input_tokens",
-                    "reasoning_output_tokens",
-                )
+            old_usage = UsageObservation(
+                input_tokens=row["input_tokens"],
+                output_tokens=row["output_tokens"],
+                cached_input_tokens=row["cached_input_tokens"],
+                reasoning_output_tokens=row["reasoning_output_tokens"],
+                invalid=bool(row["invalid"]),
             )
-            old_receipt = AttemptReceipt(
-                "terminal", UsageObservation(*old[1:], bool(row["invalid"])), old[0]
+            old_receipt = AttemptReceipt("terminal", old_usage, row["http_status"])
+            old_comparison = (
+                old_receipt.http_status,
+                old_usage.input_tokens,
+                old_usage.output_tokens,
+                settlement_cache_tokens(binding, old_receipt),
+                old_usage.reasoning_output_tokens,
             )
-            old_comparison = (*old[:3], settlement_cache_tokens(binding, old_receipt), old[4])
             if (
                 row["invalid"]
                 or usage.invalid
@@ -719,8 +924,7 @@ def reconcile_short_gemini_terminal(operation_id: str) -> bool:
             (attempt_id,),
         ).fetchone()
         observed = db.execute(
-            "SELECT * FROM provider_receipt_evidence_v1 "
-            "WHERE attempt_id=? AND state='terminal'",
+            "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND state='terminal'",
             (attempt_id,),
         ).fetchall()
         if snapshot is None or not snapshot["session_generation"] or len(observed) != 1:

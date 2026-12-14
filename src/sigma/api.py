@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
 from pathlib import Path
@@ -104,9 +104,9 @@ from sigma.text_views import inspect_text, save_source
 if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
-    from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+    from sigma.provider_registration import ExecutionBudget, NativeWorkspaceClaim, ProviderRegistration
     from sigma.provider_router import SelectedProvider
-    from sigma.provider_workspace_operations import WorkspaceOperation
+    from sigma.provider_workspace_operations import WorkspaceKind, WorkspaceOperation
 
     ProjectBudgetPolicy = Callable[
         [BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]
@@ -935,11 +935,12 @@ class ResearchStartRequest(OpenRequest):
     strategy_ids: list[str] | None = Field(default=None, min_length=1, max_length=12)
     idempotency_key: str = Field(min_length=36, max_length=36)
     expected_project_id: str = Field(min_length=1, max_length=100)
-    expected_binding: str = Field(min_length=1, max_length=512)
+    expected_binding: str | None = Field(default=None, min_length=1, max_length=512)
     expected_limits: dict[str, Any] | None = None
     session_settings: dict[str, Any] | None = None
     continue_using_saved_type_settings: bool = False
     browser_presence_required: bool = Field(default=False, strict=True)
+    continuation_source_session_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
 class SessionSettingsRequest(OpenRequest):
@@ -2964,6 +2965,10 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
     try:
         registered = _provider_execution_context(request)
         if registered is None:
+            if body.expected_binding is None:
+                raise ProjectError("Select an AI connection before starting research.")
+            if body.continuation_source_session_id is not None:
+                raise ProjectError("Continuation requires a new authorized research segment.")
             result = await research_sessions.start_session(
                 body.path,
                 body.strategy_id,
@@ -2980,6 +2985,24 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
             from sigma import research_role_scheduler
 
             registration, browser = registered
+            historical = await asyncio.to_thread(
+                research_role_scheduler.replay_admitted_terminal_start,
+                body.path,
+                body.strategy_id,
+                body.idempotency_key,
+                body.expected_project_id,
+                browser=browser,
+                strategy_ids=body.strategy_ids,
+                browser_presence_required=body.browser_presence_required,
+                session_settings=body.session_settings,
+                continuation_source_session_id=body.continuation_source_session_id,
+            )
+            if historical is not None:
+                # Read-only receipt: do not touch artifact authorship or
+                # require a new provider selection, funding grant or worker.
+                return historical
+            if body.expected_binding is None:
+                raise ProjectError("Select an AI connection before starting research.")
             selection = await _registered_research_selection(
                 registration, browser, body.expected_project_id, body.path
             )
@@ -3013,6 +3036,7 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 continue_using_saved_type_settings=body.continue_using_saved_type_settings,
                 browser_presence_required=body.browser_presence_required,
                 session_settings=body.session_settings,
+                continuation_source_session_id=body.continuation_source_session_id,
             )
     except ProjectError as exc:
         safe_message = project_diagnostics.sanitize(str(exc))
@@ -4891,6 +4915,33 @@ async def chat_configuration_view(request: Request):
     return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
 
+def _replay_workspace_result(
+    browser: "BrowserAuthority",
+    kind: "WorkspaceKind",
+    operation_id: str | None,
+    resource_id: str,
+    semantic_input: dict[str, Any],
+    *,
+    resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
+) -> dict[str, Any] | None:
+    from sigma.provider_workspace_operations import replay_workspace
+    from sigma.workspace_inference_ingress import operation_intent
+
+    if operation_id is None:
+        raise ProjectError("Registered workspace generation requires operation identity.")
+    return replay_workspace(
+        browser,
+        operation_intent(
+            browser,
+            kind=kind,
+            operation_id=operation_id,
+            resource_id=resource_id,
+            semantic_input=semantic_input,
+        ),
+        resource_fence=resource_fence,
+    )
+
+
 CHAT_HEARTBEAT_SECONDS = 15
 
 
@@ -4900,11 +4951,44 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
     from sigma import workspace_inference_ingress
 
     context = _provider_execution_context(request)
+    previous = None
     selected = None
+    managed_claim = None
     if context is not None:
-        selected = await workspace_inference_ingress.selection(
-            *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+        previous = _replay_workspace_result(
+            context[1],
+            "chat_turn",
+            body.operation_id,
+            str(UUID(body.conversation_id)),
+            body.model_dump(),
         )
+        if previous is None:
+            # Server-only composition seam. No production startup installs
+            # this claim port until native replay/quota parity is reviewed.
+            claim_port = getattr(request.app.state, "managed_native_workspace_claim", None)
+            if claim_port is not None:
+                if (
+                    not callable(claim_port)
+                    or getattr(request.app.state, "local_provider_connector", False) is not True
+                    or not cloud_auth.config().local
+                ):
+                    raise HTTPException(503, "Managed native claim authority is unavailable.")
+                managed_claim = cast("NativeWorkspaceClaim", claim_port)
+                selected = await context[0].managed_launch_selection(context[1])
+                if (selected.connection_id, selected.model, selected.effort) != (
+                    body.expected_binding,
+                    body.model,
+                    body.reasoning_effort,
+                ):
+                    raise ProjectError("Workspace provider selection changed.")
+            else:
+                selected = await workspace_inference_ingress.selection(
+                    *context,
+                    body.expected_binding,
+                    body.operation_id,
+                    body.model,
+                    body.reasoning_effort,
+                )
     else:
         config = await chat.configuration()
         if not config["available"]:
@@ -4919,24 +5003,49 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
 
     async def run_turn() -> str:
         if context is not None:
+            if previous is not None:
+                text = previous.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ProjectError("Registered chat result is invalid.")
+                return text
             assert selected is not None and body.operation_id is not None
-            result = await workspace_inference_ingress.execute(
-                request,
-                *context,
-                selected,
-                kind="chat_turn",
-                operation_id=body.operation_id,
-                resource_id=str(UUID(body.conversation_id)),
-                semantic_input=body.model_dump(),
-                speaker=body.speaker,
-                messages=[item.model_dump() for item in body.messages],
-                research_objective=body.research_objective,
-                publish=lambda text: {"text": text},
-            )
-            text = result.get("text")
-            if not isinstance(text, str) or not text.strip():
-                raise ProjectError("Registered chat result is invalid.")
-            return text
+            operation_id = body.operation_id
+            registration, browser = context
+            selection = selected
+
+            async def registered_handler() -> str:
+                result = await workspace_inference_ingress.execute(
+                    request,
+                    registration,
+                    browser,
+                    selection,
+                    kind="chat_turn",
+                    operation_id=operation_id,
+                    resource_id=str(UUID(body.conversation_id)),
+                    semantic_input=body.model_dump(),
+                    speaker=body.speaker,
+                    messages=[item.model_dump() for item in body.messages],
+                    research_objective=body.research_objective,
+                    publish=lambda text: {"text": text},
+                )
+                text = result.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ProjectError("Registered chat result is invalid.")
+                return text
+
+            if managed_claim is not None:
+                return await registration.managed_workspace_response(
+                    browser,
+                    selection,
+                    operation_id=operation_id,
+                    conversation_id=str(UUID(body.conversation_id)),
+                    speaker=body.speaker,
+                    messages=[item.model_dump() for item in body.messages],
+                    research_objective=body.research_objective,
+                    native_claim=managed_claim,
+                    registered_handler=registered_handler,
+                )
+            return await registered_handler()
         return await chat.respond(
             speaker=body.speaker,
             messages=[item.model_dump() for item in body.messages],
@@ -4989,6 +5098,15 @@ async def chat_supervisor_view(body: ChatSupervisorRequest, request: Request):
 
     context = _provider_execution_context(request)
     if context is not None:
+        previous = _replay_workspace_result(
+            context[1],
+            "chat_supervisor",
+            body.operation_id,
+            str(UUID(body.conversation_id)),
+            body.model_dump(),
+        )
+        if previous is not None:
+            return JSONResponse(previous, headers={"Cache-Control": "no-store"})
         selected = await workspace_inference_ingress.selection(
             *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
         )
@@ -5369,12 +5487,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
     from sigma.provider_workspace_operations import semantic_digest
 
     context = _provider_execution_context(request)
-    provider = None
-    if context is not None:
-        provider = await workspace_inference_ingress.selection(
-            *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
-        )
-    else:
+    if context is None:
         config = await chat.configuration()
         if not config["available"]:
             raise HTTPException(503, config["message"] or "Connect an AI account before exploring.")
@@ -5385,10 +5498,10 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
         if selected_model is None or body.reasoning_effort not in selected_model.get("efforts", []):
             raise HTTPException(422, "Choose an available Model/Thinking setting.")
 
-    async def load_packet():
+    def load_packet():
         dossier_scope = None
         if body.dossier_id:
-            current_dossier = await run_in_threadpool(lean_explorer_dossiers.get, body.dossier_id)
+            current_dossier = lean_explorer_dossiers.get(body.dossier_id)
             if current_dossier.get("source_mode") != body.source_mode:
                 raise ProjectError("Dossier does not match the chosen Lean source.")
             if not current_dossier.get("scope"):
@@ -5396,16 +5509,14 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             dossier_scope = {
                 key: current_dossier.get(key) for key in ("scope", "source_mode", "formal_commit")
             }
-            packet, sources, selected = await run_in_threadpool(
-                lean_explorer.section_analysis_packet,
+            packet, sources, selected = lean_explorer.section_analysis_packet(
                 current_dossier["scope"],
                 source_mode=body.source_mode,
                 include_guide=body.include_guide,
                 include_announcement=body.include_announcement,
             )
         else:
-            packet, sources, selected = await run_in_threadpool(
-                lean_explorer.analysis_packet,
+            packet, sources, selected = lean_explorer.analysis_packet(
                 body.formal_path,
                 body.declaration,
                 source_mode=body.source_mode,
@@ -5423,7 +5534,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             }
         )
         try:
-            packet, sources, selected, dossier_scope = await load_packet()
+            packet, sources, selected, dossier_scope = await run_in_threadpool(load_packet)
             yield _lean_sse(
                 {
                     "type": "stage",
@@ -5444,14 +5555,16 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                 }
             )
             if context is not None:
-                assert provider is not None and body.operation_id is not None
                 packet_sha = semantic_digest([packet, sources, selected, dossier_scope])
 
-                async def verify_source():
-                    if semantic_digest(await load_packet()) != packet_sha:
+                def require_current_packet():
+                    if semantic_digest(load_packet()) != packet_sha:
                         raise ProjectError("Lean analysis source changed before publication.")
 
-                from contextlib import nullcontext
+                async def verify_source():
+                    await run_in_threadpool(require_current_packet)
+
+                from contextlib import contextmanager, nullcontext
 
                 def resource_fence():
                     if body.dossier_id:
@@ -5460,6 +5573,38 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                             body.dossier_id, dossier_scope
                         )
                     return nullcontext()
+
+                semantic_input = {"request": body.model_dump(), "packet_sha256": packet_sha}
+                resource_id = body.dossier_id or "standalone"
+
+                @contextmanager
+                def replay_fence():
+                    # Re-read the complete packet while holding the dossier writer.
+                    # Do not put source I/O inside the role or ledger transaction.
+                    with resource_fence():
+                        require_current_packet()
+                        yield
+
+                previous = await run_in_threadpool(
+                    _replay_workspace_result,
+                    context[1],
+                    "lean_analysis",
+                    body.operation_id,
+                    resource_id,
+                    semantic_input,
+                    resource_fence=replay_fence,
+                )
+                if previous is not None:
+                    yield _lean_sse(previous)
+                    return
+                provider = await workspace_inference_ingress.selection(
+                    *context,
+                    body.expected_binding,
+                    body.operation_id,
+                    body.model,
+                    body.reasoning_effort,
+                )
+                assert body.operation_id is not None
 
                 def publish(explanation: str) -> dict[str, Any]:
                     entry = None
@@ -5488,14 +5633,15 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                         provider,
                         kind="lean_analysis",
                         operation_id=body.operation_id,
-                        resource_id=body.dossier_id or "standalone",
-                        semantic_input={"request": body.model_dump(), "packet_sha256": packet_sha},
+                        resource_id=resource_id,
+                        semantic_input=semantic_input,
                         speaker="ai_1",
                         messages=[{"speaker": "human", "text": body.objective}],
                         repeated_text=packet,
                         instructions_override=lean_explorer.ANALYSIS_INSTRUCTIONS,
                         before_publish=verify_source,
                         resource_fence=resource_fence,
+                        replay_resource_fence=replay_fence,
                         publish=publish,
                     )
                 )

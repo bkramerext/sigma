@@ -17,7 +17,13 @@ from typing import Literal
 from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.provider_accounting import maximum_liability, receipt_usage_cost
-from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
+from sigma.provider_admission import (
+    _binding_json,
+    _digest,
+    _read_frozen_input_policy,
+    _read_tariff,
+    _units,
+)
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
@@ -233,6 +239,346 @@ def _read(
         usage,
         charge,
     )
+
+
+@dataclass(frozen=True)
+class OriginalRunAttempt:
+    attempt_id: str
+    state: Literal["settled", "unknown", "intent", "unverified"]
+    settlement: ResearchSettlementProof | None = None
+    auxiliary_purpose: Literal["reference_compiler", "obligation_curation"] | None = None
+    auxiliary_task_id: str | None = None
+    auxiliary_context_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class OriginalRunProof:
+    job_status: str
+    attempts: tuple[OriginalRunAttempt, ...]
+    cumulative_input_limit: int | None = None
+    input_policy_present: bool = False
+
+    @property
+    def clean(self) -> bool:
+        return (
+            self.job_status in ("terminal", "paused", "interrupted")
+            and bool(self.attempts)
+            and all(item.state == "settled" and item.settlement is not None for item in self.attempts)
+        )
+
+
+def _original_envelope_allows(
+    cap: tuple[str, int | None, int, int],
+    input_limit: int | None,
+    attempt_count: int,
+    settled: list[tuple[int, int, ResearchSettlementProof]],
+) -> bool:
+    """Check original per-call reservations and aggregate verified consumption.
+
+    Bounds were held per physical claim, then released on settlement. Do not
+    sum all historical maxima as if all calls were simultaneously in flight.
+    Unsettled attempts cannot make the caller's original-run proof clean.
+    """
+    scope, dollar_units, call_limit, token_limit = cap
+    if attempt_count > call_limit:
+        return False
+    total_input = total_tokens = total_units = 0
+    for input_bound, output_bound, proof in settled:
+        incoming, outgoing = proof.usage.input_tokens, proof.usage.output_tokens
+        charge = proof.charged_units
+        if (
+            type(input_bound) is not int
+            or input_bound < 1
+            or type(output_bound) is not int
+            or output_bound < 1
+            or input_bound + output_bound > token_limit
+            or (input_limit is not None and input_bound > input_limit)
+            or type(incoming) is not int
+            or not 0 <= incoming <= input_bound
+            or type(outgoing) is not int
+            or not 0 <= outgoing <= output_bound
+        ):
+            return False
+        if charge is None:
+            if proof.funding != "personal" or scope != "metered":
+                return False
+        elif (
+            proof.funding == "personal"
+            or type(charge) is not int
+            or charge < 0
+            or dollar_units is None
+        ):
+            return False
+        else:
+            total_units += charge
+        total_input += incoming
+        total_tokens += incoming + outgoing
+    return (
+        total_tokens <= token_limit
+        and (input_limit is None or total_input <= input_limit)
+        and (dollar_units is None or total_units <= dollar_units)
+    )
+
+
+def _read_original_run(
+    db: sqlite3.Connection, *, project_id: str, session_id: str, idempotency_key: str | None
+) -> OriginalRunProof | None:
+    markers = db.execute(
+        "SELECT a.owner,a.workspace_id,a.project_id,a.project_relpath,a.idempotency_key,"
+        "j.workspace_id,j.project_id,j.project_relpath,j.idempotency_key,j.job_kind,"
+        "j.session_slot,j.status "
+        "FROM admitted_research_jobs_v1 a JOIN jobs j ON j.session_id=a.session_id "
+        "WHERE a.session_id=? LIMIT 2",
+        (session_id,),
+    ).fetchall()
+    if len(markers) != 1:
+        return None
+    marker = markers[0]
+    owner, workspace_id, original_project, locator, key = tuple(marker)[:5]
+    if (
+        not all(isinstance(value, str) and value for value in (owner, workspace_id, locator, key))
+        or original_project != project_id
+        or (idempotency_key is not None and key != idempotency_key)
+        or tuple(marker)[5:11] != (workspace_id, project_id, locator, key, "research", 1)
+    ):
+        return None
+    # Session IDs are global. A foreign cap row for the same ID is not a
+    # second valid history, even when the original workspace has a clean row.
+    for table in (
+        "provider_job_caps_v1",
+        "provider_job_input_caps_v1",
+        "provider_job_input_policy_v1",
+    ):
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone() and db.execute(
+            f"SELECT 1 FROM {table} WHERE job_id=? AND workspace_id IS NOT ? LIMIT 1",
+            (session_id, workspace_id),
+        ).fetchone():
+            return None
+    saved_cap = db.execute(
+        "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
+        "WHERE workspace_id=? AND job_id=?",
+        (workspace_id, session_id),
+    ).fetchone()
+    if saved_cap is None:
+        return None
+    scope, units, calls, tokens = tuple(saved_cap)
+    if (
+        scope not in ("metered", "all_provider")
+        or (units is None and scope != "metered")
+        or (units is not None and (type(units) is not int or units < 0))
+        or type(calls) is not int
+        or calls < 1
+        or type(tokens) is not int
+        or tokens < 1
+    ):
+        return None
+    cap = (scope, units, calls, tokens)
+    input_policy_present, input_limit = _read_frozen_input_policy(db, workspace_id, session_id)
+    # Include both ledger projections and every auxiliary slot, even if one
+    # projection is missing. A missing/zero-send slot cannot prove clean history.
+    ids = {
+        row[0]
+        for row in db.execute(
+            "SELECT call_id FROM calls WHERE session_id=? "
+            "UNION SELECT attempt_id FROM provider_attempts_v1 WHERE job_id=? OR operation_id=?",
+            (session_id, session_id, session_id),
+        )
+    }
+    auxiliary_rows = {}
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='admitted_research_auxiliary_intents_v1'"
+    ).fetchone():
+        auxiliary_rows = {
+            row["attempt_id"]: row
+            for row in db.execute(
+                "SELECT * FROM admitted_research_auxiliary_intents_v1 WHERE session_id=?",
+                (session_id,),
+            )
+        }
+        ids.update(auxiliary_rows)
+    attempts = []
+    settled: list[tuple[int, int, ResearchSettlementProof]] = []
+    for attempt_id in sorted(ids):
+        detail = db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
+        call = db.execute(
+            "SELECT workspace_id,session_id,status FROM calls WHERE call_id=?", (attempt_id,)
+        ).fetchone()
+        if (
+            detail is None
+            or call is None
+            or (detail["workspace_id"], detail["job_id"], detail["operation_id"])
+            != (workspace_id, session_id, session_id)
+            or tuple(call)[:2] != (workspace_id, session_id)
+            or detail["conflict"] != 0
+        ):
+            attempts.append(OriginalRunAttempt(attempt_id, "unverified"))
+            continue
+        state = detail["state"]
+        if state == "unknown" and call["status"] == "unknown":
+            attempts.append(OriginalRunAttempt(attempt_id, "unknown"))
+            continue
+        if state == "intent" and call["status"] == "reserved":
+            attempts.append(OriginalRunAttempt(attempt_id, "intent"))
+            continue
+        auxiliary = None
+        raw = auxiliary_rows.get(attempt_id)
+        if raw is not None:
+            auxiliary = ResearchAuxiliaryIntent(
+                locator,
+                project_id,
+                session_id,
+                raw["task_id"],
+                attempt_id,
+                raw["purpose"],
+                raw["context_sha256"],
+            )
+        proof = _read(
+            db,
+            workspace_id=workspace_id,
+            owner=owner,
+            locator=locator,
+            project_id=project_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+            claim_id=detail["claim_id"],
+            wire_sha256=detail["wire_sha"],
+            family=detail["family"],
+            model=detail["model"],
+            effort=detail["effort"],
+            cap=cap,
+            auxiliary=auxiliary,
+        )
+        if proof is not None:
+            settled.append((detail["input_bound"], detail["output_bound"], proof))
+        attempts.append(
+            OriginalRunAttempt(
+                attempt_id,
+                "settled",
+                proof,
+                auxiliary.purpose if auxiliary is not None else None,
+                auxiliary.task_id if auxiliary is not None else None,
+                auxiliary.context_sha256 if auxiliary is not None else None,
+            )
+            if proof is not None
+            else OriginalRunAttempt(attempt_id, "unverified")
+        )
+    if not _original_envelope_allows(cap, input_limit, len(ids), settled):
+        return None
+    return OriginalRunProof(
+        marker["status"], tuple(attempts), input_limit, input_policy_present
+    )
+
+
+OriginalJobPresence = Literal["present", "absent", "unavailable"]
+
+
+def _original_job_presence(db: sqlite3.Connection, session_id: str) -> OriginalJobPresence:
+    # A local legacy job or orphaned record is still local evidence. Never
+    # filter on the current owner/project or the potentially rekeyed copy.
+    tables = {
+        row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if not {"jobs", "calls"} <= tables:
+        return "unavailable"
+    queries = (
+        ("jobs", "session_id=?", (session_id,)),
+        ("calls", "session_id=?", (session_id,)),
+        ("admitted_research_jobs_v1", "session_id=?", (session_id,)),
+        ("provider_attempts_v1", "job_id=? OR operation_id=?", (session_id, session_id)),
+        ("provider_job_caps_v1", "job_id=?", (session_id,)),
+        ("provider_job_input_caps_v1", "job_id=?", (session_id,)),
+        ("provider_job_input_policy_v1", "job_id=?", (session_id,)),
+        ("admitted_research_auxiliary_intents_v1", "session_id=?", (session_id,)),
+    )
+    for table, predicate, params in queries:
+        if table in tables and db.execute(
+            f"SELECT 1 FROM {table} WHERE {predicate} LIMIT 1", params
+        ).fetchone():
+            return "present"
+    return "absent"
+
+
+def read_original_job_presence(*, session_id: str) -> OriginalJobPresence:
+    """Internal lineage check after source authorization, not an existence API.
+
+    Absent means no matching evidence in the readable initialized ledger,
+    not proof of a clean original run. Missing/corrupt ledger is unavailable.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        return "unavailable"
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute("BEGIN")
+            return _original_job_presence(db, session_id)
+    except (sqlite3.Error, cloud_research.CloudResearchUnavailable, OSError, ValueError):
+        return "unavailable"
+
+
+def read_original_run_attempts(
+    *, project_id: str, session_id: str, idempotency_key: str
+) -> OriginalRunProof | None:
+    """Internal read after caller authorizes the exact saved source and lineage.
+
+    Uses original durable identity, not the current caller's payer or credentials.
+    Never expose the result directly as an API response or treat it as authority
+    to send. Caller must also reconcile domain checkpoint identities and output.
+    Missing original ledger evidence is not a clean local run.
+    """
+    if not isinstance(idempotency_key, str) or not idempotency_key:
+        return None
+    return _read_original_snapshot(
+        project_id=project_id, session_id=session_id, idempotency_key=idempotency_key
+    )
+
+
+def read_original_rekeyed_run_attempts(
+    *, session_id: str, project_id: str
+) -> OriginalRunProof | None:
+    """Verify known local root lineage after the caller authorizes the saved source.
+
+    Resolves the original key inside the same ledger snapshot; the key and
+    original owner are never returned. Not an authorization or existence API.
+    A missing, conflicting or unresolved original must not become external
+    historical material. The caller must still reconcile saved copy lineage,
+    original attempt observations and the effective frozen cap.
+    """
+    return _read_original_snapshot(
+        project_id=project_id, session_id=session_id, idempotency_key=None
+    )
+
+
+def _read_original_snapshot(
+    *, project_id: str, session_id: str, idempotency_key: str | None
+) -> OriginalRunProof | None:
+    if not all(isinstance(value, str) and value for value in (project_id, session_id)):
+        return None
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            return _read_original_run(
+                db, project_id=project_id, session_id=session_id, idempotency_key=idempotency_key
+            )
+    except (
+        sqlite3.Error,
+        projects.ProjectError,
+        cloud_research.CloudResearchUnavailable,
+        InvalidOperation,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        OSError,
+        OverflowError,
+    ):
+        return None
 
 
 def read_research_settlement(

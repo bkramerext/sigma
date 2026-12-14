@@ -557,8 +557,11 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         first_event["modelVersion"] = final_event["modelVersion"] = binding.model
         del final_event["usageMetadata"]["cachedContentTokenCount"]
         capture.body = bytearray(
-            b"data: " + json.dumps(first_event).encode()
-            + b"\n\ndata: " + json.dumps(final_event).encode() + b"\n\n"
+            b"data: "
+            + json.dumps(first_event).encode()
+            + b"\n\ndata: "
+            + json.dumps(final_event).encode()
+            + b"\n\n"
         )
         receipt, _, _ = capture.observed()
         self.assertEqual(receipt.state, "terminal")
@@ -570,8 +573,11 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             '"promptTokenCount": 100', '"promptTokenCount": 9999, "promptTokenCount": 100'
         )
         capture.body = bytearray(
-            b"data: " + json.dumps(first_event).encode()
-            + b"\n\ndata: " + ambiguous.encode() + b"\n\n"
+            b"data: "
+            + json.dumps(first_event).encode()
+            + b"\n\ndata: "
+            + ambiguous.encode()
+            + b"\n\n"
         )
         receipt, _, _ = capture.observed()
         self.assertEqual(receipt.state, "unknown")
@@ -583,8 +589,11 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             "totalTokenCount": 102,
         }
         capture.body = bytearray(
-            b"data: " + json.dumps(first_event).encode()
-            + b"\n\ndata: " + json.dumps(final_event).encode() + b"\n\n"
+            b"data: "
+            + json.dumps(first_event).encode()
+            + b"\n\ndata: "
+            + json.dumps(final_event).encode()
+            + b"\n\n"
         )
         receipt, _, _ = capture.observed()
         self.assertEqual(receipt.state, "terminal")

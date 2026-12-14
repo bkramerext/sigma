@@ -321,6 +321,7 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
             "chat_turn",
             str(uuid4()),
             str(uuid4()),
+            semantic_digest({"text": "Fixture", "model": workspace_selected.model}),
             semantic_digest({"text": "Fixture"}),
         )
         workspace_budget = replace(budget, call_limit=1)
@@ -333,9 +334,9 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
             )
         job = start_workspace(self.browser, operation, workspace_selected, workspace_budget)
         assert isinstance(job, WorkspaceJob)
-        workspace_route = await registration.workspace_route(
-            self.browser, job, workspace_budget
-        )
+        with self.assertRaisesRegex(projects.ProjectError, "may already have reached"):
+            replay_workspace(self.browser, operation)
+        workspace_route = await registration.workspace_route(self.browser, job, workspace_budget)
         workspace_wire = prepare_openai(workspace_route.binding, payload, workspace_budget.limits)
         observations = []
 
@@ -380,12 +381,27 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(published, {"text": "accepted"})
         finally:
             finish_workspace(job)
+        self.assertEqual(replay_workspace(self.browser, operation), published)
         self.assertEqual(
-            replay_workspace(self.browser, operation, workspace_selected), published
+            replay_workspace(
+                self.browser,
+                replace(
+                    operation, input_sha256=semantic_digest({"text": "Fixture", "model": "new"})
+                ),
+            ),
+            published,
         )
-        # A new selection may not turn a completed operation into a new call.
+        with self.assertRaisesRegex(projects.ProjectError, "different request"):
+            replay_workspace(self.browser, replace(operation, semantic_v2_sha256="0" * 64))
+        with self.assertRaisesRegex(projects.ProjectError, "identity unavailable"):
+            replay_workspace(replace(self.browser, owner="another-owner"), operation)
         self.assertEqual(
-            start_workspace(self.browser, operation, workspace_selected, workspace_budget),
+            start_workspace(
+                self.browser,
+                operation,
+                replace(workspace_selected, selection_revision="rotated-fixture-revision"),
+                workspace_budget,
+            ),
             published,
         )
         with cloud_research._transaction() as db:
@@ -398,6 +414,7 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
 
         async with ai_store.transaction_at(directory) as state:
             state["accounts"]["fixture-account"].pop("access_token")
+        self.assertEqual(replay_workspace(self.browser, operation), published)
         with self.assertRaises(projects.ProjectError):
             await authority.before_dispatch(stale_wire, lease, "revoked")
         jobs.finish(self.view.path, record)

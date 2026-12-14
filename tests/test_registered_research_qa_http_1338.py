@@ -162,12 +162,12 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(release.wait(), timeout=15)
                 usage = {
                     "promptTokenCount": 120,
-                    "candidatesTokenCount": 80,
-                    "totalTokenCount": 200,
                     "thoughtsTokenCount": 0,
                 }
                 if not unknown:
-                    usage["cachedContentTokenCount"] = 0
+                    # Below the reviewed cache threshold, an omitted cache
+                    # count still permits settlement if both totals are known.
+                    usage.update(candidatesTokenCount=80, totalTokenCount=200)
                 return httpx2.Response(
                     200,
                     json={

@@ -384,6 +384,14 @@ def rebase_copy(
                 and isinstance(data, dict)
             ):
                 _preserve_session_source_lineage(original_data, data, rebase_scope=True)
+                # A copy has a newly minted execution identity, never a right
+                # to resume the source job or adopt its original payer.
+                from sigma.research_history_lineage import rekeyed_origin
+
+                origin = rekeyed_origin(original_data)
+                data["continuation_history_origin"] = origin
+                if "source_session_id" in original_data:
+                    data["source_session_id"] = origin["session_id"]
                 obligation_pairs.append((original_data, data))
             if name == "artifacts/research-qa/records.json" and isinstance(data, dict):
                 # An in-flight question belongs to the original provider request.

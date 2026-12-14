@@ -40,7 +40,7 @@ def make_gemini_fixture():
         selected_effort = "high"
 
         async def asyncSetUp(self):
-            self.real_principal = cloud_auth.current_principal
+            self.real_principal = cloud_auth._CURRENT_PRINCIPAL.get
             await super().asyncSetUp()
             workspace = cloud_workspaces.current()
             assert workspace is not None
@@ -420,9 +420,7 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                 ).fetchone()
                 self.assertEqual(tuple(receipt), (None,))
                 estimated = Decimal("0.010875") if row[6] == 7000 else Decimal("0.000525")
-                self.assertEqual(
-                    charge[1], cloud_research._money_units(estimated, upward=True)
-                )
+                self.assertEqual(charge[1], cloud_research._money_units(estimated, upward=True))
 
     def configure_denial(self, fixture, denial):
         fixture.denial = denial

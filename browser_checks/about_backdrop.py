@@ -34,8 +34,9 @@ def check_home_beam(page) -> None:
         # critical line. Account/project controls are deliberately not hit targets.
         return page.evaluate(
             """() => {
-                const scale = Math.max(innerWidth / 1536, innerHeight / 1024);
-                const offset = (innerWidth - 1536 * scale) / 2;
+                const bounds = document.querySelector('.home-atmosphere').getBoundingClientRect();
+                const scale = Math.max(bounds.width / 1536, bounds.height / 1024);
+                const offset = (bounds.width - 1536 * scale) / 2;
                 const excluded = 'button,a,input,select,textarea,summary,dialog,'
                     + '[role="button"],[role="menu"],[role="dialog"],[contenteditable],'
                     + '.home-projects,.home-art-credit';
@@ -65,12 +66,13 @@ def check_home_beam(page) -> None:
                 const c = document.querySelector('.home-atmosphere > div > canvas');
                 const dpr = Math.min(devicePixelRatio, 2);
                 const m = c.getContext('2d').getTransform();
-                const scale = Math.max(innerWidth / 1536, innerHeight / 1024);
+                const bounds = document.querySelector('.home-atmosphere').getBoundingClientRect();
+                const scale = Math.max(bounds.width / 1536, bounds.height / 1024);
                 return !document.hidden && !c.hidden && !document.querySelector('dialog[open]')
-                    && c.width === Math.floor(innerWidth * dpr)
-                    && c.height === Math.floor(innerHeight * dpr)
+                    && c.width === Math.round(bounds.width * dpr)
+                    && c.height === Math.round(bounds.height * dpr)
                     && Math.abs(m.a - scale * dpr) < .001
-                    && Math.abs(m.e - (innerWidth - 1536 * scale) * .5 * dpr) < .001;
+                    && Math.abs(m.e - (bounds.width - 1536 * scale) * .5 * dpr) < .001;
             }"""
         )
         x, y, aim_x, aim_y = source_point()

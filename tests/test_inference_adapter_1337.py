@@ -80,7 +80,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_missing_vertex_cache_count_with_nonzero_details_is_invalid(self):
-        metadata = {
+        metadata: dict[str, object] = {
             "promptTokenCount": 119,
             "candidatesTokenCount": 2,
             "thoughtsTokenCount": 28,

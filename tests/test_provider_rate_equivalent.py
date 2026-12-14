@@ -11,15 +11,15 @@ class RateEquivalentTests(TestCase):
         for model, reviewed in VERTEX_MODELS.items():
             with self.subTest(model=model):
                 tariff = reviewed.tariff
-                usage = {
+                usage: dict[str, int | None] = {
                     "input_tokens": 300_000,
                     "output_tokens": 1200,
                     "cached_input_tokens": 0,
                     "reasoning_tokens": 1000,
                 }
-                expected = (
-                    300_000 * tariff.input_rate + 1200 * tariff.output_rate
-                ) / Decimal(1_000_000)
+                expected = (300_000 * tariff.input_rate + 1200 * tariff.output_rate) / Decimal(
+                    1_000_000
+                )
                 self.assertEqual(vertex_rate_equivalent(model, usage), expected)
                 usage["cached_input_tokens"] = 100_000
                 assert tariff.cached_input_rate is not None
