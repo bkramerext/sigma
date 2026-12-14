@@ -126,7 +126,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
         # Exercise ordinary startup with persisted administrator configuration
-        # and the source-owned release gate enabled only in this fixture.
+        # with the source-owned release gate enabled by the implementation.
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(gemini, "httpx", module_httpx),
@@ -176,8 +176,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             from sigma import provider_native_claims
 
             self.assertNotIn("SIGMA_LOCAL_REGISTERED_EXECUTION", os.environ)
-            with patch.object(api, "_MANAGED_LOCAL_RELEASE_READY", True):
-                api._compose_local_provider_registration(api.app)
+            api._compose_local_provider_registration(api.app)
             self.assertTrue(api.app.state.local_provider_connector)
             registration = api.app.state.provider_registration
             self.assertTrue(registration.store.explicit_only)
