@@ -321,25 +321,41 @@ def _original_envelope_allows(
 
 
 def _read_original_run(
-    db: sqlite3.Connection, *, project_id: str, session_id: str, idempotency_key: str
+    db: sqlite3.Connection, *, project_id: str, session_id: str, idempotency_key: str | None
 ) -> OriginalRunProof | None:
-    marker = db.execute(
+    markers = db.execute(
         "SELECT a.owner,a.workspace_id,a.project_id,a.project_relpath,a.idempotency_key,"
         "j.workspace_id,j.project_id,j.project_relpath,j.idempotency_key,j.job_kind,"
         "j.session_slot,j.status "
         "FROM admitted_research_jobs_v1 a JOIN jobs j ON j.session_id=a.session_id "
-        "WHERE a.session_id=?",
+        "WHERE a.session_id=? LIMIT 2",
         (session_id,),
-    ).fetchone()
-    if marker is None:
+    ).fetchall()
+    if len(markers) != 1:
         return None
+    marker = markers[0]
     owner, workspace_id, original_project, locator, key = tuple(marker)[:5]
     if (
-        not all((owner, workspace_id, locator, key))
-        or (original_project, key) != (project_id, idempotency_key)
+        not all(isinstance(value, str) and value for value in (owner, workspace_id, locator, key))
+        or original_project != project_id
+        or (idempotency_key is not None and key != idempotency_key)
         or tuple(marker)[5:11] != (workspace_id, project_id, locator, key, "research", 1)
     ):
         return None
+    # Session IDs are global. A foreign cap row for the same ID is not a
+    # second valid history, even when the original workspace has a clean row.
+    for table in (
+        "provider_job_caps_v1",
+        "provider_job_input_caps_v1",
+        "provider_job_input_policy_v1",
+    ):
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone() and db.execute(
+            f"SELECT 1 FROM {table} WHERE job_id=? AND workspace_id IS NOT ? LIMIT 1",
+            (session_id, workspace_id),
+        ).fetchone():
+            return None
     saved_cap = db.execute(
         "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
         "WHERE workspace_id=? AND job_id=?",
@@ -366,8 +382,8 @@ def _read_original_run(
         row[0]
         for row in db.execute(
             "SELECT call_id FROM calls WHERE session_id=? "
-            "UNION SELECT attempt_id FROM provider_attempts_v1 WHERE job_id=?",
-            (session_id, session_id),
+            "UNION SELECT attempt_id FROM provider_attempts_v1 WHERE job_id=? OR operation_id=?",
+            (session_id, session_id, session_id),
         )
     }
     auxiliary_rows = {}
@@ -514,9 +530,33 @@ def read_original_run_attempts(
     to send. Caller must also reconcile domain checkpoint identities and output.
     Missing original ledger evidence is not a clean local run.
     """
-    if not all(
-        isinstance(value, str) and value for value in (project_id, session_id, idempotency_key)
-    ):
+    if not isinstance(idempotency_key, str) or not idempotency_key:
+        return None
+    return _read_original_snapshot(
+        project_id=project_id, session_id=session_id, idempotency_key=idempotency_key
+    )
+
+
+def read_original_rekeyed_run_attempts(
+    *, session_id: str, project_id: str
+) -> OriginalRunProof | None:
+    """Verify known local root lineage after the caller authorizes the saved source.
+
+    Resolves the original key inside the same ledger snapshot; the key and
+    original owner are never returned. Not an authorization or existence API.
+    A missing, conflicting or unresolved original must not become external
+    historical material. The caller must still reconcile saved copy lineage,
+    original attempt observations and the effective frozen cap.
+    """
+    return _read_original_snapshot(
+        project_id=project_id, session_id=session_id, idempotency_key=None
+    )
+
+
+def _read_original_snapshot(
+    *, project_id: str, session_id: str, idempotency_key: str | None
+) -> OriginalRunProof | None:
+    if not all(isinstance(value, str) and value for value in (project_id, session_id)):
         return None
     try:
         uri = cloud_research._database().resolve().as_uri() + "?mode=ro"

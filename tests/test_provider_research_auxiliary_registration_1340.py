@@ -31,6 +31,7 @@ from sigma.provider_research_auxiliary import (
 )
 from sigma.provider_resolver import AttemptRequest
 from sigma.provider_settlement_proof import (
+    read_original_rekeyed_run_attempts,
     read_original_run_attempts,
     read_research_auxiliary_settlement,
     read_research_settlement,
@@ -347,16 +348,26 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             "session_id": self.run_id,
             "idempotency_key": "auxiliary-registry",
         }
+        copied_root = {"session_id": self.run_id, "project_id": self.view.project.id}
         active = read_original_run_attempts(**args)
         assert active is not None
         self.assertFalse(active.clean)
+        self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), active)
         jobs.finish(self.view.path, record)
         before = self._ledger_snapshot()
         with projects.project_write_lock(self.view.path, advance_revision=False):
             with patch.object(cloud_auth, "current_principal", return_value=None):
                 proof = read_original_run_attempts(**args)
+                self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), proof)
         assert proof is not None
         self.assertTrue(proof.clean)
+        self.assertFalse(hasattr(proof, "idempotency_key"))
+        self.assertIsNone(
+            read_original_rekeyed_run_attempts(**{**copied_root, "project_id": "wrong"})
+        )
+        self.assertIsNone(
+            read_original_rekeyed_run_attempts(**{**copied_root, "session_id": uuid4().hex})
+        )
         self.assertEqual(len(proof.attempts), 1)
         original_attempt = proof.attempts[0]
         self.assertEqual(original_attempt.attempt_id, intent.attempt_id)
@@ -420,6 +431,45 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         assert missing is not None
         self.assertFalse(missing.clean)
         self.assertEqual(missing.attempts[0].state, "unverified")
+        self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), missing)
+
+    async def test_rekeyed_root_rejects_orphan_and_conflicting_original_identity(self):
+        _, jobs, record = await self._prepare()
+        intent = self._intent("root")
+        async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+            binding = route.binding
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(self.wire(binding), lease, "root")
+            await route.authority.finish(
+                binding, AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                "root",
+            )
+        jobs.finish(self.view.path, record)
+        args = {"session_id": self.run_id, "project_id": self.view.project.id}
+        proof = read_original_rekeyed_run_attempts(**args)
+        assert proof is not None
+        self.assertTrue(proof.clean)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE jobs SET idempotency_key='conflicting-key' WHERE session_id=?",
+                (self.run_id,),
+            )
+        before = self._ledger_snapshot()
+        self.assertIsNone(read_original_rekeyed_run_attempts(**args))
+        self.assertEqual(self._ledger_snapshot(), before)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE jobs SET idempotency_key=? WHERE session_id=?",
+                (record["idempotency_key"], self.run_id),
+            )
+        self.assertEqual(read_original_rekeyed_run_attempts(**args), proof)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "DELETE FROM admitted_research_jobs_v1 WHERE session_id=?", (self.run_id,)
+            )
+        before = self._ledger_snapshot()
+        self.assertIsNone(read_original_rekeyed_run_attempts(**args))
+        self.assertEqual(self._ledger_snapshot(), before)
 
     async def test_original_run_rejects_corrupted_aggregate_envelopes(self):
         # Uses the integrated registration path so the cap must be propagated
