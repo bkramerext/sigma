@@ -203,6 +203,18 @@ class ProviderRegistration:
                     return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
 
+    async def research_selection(
+        self, browser: BrowserAuthority, project_id: str, path: str, *, slot: PMTSlot = "primary"
+    ) -> SelectedProvider:
+        """Resolve actual session payer without imposing bounded native transport."""
+        if self.managed_local_candidate:
+            if projects.inspect_project(path).project.id != project_id:
+                raise projects.ProjectError("Research project identity changed.")
+            selected = await self.managed_launch_selection(browser, slot=slot)
+            if self.managed_launch_route(selected) != "registered":
+                return selected
+        return await self._resolver(browser).selection(project_id, path, slot=slot)
+
     async def prefer_registered_research_start(
         self,
         browser: BrowserAuthority,
@@ -210,33 +222,19 @@ class ProviderRegistration:
         path: str,
         expected_binding: str,
     ) -> bool:
-        """Use one funded scheduler for a new mixed, independently bounded session.
-
-        Native-only sessions retain their original allowance semantics. The
-        Personal scope proof is not inferred from catalog availability; the
-        physical attempt still verifies the exact output bound and payer.
-        """
-        if not self.managed_local_candidate or self._personal_source is None:
+        """A mixed new session uses the common scheduler and original job cap."""
+        if not self.managed_local_candidate:
             return False
-        primary = await self.managed_launch_selection(browser)
+        primary = await self.research_selection(browser, project_id, path)
         if primary.connection_id != expected_binding:
             raise projects.ProjectError("AI connection changed before research admission.")
-        if self.managed_launch_route(primary) != "native_personal":
-            return False
-        if not self._personal_source.verifies_scope(
-            primary.scope, project_id, primary.model, primary.effort
-        ):
-            return False
-        secondary = await self.managed_launch_selection(browser, slot="secondary")
-        if secondary.require_secondary_absent or self.managed_launch_route(secondary) != "registered":
-            return False
-        resolver = self._resolver(browser)
-        if (
-            await resolver.selection(project_id, path) != primary
-            or await resolver.selection(project_id, path, slot="secondary") != secondary
-        ):
-            raise projects.ProjectError("AI role selection changed before research admission.")
-        return True
+        if self.managed_launch_route(primary) == "registered":
+            return True
+        secondary = await self.research_selection(browser, project_id, path, slot="secondary")
+        return (
+            not secondary.require_secondary_absent
+            and self.managed_launch_route(secondary) == "registered"
+        )
 
     async def managed_workspace_response(
         self,
@@ -564,25 +562,45 @@ class ProviderRegistration:
         resolver = self._resolver(browser)
 
         async def resolve(identity: research_role_scheduler.RoleIdentity):
-            route = await resolver.route(
-                AttemptRequest(
-                    identity.project_id,
-                    identity.path,
-                    identity.session_id,
-                    identity.session_id,
-                    budget.call_limit,
-                    budget.token_limit,
-                    budget.cost_limit,
-                    budget.cost_scope,
-                    ExecutionIdentity("session", identity.session_id),
-                    identity.attempt_id,
-                    cumulative_input_limit=budget.cumulative_input_limit,
-                    slot=role_slot(identity.role),
-                ),
-                require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
-                    identity, binding
-                ),
+            request = AttemptRequest(
+                identity.project_id,
+                identity.path,
+                identity.session_id,
+                identity.session_id,
+                budget.call_limit,
+                budget.token_limit,
+                budget.cost_limit,
+                budget.cost_scope,
+                ExecutionIdentity("session", identity.session_id),
+                identity.attempt_id,
+                cumulative_input_limit=budget.cumulative_input_limit,
+                slot=role_slot(identity.role),
             )
+
+            def require_intent(binding):
+                research_role_scheduler.require_saved_role_intent(identity, binding)
+
+            if self.managed_local_candidate:
+                selected = await self.research_selection(
+                    browser, identity.project_id, identity.path, slot=request.slot
+                )
+                if self.managed_launch_route(selected) != "registered":
+                    from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
+                    from sigma.provider_resolver import binding_for
+
+                    if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
+                        raise projects.ProjectError(
+                            "Native Session cannot prove the requested hard cumulative cap."
+                        )
+                    return research_role_ingress.ResearchRoleRoute(
+                        binding_for(browser, selected, request),
+                        NativeSessionAllowanceAuthority(
+                            browser, self.store, selected, identity.path, budget, require_intent
+                        ),
+                        budget.limits,
+                        native_allowance=True,
+                    )
+            route = await resolver.route(request, require_intent=require_intent)
             return research_role_ingress.ResearchRoleRoute(
                 route.binding,
                 route.authority,
