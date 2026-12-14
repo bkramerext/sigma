@@ -350,17 +350,65 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(active.clean)
         jobs.finish(self.view.path, record)
         before = self._ledger_snapshot()
-        with patch.object(cloud_auth, "current_principal", return_value=None):
-            proof = read_original_run_attempts(**args)
+        with projects.project_write_lock(self.view.path, advance_revision=False):
+            with patch.object(cloud_auth, "current_principal", return_value=None):
+                proof = read_original_run_attempts(**args)
         assert proof is not None
         self.assertTrue(proof.clean)
         self.assertEqual(len(proof.attempts), 1)
-        settled = proof.attempts[0].settlement
+        original_attempt = proof.attempts[0]
+        self.assertEqual(original_attempt.attempt_id, intent.attempt_id)
+        self.assertEqual(original_attempt.auxiliary_purpose, intent.purpose)
+        self.assertEqual(original_attempt.auxiliary_task_id, intent.task_id)
+        self.assertEqual(original_attempt.auxiliary_context_sha256, intent.context_sha256)
+        settled = original_attempt.settlement
         assert settled is not None
         self.assertEqual(settled.funding, binding.funding)
         self.assertEqual(settled.usage.input_tokens, 100)
         self.assertIsNone(read_original_run_attempts(**{**args, "idempotency_key": "wrong"}))
         self.assertEqual(self._ledger_snapshot(), before)
+        self.assertIsNone(read_original_run_attempts(**{**args, "project_id": "wrong"}))
+
+        with cloud_research._transaction() as db:
+            generation = db.execute(
+                "SELECT session_generation FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+                (intent.attempt_id,),
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE provider_binding_evidence_v1 SET session_generation='' WHERE attempt_id=?",
+                (intent.attempt_id,),
+            )
+        missing_binding = read_original_run_attempts(**args)
+        assert missing_binding is not None
+        self.assertFalse(missing_binding.clean)
+        self.assertEqual(missing_binding.attempts[0].state, "unverified")
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE provider_binding_evidence_v1 SET session_generation=? WHERE attempt_id=?",
+                (generation, intent.attempt_id),
+            )
+            orphan = uuid4().hex
+            db.execute(
+                "INSERT INTO admitted_research_auxiliary_intents_v1 "
+                "(attempt_id,session_id,owner,workspace_id,project_id,locator,task_id,"
+                "purpose,context_sha256,process_epoch,closed) "
+                "SELECT ?,session_id,owner,workspace_id,project_id,locator,?,"
+                "purpose,context_sha256,process_epoch,1 "
+                "FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
+                (orphan, "orphan-task", intent.attempt_id),
+            )
+        orphaned = read_original_run_attempts(**args)
+        assert orphaned is not None
+        self.assertFalse(orphaned.clean)
+        self.assertEqual(
+            {attempt.attempt_id: attempt.state for attempt in orphaned.attempts},
+            {intent.attempt_id: "settled", orphan: "unverified"},
+        )
+        with cloud_research._transaction() as db:
+            db.execute(
+                "DELETE FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?", (orphan,)
+            )
+        self.assertEqual(read_original_run_attempts(**args), proof)
         with cloud_research._transaction() as db:
             db.execute(
                 "DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?",

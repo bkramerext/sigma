@@ -240,6 +240,9 @@ class OriginalRunAttempt:
     attempt_id: str
     state: Literal["settled", "unknown", "intent", "unverified"]
     settlement: ResearchSettlementProof | None = None
+    auxiliary_purpose: Literal["reference_compiler", "obligation_curation"] | None = None
+    auxiliary_task_id: str | None = None
+    auxiliary_context_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -372,7 +375,14 @@ def _read_original_run(
             auxiliary=auxiliary,
         )
         attempts.append(
-            OriginalRunAttempt(attempt_id, "settled", proof)
+            OriginalRunAttempt(
+                attempt_id,
+                "settled",
+                proof,
+                auxiliary.purpose if auxiliary is not None else None,
+                auxiliary.task_id if auxiliary is not None else None,
+                auxiliary.context_sha256 if auxiliary is not None else None,
+            )
             if proof is not None
             else OriginalRunAttempt(attempt_id, "unverified")
         )
