@@ -203,6 +203,39 @@ class ProviderRegistration:
                     return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
 
+    async def research_selection(
+        self, browser: BrowserAuthority, project_id: str, path: str, *, slot: PMTSlot = "primary"
+    ) -> SelectedProvider:
+        """Resolve actual session payer without imposing bounded native transport."""
+        if self.managed_local_candidate:
+            if projects.inspect_project(path).project.id != project_id:
+                raise projects.ProjectError("Research project identity changed.")
+            selected = await self.managed_launch_selection(browser, slot=slot)
+            if self.managed_launch_route(selected) != "registered":
+                return selected
+        return await self._resolver(browser).selection(project_id, path, slot=slot)
+
+    async def prefer_registered_research_start(
+        self,
+        browser: BrowserAuthority,
+        project_id: str,
+        path: str,
+        expected_binding: str,
+    ) -> bool:
+        """A mixed new session uses the common scheduler and original job cap."""
+        if not self.managed_local_candidate:
+            return False
+        primary = await self.research_selection(browser, project_id, path)
+        if primary.connection_id != expected_binding:
+            raise projects.ProjectError("AI connection changed before research admission.")
+        if self.managed_launch_route(primary) == "registered":
+            return True
+        secondary = await self.research_selection(browser, project_id, path, slot="secondary")
+        return (
+            not secondary.require_secondary_absent
+            and self.managed_launch_route(secondary) == "registered"
+        )
+
     async def managed_workspace_response(
         self,
         browser: BrowserAuthority,
