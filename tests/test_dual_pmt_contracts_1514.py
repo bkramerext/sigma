@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+from sigma import api
 from sigma.inference_adapter import (
     AttemptReceipt,
     InferenceObservation,
@@ -23,8 +24,8 @@ from sigma.inference_adapter import (
     openai_usage,
     prepare_openai,
 )
-from sigma import api
 from sigma.projects import ProjectError
+from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_pmt import PMT, format_pmt, pmt_for_binding, role_slot
 from sigma.provider_pricing import reviewed_openai_bounds
@@ -44,6 +45,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         self.browser = BrowserAuthority("owner", "generation", "synthetic-proof")
         self.session = VerifiedSession(self.browser.owner, self.browser.generation)
         self.store.initialize(self.browser.owner)
+        self.cache = CatalogCache()
         self.connection = "sponsored"
         self.scope = CatalogScope(
             "owner", self.connection, "openai", "principal", None, None, "auth", "capability"
@@ -122,6 +124,22 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
     @asynccontextmanager
     async def snapshot(self, session, connection):
         self.assertEqual(session, self.session)
+        scope = (
+            None
+            if connection is None
+            else self.scope
+            if connection == self.connection
+            else self.vertex_scope
+        )
+
+        async def load():
+            return self.models[connection]
+
+        rows = await self.cache.get(scope, load) if scope is not None else ()
+
+        def catalog_current():
+            return scope is not None and self.cache.is_current(scope, rows)
+
         yield ProviderSnapshot(
             owner=self.browser.owner,
             session_generation=self.browser.generation,
@@ -129,14 +147,9 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
             sponsor_eligible=True,
             force_sponsored=False,
             legacy_explicit_kind=None,
-            scope=(
-                None
-                if connection is None
-                else self.scope
-                if connection == self.connection
-                else self.vertex_scope
-            ),
-            models=self.models.get(connection, ()),
+            scope=scope,
+            models=rows,
+            catalog_current=catalog_current if scope is not None else None,
             transport_mode=(
                 None
                 if connection is None
