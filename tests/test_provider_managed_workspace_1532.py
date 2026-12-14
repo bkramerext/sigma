@@ -66,7 +66,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 reads = []
 
                 @asynccontextmanager
-                async def writer(kind):
+                async def writer(kind, *, reads=reads, route=route):
                     reads.append(kind)
                     fresh = dict(credential)
                     if route == "rotated" and len(reads) == 2:
@@ -74,7 +74,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     yield fresh
 
                 @contextmanager
-                def selection_writer(*args):
+                def selection_writer(*args, route=route):
                     if route == "revision":
                         raise ValueError("stale")
                     yield
@@ -88,17 +88,21 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     )
                 )
 
-                async def native(**kwargs):
+                async def native(*, selected=selected, **kwargs):
                     launch = kwargs["native_launch"]
                     self.assertEqual(launch.credential, credential)
-                    self.assertEqual((kwargs["model"], kwargs["reasoning_effort"]), ("model", "high"))
+                    self.assertEqual(
+                        (kwargs["model"], kwargs["reasoning_effort"]), ("model", "high")
+                    )
                     self.assertEqual(launch.sponsored, selected.kind == "chatgpt_sponsored")
                     await launch.claim({"model": "model"}, 1200)
                     return "native"
 
                 selection = AsyncMock(return_value=selected)
                 if route == "unavailable":
-                    selection.side_effect = ProjectError("Select an authorized provider connection.")
+                    selection.side_effect = ProjectError(
+                        "Select an authorized provider connection."
+                    )
                 elif route == "stale":
                     selection.return_value = replace(selected, selection_revision="2")
                 role = Mock(return_value=nullcontext(live))
@@ -117,18 +121,23 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         side_effect=lambda _browser: writer("chatgpt_sponsored"),
                     ),
                     patch.object(provider_openai_authority, "context_scope", return_value=scope),
-                    patch.object(provider_registration, "verified_workspace", return_value=workspace),
+                    patch.object(
+                        provider_registration, "verified_workspace", return_value=workspace
+                    ),
                     patch.object(provider_registration, "role_fence", role),
                     patch.object(
                         provider_registration,
                         "locked_job_quota",
                         return_value=SimpleNamespace(workspace=workspace),
                     ),
-                    patch.object(registration.store, "dispatch_fence", side_effect=selection_writer),
+                    patch.object(
+                        registration.store, "dispatch_fence", side_effect=selection_writer
+                    ),
                     patch.object(chat, "respond", side_effect=native) as respond,
                     patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
                 ):
-                    async def invoke():
+
+                    async def invoke(selected=selected, claim=claim, registered=registered):
                         return await registration.managed_workspace_response(
                             browser,
                             selected,
@@ -164,7 +173,6 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                             respond.assert_not_awaited()
                             self.assertEqual(reads, [])
 
-
     async def test_terminal_start_replay_needs_no_current_provider(self):
         from sigma import api, research_role_scheduler
 
@@ -191,8 +199,12 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         "replay_admitted_terminal_start",
                         return_value=historical,
                     ) as replay,
-                    patch.object(api, "_registered_research_selection", new_callable=AsyncMock) as select,
-                    patch.object(api, "_registered_research_budget", new_callable=AsyncMock) as budget,
+                    patch.object(
+                        api, "_registered_research_selection", new_callable=AsyncMock
+                    ) as select,
+                    patch.object(
+                        api, "_registered_research_budget", new_callable=AsyncMock
+                    ) as budget,
                     patch.object(api.project_collaboration, "note_artifact_author") as author,
                 ):
                     self.assertEqual(await api.research_start_view(body, request), historical)
