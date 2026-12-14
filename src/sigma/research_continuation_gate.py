@@ -31,6 +31,15 @@ def _valid_usage(usage: Any, *, observed: bool) -> bool:
     return True
 
 
+def _projected_usage(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "input_tokens": raw.get("input_tokens"),
+        "output_tokens": raw.get("output_tokens"),
+        "cached_input_tokens": raw.get("cached_input_tokens"),
+        "reasoning_tokens": raw.get("reasoning_output_tokens"),
+    }
+
+
 def _clean_attempt(row: Any) -> bool:
     if not isinstance(row, dict):
         return False
@@ -62,8 +71,19 @@ def _clean_attempt(row: Any) -> bool:
     if observation is not None:
         if not isinstance(observation, dict) or observation.get("receipt_state") != "terminal":
             return False
-        if not _valid_usage(observation.get("usage"), observed=True):
+        raw = observation.get("usage")
+        if not _valid_usage(raw, observed=True):
             return False
+        saved = row.get("token_usage")
+        if isinstance(saved, dict):
+            projection = _projected_usage(raw)
+            if any(key in saved and saved[key] != value for key, value in projection.items()):
+                return False
+            if (
+                "reasoning_output_tokens" in saved
+                and saved["reasoning_output_tokens"] != raw.get("reasoning_output_tokens")
+            ):
+                return False
     return True
 
 
@@ -131,8 +151,11 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
     )
     if proof is None or not proof.clean:
         raise ProjectError("Continuation source has unresolved original provider evidence.")
-    if source.get("maximum_input_tokens_per_session") != proof.cumulative_input_limit:
-        raise ProjectError("Continuation source disagrees with original cumulative input limit.")
+    from sigma.provider_job_lifecycle import require_cumulative_input_limit
+
+    require_cumulative_input_limit(
+        proof.cumulative_input_limit, source.get("maximum_input_tokens_per_session")
+    )
 
     # Reconcile the domain's original observations with the verified physical
     # settlement, not just the existence of an attempt with the same ID.
@@ -187,19 +210,35 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
             or observation.get("reasoning_effort") != settlement.effort
             or observation.get("funding") != settlement.funding
             or observation.get("usage") != asdict(settlement.usage)
+            or row.get("token_usage") != _projected_usage(asdict(settlement.usage))
+            or (
+                "receipt_digest" in observation
+                and observation["receipt_digest"] != settlement.receipt_digest
+            )
         ):
             raise ProjectError("Continuation source disagrees with original provider evidence.")
         required_ids.add(identifier)
 
+    from sigma import research_admitted_evidence
+
     for row in steps + reviews:
         require_attempt(row, "id")
+        if (
+            research_admitted_evidence.FIELD in row
+            and research_admitted_evidence.accepted_evidence(row) is None
+        ):
+            raise ProjectError("Saved accepted research evidence changed.")
     for row in curation:
         if row.get("attempt_status") == "not_dispatched":
             require_attempt(row, "admitted_attempt_id")
             continue
-        from sigma.research_admitted_curation import _intent
+        from sigma.research_admitted_curation import _digest, _intent
 
         intent = _intent(source, row)
+        if row.get("status") == "completed" and (
+            row.get("result_sha256") != _digest([row.get("response"), row.get("delta")])
+        ):
+            raise ProjectError("Saved curation result changed.")
         require_attempt(
             row,
             "admitted_attempt_id",
@@ -209,7 +248,8 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
         entries = compiler.get("attempts", [])
         identifier = compiler.get("admitted_attempt_id")
         if entries or identifier is not None or compiler.get("status") == "completed":
-            from sigma.research_admitted_compiler import _semantic
+            from sigma import research_reference_compiler
+            from sigma.research_admitted_compiler import _result_digest, _semantic
 
             task_id = compiler.get("admitted_task_id")
             context = compiler.get("admitted_context_sha256")
@@ -222,6 +262,19 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
                 or _semantic(source)[1] != context
             ):
                 raise ProjectError(_ERROR)
+            if compiler.get("status") != "completed":
+                raise ProjectError(_ERROR)
+            valid = research_reference_compiler.validate_result(
+                compiler, source["research_method_sources"]["sources"]
+            )
+            if (
+                valid["guidance_sha256"] != compiler.get("guidance_sha256")
+                or entries[0].get("status") != "completed"
+                or entries[0].get("usage_status") != "known"
+                or entries[0].get("result_sha256")
+                != _result_digest({key: compiler.get(key) for key in valid})
+            ):
+                raise ProjectError("Saved reference compilation result changed.")
             require_attempt(
                 entries[0],
                 "attempt_id",
