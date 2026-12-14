@@ -32,6 +32,51 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(first.inference_principal, "a")
         self.assertEqual(second.inference_principal, "b")
 
+    def test_explicit_sponsored_plan_never_becomes_api_billing(self):
+        browser = BrowserAuthority("owner", "epoch", "proof")
+        request = AttemptRequest(
+            "p", "/project.sigma", "job", "op", 10, 1000, Decimal(1), "metered"
+        )
+        scope = CatalogScope("owner", "sponsor", "openai", "a", None, None, "g", "v")
+        plan = SelectedProvider(
+            "sponsor",
+            "chatgpt_sponsored",
+            "openai",
+            "m",
+            "high",
+            scope,
+            transport_mode="chatgpt",
+        )
+        native = binding_for(browser, plan, request)
+        api = binding_for(browser, replace(plan, transport_mode="api_key"), request)
+        self.assertEqual(native.funding, "sponsored")
+        self.assertEqual(api.funding, "sponsored")
+        self.assertEqual(native.effective_openai_mode(), "chatgpt")
+        self.assertEqual(api.effective_openai_mode(), "api_key")
+        self.assertNotEqual(native.native_scope(), api.native_scope())
+        with self.assertRaises(ProjectError):
+            binding_for(browser, replace(plan, transport_mode="gemini"), request)
+        with self.assertRaises(ProjectError):
+            binding_for(browser, replace(plan, family="vertex"), request)
+
+    def test_personal_cannot_be_bound_to_api_billing(self):
+        browser = BrowserAuthority("owner", "epoch", "proof")
+        request = AttemptRequest(
+            "p", "/project.sigma", "job", "op", 10, 1000, Decimal(1), "metered"
+        )
+        scope = CatalogScope("owner", "personal", "openai", "a", None, None, "g", "v")
+        selected = SelectedProvider(
+            "personal",
+            "chatgpt",
+            "openai",
+            "m",
+            "high",
+            scope,
+            transport_mode="api_key",
+        )
+        with self.assertRaises(ProjectError):
+            binding_for(browser, selected, request)
+
     def test_foreign_scope_rejected(self):
         browser = BrowserAuthority("owner", "epoch", "proof")
         request = AttemptRequest(
