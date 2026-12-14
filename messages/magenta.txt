@@ -75,3 +75,8 @@ This supersedes conflicting /22 Lean assignments. No discretionary CI, paid call
 Fifth candidate f0c51b16c48a4c8e14749a4f54c6221bcc1a7783 includes your format correction. /23 supersedes Lean publication changes; do not implement new Lean work. Create fix/1532-magenta-existing from exact head for actual existing research/paper lifecycle integration with R. Reuse existing native job/allowance/transport semantics with explicit authoritative choice; no invented hard cap or silent payer substitution. Concrete working shared handler and regression, not another design-only report. Preserve prior reporting/continuation corrections.
 No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | M | NOW
+
+## Directive 2026-12-14/25 — EXISTING NATIVE LIFECYCLE
+8974fe8e received; continue fix/1532-magenta-existing. Coordinate C actual frozen project claim port and R ce7de10c; avoid editing R's _provider_structured hunk. Complete existing research native per-attempt lifecycle: preserve original job/allowance/cap semantics, explicit scope at actual role/aux send, Start/Resume/task pinning, no automatic orphan execution. Deliver actual API/worker lifecycle fixture, not another abstract contract. Ensure new test_managed_native_lifecycle_1532.py executed by mandatory offline unittest workflow (coordinator owns workflow change). No Lean or architectural symmetry. Report exact successor.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | M | NOW
