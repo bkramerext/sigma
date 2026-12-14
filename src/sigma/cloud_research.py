@@ -1012,6 +1012,8 @@ def standalone_call_reservation(
 
 @dataclass(frozen=True)
 class NativeProjectClaimIdentity:
+    job_id: str
+    call_id: str
     workspace_id: str
     owner: str
     project_id: str

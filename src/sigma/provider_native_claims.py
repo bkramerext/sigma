@@ -345,7 +345,10 @@ def reserve_legacy_project_attempt(
         selected.model, ledger.provider_request_input_bytes(payload), output_tokens
     )
     # Freeze only hashes/identities; never persist the credential or prompt.
+    job_id, call_id = "native-project:" + uuid4().hex, uuid4().hex
     identity = ledger.NativeProjectClaimIdentity(
+        job_id,
+        call_id,
         proof.workspace_id,
         owner,
         project_id,
@@ -366,7 +369,6 @@ def reserve_legacy_project_attempt(
         tokens,
         quota.global_cap_exempt,
     )
-    job_id, call_id = "native-project:" + uuid4().hex, uuid4().hex
     try:
         with ledger._transaction() as db:
             _project_schema(db)
@@ -442,6 +444,7 @@ def _original_project_rows(
         claim is None
         or attempt.native_claim is not None
         or attempt.native_funding != "sponsored"
+        or (attempt.job_id, attempt.call_id) != (claim.job_id, claim.call_id)
         or claim.epoch != ledger._PROCESS_EPOCH
     ):
         raise _ERROR("Original native project claim identity unavailable.")

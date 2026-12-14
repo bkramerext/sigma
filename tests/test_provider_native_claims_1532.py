@@ -619,6 +619,14 @@ class NativeClaimsTests(unittest.TestCase):
         assert attempt is not None and unknown is not None
         assert attempt.native_project_claim is not None
         self.assertIsNone(attempt.native_claim)
+        self.assertEqual(
+            (attempt.native_project_claim.job_id, attempt.native_project_claim.call_id),
+            (attempt.job_id, attempt.call_id),
+        )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            cloud_research.finish_provider_attempt(
+                replace(attempt, job_id=unknown.job_id, call_id=unknown.call_id)
+            )
         self.assertEqual(attempt.native_project_claim.locator, proof.locator)
         self.assertEqual(attempt.native_funding, "sponsored")
         with cloud_research._transaction() as db:

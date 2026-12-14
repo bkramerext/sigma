@@ -63,7 +63,15 @@ _PROJECT_ADMISSION: ContextVar[ProjectAdmission | None] = ContextVar(
 def current_project_admission() -> ProjectAdmission | None:
     """Only the task holding the real project/ACL writer may use this proof."""
     admission = _PROJECT_ADMISSION.get()
-    if admission is None or admission.task != projects._file_lock_owner():
+    held = projects._PROJECT_FILE_LOCK.get()
+    if (
+        admission is None
+        or admission.task != projects._file_lock_owner()
+        or held is None
+        or not held.active
+        or held.path != admission.path
+        or held.owner != admission.task
+    ):
         return None
     return admission
 
