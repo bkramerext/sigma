@@ -4933,17 +4933,23 @@ def _replay_workspace_result(
 
     if operation_id is None:
         raise ProjectError("Registered workspace generation requires operation identity.")
-    return replay_workspace(
+    operation = operation_intent(
         browser,
-        operation_intent(
-            browser,
-            kind=kind,
-            operation_id=operation_id,
-            resource_id=resource_id,
-            semantic_input=semantic_input,
-        ),
-        resource_fence=resource_fence,
+        kind=kind,
+        operation_id=operation_id,
+        resource_id=resource_id,
+        semantic_input=semantic_input,
     )
+    if kind == "chat_turn":
+        from sigma.provider_native_claims import replay_native_workspace
+
+        # Native history is independent of today's selected payer and the
+        # server's fresh-execution port. A pending or invalid native claim
+        # raises rather than falling through to registered admission.
+        native = replay_native_workspace(browser, operation, resource_fence=resource_fence)
+        if native is not None:
+            return native
+    return replay_workspace(browser, operation, resource_fence=resource_fence)
 
 
 CHAT_HEARTBEAT_SECONDS = 15

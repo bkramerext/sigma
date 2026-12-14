@@ -2034,6 +2034,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         lease = await route.authority.resolve(route.binding)
         original = self.resolver.policy_factory
         for cap in (None, 20001):
+
             def changed_policy(request, wire, principal, cap=cap):
                 return replace(original(request, wire, principal), cumulative_input_limit=cap)
 

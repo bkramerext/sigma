@@ -25,6 +25,7 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits
 from sigma.inference_vertex import VertexCapability
+from sigma.openai_connection import AuthContext
 from sigma.provider_agentic_lifecycle import agentic_run_scope
 from sigma.provider_auxiliary_jobs import (
     AuxiliaryFunding,
@@ -59,6 +60,7 @@ from sigma.provider_router import (
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
 from sigma.provider_workspace_operations import WorkspaceJob, WorkspaceOperation, verified_workspace
+
 
 # A trusted synchronous port, called with the existing auth transaction.
 # It must reserve the original native allowance, not synthesize hard bounds.
@@ -238,21 +240,30 @@ class ProviderRegistration:
         def require_scope(credential):
             if (
                 credential["mode"] != "chatgpt"
-                or credential.get("transport") == "personal_worker"
+                or credential.get("transport") is not None
+                or credential["status"] != "connected"
+                or not credential["token"]
                 or context_scope(browser, selected.kind, credential) != selected.scope
             ):
                 raise projects.ProjectError("Managed native credential changed.")
 
         async with credential_writer() as fresh:
             require_scope(fresh)
-            frozen = fresh.copy()
+            frozen = AuthContext(
+                token=fresh["token"],
+                mode=fresh["mode"],
+                status=fresh["status"],
+                identity=fresh["identity"],
+                account_label=fresh.get("account_label"),
+            )
 
         claimed = False
+        winning_attempt: cloud_research.ProviderAttempt | None = None
 
         async def claim(
             payload: dict[str, Any], output_tokens: int
         ) -> cloud_research.ProviderAttempt:
-            nonlocal claimed
+            nonlocal claimed, winning_attempt
             if claimed:
                 raise projects.ProjectError("Managed native claim cannot be repeated.")
             claimed = True
@@ -280,7 +291,11 @@ class ProviderRegistration:
                     except ValueError as exc:
                         raise projects.ProjectError("Managed native selection changed.") from exc
                     attempt = native_claim(
-                        live, selected, operation.operation_id, payload, output_tokens,
+                        live,
+                        selected,
+                        operation.operation_id,
+                        payload,
+                        output_tokens,
                         operation=operation,
                     )
                     # Both subscription payers must have a durable non-reusable
@@ -298,9 +313,10 @@ class ProviderRegistration:
                         or attempt.settled
                     ):
                         raise projects.ProjectError("Managed native claim identity unavailable.")
+                    winning_attempt = attempt
                     return attempt
 
-        return await chat.respond(
+        text = await chat.respond(
             speaker=speaker,
             messages=messages,
             conversation_id=conversation_id,
@@ -311,6 +327,21 @@ class ProviderRegistration:
                 frozen, selected.model, selected.effort, sponsored, claim
             ),
         )
+        if (
+            winning_attempt is None
+            or not winning_attempt.dispatched
+            or not winning_attempt.settled
+        ):
+            raise projects.ProjectError("Managed native result has no settled original claim.")
+        # Transport has completed and finalized the original attempt. Publish
+        # synchronously under the native receipt/role transaction before returning
+        # a successful result to the client, without querying today's payer.
+        from sigma.provider_native_claims import complete_native_workspace
+
+        result = complete_native_workspace(browser, operation, winning_attempt, text=text)
+        if result.get("text") != text:
+            raise projects.ProjectError("Managed native result receipt changed.")
+        return text
 
     @staticmethod
     def funding_for(selected: SelectedProvider) -> AuxiliaryFunding:

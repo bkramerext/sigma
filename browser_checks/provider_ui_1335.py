@@ -444,8 +444,20 @@ with sync_playwright() as playwright:
     # the label, compact selector and account action.
     assert bounds and abs(bounds["height"] - 460) < 5, bounds
     assert abs(bounds["width"] - 520) < 5, bounds
-    assert abs(bounds["y"] + bounds["height"] / 2 - 425) < 5, bounds
-    assert abs(bounds["x"] + bounds["width"] / 2 - 640) < 5, bounds
+    # A fixed dialog centers in the layout viewport, which excludes any
+    # classic browser scrollbar. Keep the same five-pixel tolerance.
+    viewport = page.evaluate(
+        """() => ({width: document.documentElement.clientWidth,
+                   height: document.documentElement.clientHeight})"""
+    )
+    assert abs(bounds["y"] + bounds["height"] / 2 - viewport["height"] / 2) < 5, (
+        bounds,
+        viewport,
+    )
+    assert abs(bounds["x"] + bounds["width"] / 2 - viewport["width"] / 2) < 5, (
+        bounds,
+        viewport,
+    )
     startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
     # Real no-auth local backend, not an intercepted master response.
     # The isolated fixture has a synthetic API key; no upstream calls.

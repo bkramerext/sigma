@@ -748,9 +748,8 @@ async def respond(
                     attempt is None
                     or attempt.native_claim is None
                     or attempt.model != model
-                    or attempt.native_funding != (
-                        "sponsored" if native_launch.sponsored else "personal"
-                    )
+                    or attempt.native_funding
+                    != ("sponsored" if native_launch.sponsored else "personal")
                     or attempt.dispatched
                     or attempt.settled
                 ):

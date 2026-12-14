@@ -75,7 +75,7 @@ def _clean_attempt(row: Any) -> bool:
         if not isinstance(observation, dict) or observation.get("receipt_state") != "terminal":
             return False
         raw = observation.get("usage")
-        if not _valid_usage(raw, observed=True):
+        if not isinstance(raw, dict) or not _valid_usage(raw, observed=True):
             return False
         saved = row.get("token_usage")
         if isinstance(saved, dict):
