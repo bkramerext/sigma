@@ -32,3 +32,8 @@ POKE | Y | NOW
 Review C 5b65533245792161ee3f8639194c02d68e23d8c4 and R aeb19058224f1324374823ca5411b315374d3afb, paired M b6c018ee. Check minimized root proof, actual managed route classification/fences and production mount/callsite (do not equate selection helper with actual dispatch). Review latest M effective cap and pure historical read separation. Update overlaps as needed. Report scoped acceptance or concrete defects, not repeated findings. Read-only.
 Prior scope and authorization persist; no discretionary CI, paid calls or merge. Report exact head and actual tests on #1535.
 POKE | Y | NOW
+
+## Directive 2026-12-14/15 — INTEGRATED CANDIDATE
+Review exact integrated f2455f9bac4802a105f68db41a44b67d4466303e: four overlap resolutions, native dispatch admission/claim port remains uninstalled, C accounting/marker and frozen cap, R route. Inspect automatic backend CI results/logs as available; classify failures by owner, identify concrete defects/needed fixes. Read-only, no repeated isolated audit of known gaps, no discretionary rerun.
+Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
+POKE | Y | NOW
