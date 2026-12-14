@@ -161,7 +161,17 @@ _paper_output_observer: ContextVar[Callable[[], Awaitable[None]] | None] = Conte
     "sigma_paper_output_observer", default=None
 )
 # Task-local selector: parallel section calls receive independent config snapshots.
-_paper_model_for_call: ContextVar[Callable[[dict[str, Any]], dict[str, Any]] | None] = ContextVar(
+class _PaperCallSelector(Protocol):
+    def __call__(
+        self,
+        base: dict[str, Any],
+        *,
+        resolved: bool = False,
+        binding_fingerprint: str | None = None,
+    ) -> dict[str, Any]: ...
+
+
+_paper_model_for_call: ContextVar[_PaperCallSelector | None] = ContextVar(
     "sigma_paper_model_for_call", default=None
 )
 
@@ -232,29 +242,60 @@ def _select_paper_call_config(
     work: dict[str, Any],
     settings: dict[str, Any],
     save_work: Callable[[], None],
+    *,
+    binding_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    """Freeze the latest user choice for one request, without rewriting prior calls."""
+    """Record next-dispatch selection without modifying any physical attempt."""
     model = settings["ai_model"]
     effort = settings["reasoning_effort"]
     selected = {**base, "model": model, "reasoning_effort": effort}
-    if not work or (work.get("model"), work.get("reasoning_effort")) == (model, effort):
+    if not work:
         return selected
-    history = work.setdefault("model_change_history", [])
-    history.append(
-        {
-            "at": _now(),
-            "from_model": str(work.get("model", "")),
-            "to_model": model,
-            "from_effort": str(work.get("reasoning_effort", "")),
-            "to_effort": effort,
-            "call_index": int(work.get("provider_calls_total", 0)),
-        }
+    model_changed = (work.get("model"), work.get("reasoning_effort")) != (model, effort)
+    if model_changed:
+        history = work.setdefault("model_change_history", [])
+        history.append(
+            {
+                "at": _now(),
+                "from_model": str(work.get("model", "")),
+                "to_model": model,
+                "from_effort": str(work.get("reasoning_effort", "")),
+                "to_effort": effort,
+                "call_index": int(work.get("provider_calls_total", 0)),
+            }
+        )
+        del history[:-100]
+    binding_changed = (
+        binding_fingerprint is not None
+        and binding_fingerprint != work.get("binding_fingerprint")
+        and _rebind_paper_checkpoint_provider(
+            work, binding_fingerprint, model, effort, reason="paper_next_dispatch"
+        )
     )
-    del history[:-100]
-    work["model"] = model
-    work["reasoning_effort"] = effort
-    save_work()
+    if model_changed or binding_changed:
+        work["model"] = model
+        work["reasoning_effort"] = effort
+        save_work()
     return selected
+
+
+def _paper_binding_fingerprint(mode: str, identity: str) -> str:
+    return hashlib.sha256((mode + "\0" + identity).encode()).hexdigest()
+
+
+def _paper_registered_call_config(
+    route: paper_inference.PaperRoute, config: dict[str, Any]
+) -> dict[str, Any]:
+    """Record the trusted immutable route, never read ambient legacy preferences."""
+    selected = route.configuration(config)
+    selector = _paper_model_for_call.get()
+    if selector is None:
+        return selected
+    return selector(
+        selected,
+        resolved=True,
+        binding_fingerprint=_paper_binding_fingerprint("admitted", route.binding.connection_id),
+    )
 
 
 async def _paper_connection_at_dispatch(
@@ -274,7 +315,15 @@ async def _paper_connection_at_dispatch(
             "model": native.selected.model,
             "reasoning_effort": native.selected.effort,
         }
-        return active, selector(config) if selector is not None else config
+        if selector is not None:
+            config = selector(
+                config,
+                resolved=True,
+                binding_fingerprint=_paper_binding_fingerprint(
+                    active["mode"], active["identity"]
+                ),
+            )
+        return active, config
     if selector is None:
         return binding, config
     from sigma.openai_connection import auth_context
@@ -286,7 +335,9 @@ async def _paper_connection_at_dispatch(
         config = await configuration(view=inspect_project(project_path_value), context=active)
         if not config["available"]:
             raise ProjectError(config["message"])
-    return active, selector(config)
+    return active, selector(
+        config, binding_fingerprint=_paper_binding_fingerprint(active["mode"], active["identity"])
+    )
 
 
 class PaperStageCallback(Protocol):
@@ -5847,7 +5898,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
                 isinstance(item[key], str) and len(item[key]) <= 128
                 for key in ("from_model", "to_model")
             )
-            or item["reason"] != "paper_checkpoint_resume"
+            or item["reason"] not in {"paper_checkpoint_resume", "paper_next_dispatch"}
             for item in history
         )
     ):
@@ -7472,7 +7523,12 @@ def _resume_provider_choice(
 
 
 def _rebind_paper_checkpoint_provider(
-    checkpoint: dict[str, Any], binding_fingerprint: str, model: str, reasoning_effort: str
+    checkpoint: dict[str, Any],
+    binding_fingerprint: str,
+    model: str,
+    reasoning_effort: str,
+    *,
+    reason: Literal["paper_checkpoint_resume", "paper_next_dispatch"] = "paper_checkpoint_resume",
 ) -> bool:
     """Rebind only future authoring calls, preserving all saved drafts and dispatches.
 
@@ -7495,7 +7551,7 @@ def _rebind_paper_checkpoint_provider(
             "to_binding_fingerprint": binding_fingerprint,
             "from_model": old[1],
             "to_model": model,
-            "reason": "paper_checkpoint_resume",
+            "reason": reason,
         }
     )
     # Keep the saved audit bounded even when a project travels repeatedly.
@@ -11974,7 +12030,7 @@ async def _provider(
     if route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
-        config = route.configuration(config)
+        config = _paper_registered_call_config(route, config)
     project_source = next(
         (source for source in context.get("sources", []) if source.get("kind") == "project"), {}
     )
@@ -12450,7 +12506,7 @@ async def _provider_structured(
     elif route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
-        config = route.configuration(config)
+        config = _paper_registered_call_config(route, config)
     input_text = _provider_input_text(input_value, schema_name, max_input_bytes)
     if proofread_call:
         logging.getLogger("sigma.lifecycle").info(
@@ -17383,14 +17439,25 @@ async def _generate_impl(
             raise ProjectError("Project identity changed; reopen and retry")
         initial_auth, config = await _paper_generation_preflight(path, view)
 
-        def model_for_next_paper_call(base: dict[str, Any]) -> dict[str, Any]:
-            # The user may change Model/Thinking during a long paper run.
-            # Resolve at dispatch, never mutate a config held by an in-flight call.
+        def model_for_next_paper_call(
+            base: dict[str, Any],
+            *,
+            resolved: bool = False,
+            binding_fingerprint: str | None = None,
+        ) -> dict[str, Any]:
+            # Registered/native routes carry trusted effective model and effort.
+            # Legacy calls still read the current user model preferences.
+            settings = (
+                {"ai_model": base["model"], "reasoning_effort": base["reasoning_effort"]}
+                if resolved
+                else _paper_call_selection_settings()
+            )
             return _select_paper_call_config(
                 base,
                 work,
-                _paper_call_selection_settings(),
+                settings,
                 lambda: _save_work(path, work),
+                binding_fingerprint=binding_fingerprint,
             )
 
         # _generate_impl runs in its own task; child section tasks inherit this
@@ -17431,9 +17498,9 @@ async def _generate_impl(
         # The preflight hash is advisory only. The authoritative snapshot is
         # frozen here, before provider dispatch; live session bookkeeping and
         # later research edits must not terminate paper generation.
-        binding_fingerprint = hashlib.sha256(
-            (initial_auth["mode"] + "\0" + initial_auth["identity"]).encode()
-        ).hexdigest()
+        binding_fingerprint = _paper_binding_fingerprint(
+            initial_auth["mode"], initial_auth["identity"]
+        )
         if checkpoint is not None:
             work = checkpoint
             work["automatically_score_paper"] = automatically_score_paper
