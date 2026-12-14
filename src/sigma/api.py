@@ -4355,8 +4355,15 @@ async def proposal_config(
             raise ProjectError("Registered AI configuration requires a project.")
         registration, browser = registered
         view = await run_in_threadpool(inspect_project, path)
+        # The Markdown client uses this projection to test representation
+        # freshness. Ordinary proposal/research preflight stays on Primary.
+        task = "text_conversion" if purpose == "markdown" else None
         if getattr(registration, "managed_local_candidate", False) is True:
-            selected = await registration.managed_launch_selection(browser)
+            selected = (
+                await registration.managed_launch_selection(browser, task=task)
+                if task is not None
+                else await registration.managed_launch_selection(browser)
+            )
             if registration.managed_launch_route(selected) != "registered":
                 # Eligibility is not execution or a hard output bound. Do not
                 # expose the native credential identity to the browser.
@@ -4380,8 +4387,14 @@ async def proposal_config(
                     "timeout_seconds": proposals.TIMEOUT_SECONDS,
                     "max_context_characters": proposals.MAX_CONTEXT,
                 }
-        selected = await _registered_research_selection(
-            registration, browser, view.project.id, view.path
+        selected = (
+            await _registered_research_selection(
+                registration, browser, view.project.id, view.path, task=task
+            )
+            if task is not None
+            else await _registered_research_selection(
+                registration, browser, view.project.id, view.path
+            )
         )
         return {
             "provider": selected.family,
@@ -4396,9 +4409,7 @@ async def proposal_config(
             "timeout_seconds": proposals.TIMEOUT_SECONDS,
             "max_context_characters": proposals.MAX_CONTEXT,
         }
-    # Markdown uses the same live user-scoped Model/Thinking selection as research.
-    # Never freeze it here: the client uses these values to decide whether
-    # an existing Markdown preview needs refreshing on the next button click.
+    # Unmanaged legacy execution retains its existing live preferences.
     return await configuration(path)
 
 
