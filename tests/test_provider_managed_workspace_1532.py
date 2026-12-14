@@ -163,3 +163,57 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         if route in ("unavailable", "stale"):
                             respond.assert_not_awaited()
                             self.assertEqual(reads, [])
+
+
+    async def test_terminal_start_replay_needs_no_current_provider(self):
+        from sigma import api, research_role_scheduler
+
+        browser = BrowserAuthority("owner", "generation", "proof")
+        registration = Mock()
+        historical = {"id": "terminal-session", "status": "completed"}
+        request = Mock()
+        for binding in (None, "different-current-provider"):
+            with self.subTest(binding=binding):
+                body = api.ResearchStartRequest(
+                    path="/fixture.sigma",
+                    strategy_id="strategy",
+                    expected_project_id="project",
+                    idempotency_key="00000000-0000-0000-0000-000000000001",
+                    expected_binding=binding,
+                    expected_limits={"maximum_input_tokens_per_session": 98765},
+                )
+                with (
+                    patch.object(
+                        api, "_provider_execution_context", return_value=(registration, browser)
+                    ),
+                    patch.object(
+                        research_role_scheduler,
+                        "replay_admitted_terminal_start",
+                        return_value=historical,
+                    ) as replay,
+                    patch.object(api, "_registered_research_selection", new_callable=AsyncMock) as select,
+                    patch.object(api, "_registered_research_budget", new_callable=AsyncMock) as budget,
+                    patch.object(api.project_collaboration, "note_artifact_author") as author,
+                ):
+                    self.assertEqual(await api.research_start_view(body, request), historical)
+                    replay.assert_called_once()
+                    select.assert_not_awaited()
+                    budget.assert_not_awaited()
+                    author.assert_not_called()
+        body = api.ResearchStartRequest(
+            path="/fixture.sigma",
+            strategy_id="strategy",
+            expected_project_id="project",
+            idempotency_key="00000000-0000-0000-0000-000000000001",
+        )
+        with (
+            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(
+                research_role_scheduler, "replay_admitted_terminal_start", return_value=None
+            ),
+            patch.object(api, "_registered_research_selection", new_callable=AsyncMock) as select,
+            patch.object(api.project_diagnostics, "append", side_effect=ProjectError("fixture")),
+        ):
+            response = await api.research_start_view(body, request)
+            self.assertEqual(response.status_code, 400)
+            select.assert_not_awaited()
