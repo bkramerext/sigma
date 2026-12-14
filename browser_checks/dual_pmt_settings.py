@@ -170,9 +170,11 @@ def main():
             assert_full_swap(before, fixture.readback(), len(fixture.mutations) - count)
 
             # A rejected stale CAS cannot change either accepted tuple.
+            # A concurrent accepted revision advances after the dialog's read.
+            # Its complete saved PMTs are unchanged, but its old CAS is stale.
+            fixture.revision += 1
             before = fixture.readback()
             count = len(fixture.mutations)
-            fixture.reject_next_swap = True
             swap_secondary.click()
             expect(dialog.get_by_text("Selection was rejected.", exact=False)).to_be_visible()
             assert_unchanged(before, fixture.readback())
