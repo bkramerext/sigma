@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
+from starlette.responses import JSONResponse
 
 from sigma import (
     chat,
@@ -19,6 +20,7 @@ from sigma import (
     provider_openai_authority,
     provider_registration,
 )
+from sigma.openai_connection import AuthContext
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_router import SelectedProvider
@@ -59,12 +61,9 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             workspace.workspace_id, "chat_turn", str(uuid4()), str(uuid4()), "a" * 64, "b" * 64
         )
         live = object()
-        credential = {
-            "mode": "chatgpt",
-            "status": "connected",
-            "token": "fixture",
-            "identity": "principal",
-        }
+        credential = AuthContext(
+            mode="chatgpt", status="connected", token="fixture", identity="principal"
+        )
         for route, selected in (
             ("native_personal", personal),
             ("native_sponsored", sponsored),
@@ -88,10 +87,16 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 @asynccontextmanager
                 async def writer(kind, *, reads=reads, route=route):
                     reads.append(kind)
-                    fresh = dict(credential)
-                    if route == "rotated" and len(reads) == 2:
-                        fresh["token"] = "rotated"
-                    yield fresh
+                    yield AuthContext(
+                        mode=credential["mode"],
+                        status=credential["status"],
+                        identity=credential["identity"],
+                        token=(
+                            "rotated"
+                            if route == "rotated" and len(reads) == 2
+                            else credential["token"]
+                        ),
+                    )
 
                 @contextmanager
                 def selection_writer(*args, route=route):
@@ -120,7 +125,10 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
 
                 async def native(*, selected=selected, route=route, **kwargs):
                     launch = kwargs["native_launch"]
-                    self.assertEqual(launch.credential, credential)
+                    self.assertIsInstance(launch.credential, AuthContext)
+                    self.assertEqual(dict(launch.credential), dict(credential))
+                    self.assertEqual(launch.credential["token"], credential["token"])
+                    self.assertNotIn(credential["token"], repr(launch.credential))
                     self.assertEqual(
                         (kwargs["model"], kwargs["reasoning_effort"]), ("model", "high")
                     )
@@ -241,13 +249,12 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         from sigma import login_activity
 
         model = chat.DEFAULT_MODEL
-        credential = {
-            "mode": "chatgpt",
-            "status": "connected",
-            "token": "fixture",
-            "identity": "fixture",
-        }
+        credential = AuthContext(
+            mode="chatgpt", status="connected", token="fixture", identity="fixture"
+        )
         raw = {
+            "status": "completed",
+            "model": model,
             "output_text": "native result",
             "usage": {
                 "input_tokens": 40,
@@ -354,8 +361,12 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     provider_native_claims, "replay_native_workspace", return_value=historical
                 ) as native_replay,
-                patch.object(provider_workspace_operations, "replay_workspace") as registered_replay,
-                patch.object(workspace_inference_ingress, "selection", new_callable=AsyncMock) as select,
+                patch.object(
+                    provider_workspace_operations, "replay_workspace"
+                ) as registered_replay,
+                patch.object(
+                    workspace_inference_ingress, "selection", new_callable=AsyncMock
+                ) as select,
                 patch.object(chat, "respond", new_callable=AsyncMock) as respond,
             ):
                 response = await api.chat_turn_view(body, Mock())
@@ -450,5 +461,7 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(api.project_diagnostics, "append", side_effect=ProjectError("fixture")),
         ):
             response = await api.research_start_view(body, request)
+            self.assertIsInstance(response, JSONResponse)
+            assert isinstance(response, JSONResponse)
             self.assertEqual(response.status_code, 400)
             select.assert_not_awaited()
