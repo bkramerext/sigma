@@ -81,8 +81,8 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
       attempt.current = { id: result.attempt_id, kind: 'attempt' };
       const url = safeChooserUrl(result.authorization_url);
       if (!url) throw new Error('Unsafe Google sign-in handoff.');
-      setHandoff(url);
       if (chooser.current && !chooser.current.closed) chooser.current.location.replace(url);
+      else setHandoff(url);
       const next = await transport.waitGemini(result.attempt_id, controller.signal, id => {
         if (!controller.signal.aborted) attempt.current = { id, kind: 'pending' };
       });
@@ -390,29 +390,9 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   </dialog>;
 }
 
-type GeminiDisconnectTarget = { connection: Connection; revision: string };
-function GeminiDisconnectConfirmation({ target, blocked, onClose, onConfirm }: {
-  target: GeminiDisconnectTarget; blocked: boolean; onClose: () => void; onConfirm: () => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => { element?.close(); };
-  }, []);
-  return <dialog ref={dialog} className="google-account-dialog hosted-personal-chatgpt-dialog" aria-labelledby={heading}
-    onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
-    <div className="privacy-notice-heading"><h2 id={heading}>Disconnect Gemini?</h2><DialogDismissButton label="Close Gemini disconnect confirmation" onClick={onClose}/></div>
-    <p>Disconnect Gemini for {target.connection.account_label ?? 'this Google account'} · {target.connection.project_id ?? 'this project'}? This removes only the selected SIGMA connection. Google authorization, your SIGMA sign-in and other connections are unchanged.</p>
-    {blocked && <p className="settings-hint" role="alert">Provider status changed. Close and check status before disconnecting.</p>}
-    <div className="session-remove-confirm-actions"><button type="button" className="text-view-link" disabled={blocked} onClick={onConfirm}>Disconnect</button><button type="button" className="text-view-link" onClick={onClose}>Cancel</button></div>
-  </dialog>;
-}
-
-export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true, stale = false, allowGemini = true }: {
+export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true, stale = false, allowGemini = true, initialSlot = 'primary' }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
-  onClose: () => void; sponsorAllowance?: string; signedIn?: boolean; stale?: boolean; allowGemini?: boolean;
+  onClose: () => void; sponsorAllowance?: string; signedIn?: boolean; stale?: boolean; allowGemini?: boolean; initialSlot?: PMTSlot;
 }) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -422,7 +402,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const inventoryRef = useRef(currentInventory);
   const mounted = useRef(true);
   const automaticAttempt = useRef('');
-  const [slot, setSlot] = useState<PMTSlot>('primary');
+  const [slot, setSlot] = useState<PMTSlot>(initialSlot);
   const dual = !!inventory.secondary && !!transport.swap;
   const master = inventory.model_selection_enabled !== false && inventory.mode !== 'browse';
   const initial = dialogInitialConnection(inventory, slot);
@@ -445,12 +425,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [error, setError] = useState('');
   const [handoff, setHandoff] = useState('');
   const [changing, setChanging] = useState(false);
-  const [disconnectTarget, setDisconnectTarget] = useState<GeminiDisconnectTarget | null>(null);
-  const disconnectTrigger = useRef<HTMLButtonElement>(null);
-  const closeDisconnectConfirmation = () => {
-    setDisconnectTarget(null);
-    requestAnimationFrame(() => disconnectTrigger.current?.focus());
-  };
+  const [reconnectAvailable, setReconnectAvailable] = useState(false);
   type StagedAttempt = { id: string; kind: 'attempt' | 'pending'; provider: 'gemini' | 'chatgpt' };
   const attempt = useRef<StagedAttempt | null>(null);
   const personalSupported = inventory.personal_staging_available === true && currentInventory.personal_staging_available === true
@@ -614,8 +589,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         }
       } else url = safeChooserUrl(result.authorization_url);
       if (!url) throw new Error('Unsafe authorization URL');
-      setHandoff(url);
       if (chooser.current && !chooser.current.closed) chooser.current.location.replace(url);
+      else setHandoff(url);
       const onPending = (id: string) => {
         if (!controller.signal.aborted) attempt.current = { id, kind: 'pending', provider };
       };
@@ -674,11 +649,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (ok) {
         completed.current = true; attempt.current = null;
         setChanging(false); setPersonal(null); setDiscovery(null); setVerified(''); setChecking(false);
+        setReconnectAvailable(false); setCatalogReload(value => value + 1);
       }
     })();
   }, [writable, enabled, busy, authorizing, checking, kind, changing, personal, personalSupported, discovery, verified, project, transport, slot]);
   const locked = busy || unresolved || !currentRevision || stale;
-  const switchBlocked = locked || authorizing || checking || changing || !!attempt.current || !!disconnectTarget || !!costPending;
+  const switchBlocked = locked || authorizing || checking || changing || !!attempt.current || !!costPending;
   function showSlot(next: PMTSlot, saved = inventoryRef.current) {
     const connection = dialogInitialConnection(saved, next);
     setSlot(next); setKind(connection?.provider ?? 'chatgpt'); setEnabled(!!connection);
@@ -688,22 +664,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   function switchSlot(next: PMTSlot) {
     if (switchBlocked || next === slot || (next === 'secondary' && !master)) return;
     showSlot(next);
-  }
-  async function toggleMaster(value: boolean) {
-    if (slot !== 'primary' || !writable || switchBlocked) return;
-    if (!value) { await resetDraft(kind, false); return; }
-    const saved = inventoryRef.current;
-    const chosen = saved.connections.find(c => c.connection_id === saved.requested_connection_id && c.availability === 'available');
-    if (chosen && (allowGemini || chosen.provider !== 'gemini')) {
-      if (await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true, 'primary'))) {
-        setKind(chosen.provider); setEnabled(true);
-      }
-    } else {
-      // An unverified replacement is still a draft, not permission to
-      // enable or silently switch the payer. Existing provider chooser
-      // and connection flows complete the verified selection.
-      setEnabled(true);
-    }
   }
   async function swapSlots() {
     if (!writable || switchBlocked || !transport.swap || !primaryId || !secondaryId
@@ -734,10 +694,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (isHigherCost(currentModel, next)) setCostPending({model: next, thinking});
     else void savePair(next, thinking);
   }
-  async function confirmDisconnect(target: GeminiDisconnectTarget) {
-    if (locked || changing || authorizing || checking || inventoryRef.current.revision !== target.revision) return;
-    setDisconnectTarget(null);
-    if (await applySelection((_rev, signal) => transport.disconnectGemini(target.connection.connection_id, target.revision, signal))) dismiss();
+  async function disconnectGemini(connection: Connection) {
+    if (locked || changing || authorizing || checking) return;
+    if (await applySelection((rev, signal) => transport.disconnectGemini(connection.connection_id, rev, signal))) {
+      setReconnectAvailable(true); setDiscovery(null); setCatalogs({}); setCatalogReload(value => value + 1);
+      setKind('gemini'); setEnabled(true);
+    }
   }
   return <dialog ref={dialog} className="project-settings-dialog model-provider-dialog" aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); void dismiss(); }}>
@@ -751,13 +713,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         onClick={() => switchSlot('secondary')} onKeyDown={event => { if (event.key === 'ArrowLeft' && !switchBlocked) { event.preventDefault(); switchSlot('primary'); document.getElementById(heading + '-primary')?.focus(); } }}>Secondary</button>
     </div>}
     <div className="settings-body model-provider-fields" {...(dual ? {role: 'tabpanel', id: heading + '-slot', 'aria-labelledby': heading + '-' + slot} : {})}>
-      {dual && slot === 'primary' && <label className="model-provider-inline project-preference-checkbox"><input type="checkbox" checked={master} disabled={!writable || switchBlocked} onChange={event => void toggleMaster(event.target.checked)}/> Enable model selection</label>}
       {dual && slot === 'secondary' && <p className="settings-hint">Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If no Secondary is configured, Primary is used.</p>}
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
         disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/>
         {signedIn && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>}
-        {signedIn && enabled && allowGemini && kind === 'gemini' && <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing?.availability === 'available' ? 'Change account' : existing ? 'Reconnect' : 'Connect'}</button>}
+        {signedIn && enabled && allowGemini && kind === 'gemini' && <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing?.availability === 'available' ? 'Change account' : existing || reconnectAvailable ? 'Reconnect' : 'Connect'}</button>}
       </div>
       {!enabled && <p className="settings-hint model-provider-caption">{slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.' : inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider, or select None to browse without a model provider.'}</p>}
       {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
@@ -772,7 +733,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {signedIn && enabled && allowGemini && kind === 'gemini' && <>
         <p className="settings-hint">{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : 'Not connected')}</p>
         {authorizing && <p className="settings-hint" role="status">Waiting for Google account authorization…</p>}
-        {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google account chooser</a>}
+        {handoff && <p className="settings-hint" role="alert">Google sign-in was blocked. <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google sign-in manually</a></p>}
         {discovery ? <div className="model-provider-project">
           <span>Google Cloud project</span>
           <div className="model-provider-inline">
@@ -789,7 +750,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           {checking && <p className="settings-hint" role="status">Verifying project access…</p>}
           <p className="settings-hint">Inference charges apply to the selected project.</p>
         </div> : !changing && existing && <p className="settings-hint">Google Cloud project: {existing.project_id}. Inference charges apply to the selected project.{existing.availability !== 'available' && ' Connection unavailable.'}{' '}
-          <button ref={disconnectTrigger} className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => setDisconnectTarget({ connection: existing, revision: inventory.revision })}>Disconnect Gemini</button></p>}
+          <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => void disconnectGemini(existing)}>Disconnect Gemini</button></p>}
       </>}
       {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
       {dual && enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && !changing && <div className="model-provider-project">
@@ -811,8 +772,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
-    {disconnectTarget && <GeminiDisconnectConfirmation target={disconnectTarget} blocked={locked || changing || authorizing || checking || disconnectTarget.revision !== currentInventory.revision}
-      onClose={closeDisconnectConfirmation} onConfirm={() => void confirmDisconnect(disconnectTarget)}/>}
   </dialog>;
 }
 
@@ -824,10 +783,8 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
 }) {
   const [providerDialog, setProviderDialog] = useState(openRequested);
   const [gemini, setGemini] = useState(false);
-  const [disconnect, setDisconnect] = useState<GeminiDisconnectTarget | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
   const closeGemini = () => { setGemini(false); requestAnimationFrame(() => anchor.current?.focus()); };
-  const closeDisconnect = () => { setDisconnect(null); requestAnimationFrame(() => anchor.current?.focus()); };
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const mutation = useRef<AbortController | null>(null);
@@ -861,7 +818,7 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
     else if (value === 'connect:gemini') setGemini(true);
     else if (value.startsWith('disconnect:gemini:')) {
       const target = inventory.connections.find(c => c.provider === 'gemini' && 'disconnect:gemini:' + c.connection_id === value);
-      if (target) setDisconnect({ connection: target, revision: inventory.revision });
+      if (target) void mutate(signal => transport.disconnectGemini(target.connection_id, inventory.revision, signal));
     }
     else if (value === 'connect:chatgpt') void legacy('chatgpt', 'connect');
     else if (value === 'connect:chatgpt_sponsored') void legacy('chatgpt_sponsored', 'connect');
@@ -896,15 +853,8 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
   </>;
   return <>
     <SigmaSelect ariaLabel="Provider" value={selected ? 'connection:' + selected.connection_id : ''} options={options} onChange={choose}
-      disabled={disabled || busy || gemini || !!disconnect || stale} pill={{ ...pill, triggerRef: element => { anchor.current = element; pill.triggerRef?.(element); } }} className={className}/>
+      disabled={disabled || busy || gemini || stale} pill={{ ...pill, triggerRef: element => { anchor.current = element; pill.triggerRef?.(element); } }} className={className}/>
     {(error || stale || (inventory.mode === 'explicit' && !effective)) && <span className="provider-ui-error" role="alert">{uncertain ? 'Provider change outcome is unresolved. Check status before changing providers.' : error || (stale ? 'Provider status could not be confirmed. Refresh to retry.' : 'The selected provider is unavailable.')}{stale && <button type="button" className="text-view-link" onClick={() => void refresh()}>Retry</button>}</span>}
-    {allowGemini && disconnect && <GeminiDisconnectConfirmation target={disconnect} blocked={stale || busy || disabled || disconnect.revision !== inventory.revision}
-      onClose={closeDisconnect} onConfirm={() => {
-        if (stale || busy || disabled || disconnect.revision !== inventory.revision) return;
-        const target = disconnect; closeDisconnect();
-        void mutate(signal => transport.disconnectGemini(target.connection.connection_id, target.revision, signal));
-      }}/>}
-
     {allowGemini && gemini && <GeminiProjectDialog transport={transport} onClose={closeGemini} commit={async (pendingId, projectId, dialogSignal) => {
       let confirmed = false;
       let failure: unknown;
