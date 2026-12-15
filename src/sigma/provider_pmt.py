@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from sigma.reasoning_modes import ReasoningMode
+
 if TYPE_CHECKING:
     from sigma.inference_adapter import InferenceBinding
 
@@ -19,6 +21,7 @@ class PMT:
     model: str
     thinking: str
     sponsored: bool = False
+    reasoning_mode: ReasoningMode = "standard"
 
 
 def role_slot(role: str) -> PMTSlot:
@@ -27,13 +30,18 @@ def role_slot(role: str) -> PMTSlot:
 
 
 def pmt_for_binding(binding: InferenceBinding) -> PMT:
-    return PMT(binding.family, binding.model, binding.effort, binding.funding == "sponsored")
+    return PMT(
+        binding.family,
+        binding.model,
+        binding.effort,
+        binding.funding == "sponsored",
+        binding.reasoning_mode,
+    )
 
 
 def format_pmt(pmt: PMT) -> str | None:
     """Use reviewed display names; never infer missing historical metadata."""
     from sigma.model_catalog import CATALOG
-    from sigma.provider_vertex_models import VERTEX_MODELS
 
     if pmt.provider == "openai":
         provider = "ChatGPT"
@@ -42,6 +50,8 @@ def format_pmt(pmt: PMT) -> str | None:
             return None
         model = str(entry["label"]).split(" · ", 1)[0]
     elif pmt.provider == "vertex":
+        from sigma.provider_vertex_models import VERTEX_MODELS
+
         provider = "Gemini"
         vertex = VERTEX_MODELS.get(pmt.model)
         if vertex is None:
@@ -58,4 +68,5 @@ def format_pmt(pmt: PMT) -> str | None:
     }.get(pmt.thinking)
     if thinking is None:
         return None
-    return f"{provider}:{model}:{thinking}"
+    suffix = ":Pro" if pmt.reasoning_mode == "pro" else ""
+    return f"{provider}:{model}:{thinking}{suffix}"
