@@ -598,7 +598,10 @@ class ProviderSettings:
         CAS prevents overwriting concurrent owner changes or model rotations.
         """
         for value in (
-            owner, expected_revision, secondary_connection_id, secondary_preference_revision
+            owner,
+            expected_revision,
+            secondary_connection_id,
+            secondary_preference_revision,
         ):
             _identifier(value)
         if expected_primary_id is not None:
