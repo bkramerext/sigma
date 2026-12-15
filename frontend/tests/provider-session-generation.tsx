@@ -269,8 +269,16 @@ async function run() {
 
   render(d, 'dialog');
   const parent = () => document.querySelector<HTMLDialogElement>('dialog.model-provider-dialog[open]');
+  const dialogCatalog: Catalog = {
+    connection_id: 'same-connection', revision: 'dialog-catalog-r1',
+    selected_model_id: 'fixture-a', selected_thinking_id: 'high',
+    models: [{ id: 'fixture-a', label: 'Fixture A', availability: 'available',
+      relative_cost: '$', efforts: [{ id: 'high', label: 'High' }] }],
+  };
   result.dataset.phase = 'dialog-escape';
   await until(() => !!parent(), 'Model provider dialog did not open');
+  // Connected Primary now reads a real catalog even without Secondary.
+  (await next('/api/ai/providers/same-connection/models')).respond(dialogCatalog);
   result.dataset.phase = 'escape-closed';
   await until(() => !parent(), 'Escape did not close the model provider dialog');
 
@@ -283,6 +291,7 @@ async function run() {
   assert(requests.length === 0, 'Refresh caused an unintended provider write');
 
   result.dataset.phase = 'dialog-disconnect';
+  (await next('/api/ai/providers/same-connection/models')).respond(dialogCatalog);
   const clicked = await next('/api/ai/gemini/disconnect', 'POST');
   assert(clicked.body.expected_revision === 'inventory-r3', 'Dialog used stale revision');
   const clickedId = operationId(clicked, d);

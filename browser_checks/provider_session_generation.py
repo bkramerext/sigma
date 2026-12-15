@@ -46,6 +46,9 @@ with sync_playwright() as playwright:
         # secondary confirmation modal. The parent remains open for Reconnect.
         phase("dialog-disconnect")
         open_provider()
+        provider = page.get_by_role("dialog", name="Model provider")
+        expect(provider.get_by_role("combobox", name="Model", exact=True)).to_be_visible()
+        expect(provider.get_by_role("combobox", name="Thinking", exact=True)).to_be_visible()
         open_disconnect()
         expect(page.get_by_role("dialog", name="Disconnect Gemini?")).to_have_count(0)
 
