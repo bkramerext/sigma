@@ -25,6 +25,7 @@ from sigma import (
     research_auxiliary_ingress,
     research_role_ingress,
     research_sessions,
+    session_observability,
 )
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
@@ -35,6 +36,15 @@ from sigma.provider_registration import ExecutionBudget
 
 class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
     async def test_vertex_compiler_once_then_successful_resume(self):
+        await self._exercise_compiler()
+
+    async def test_fresh_vertex_compiler_settled_invalid_guidance_stops(self):
+        await self._exercise_compiler(compiler_failure="invalid_guidance")
+
+    async def test_fresh_vertex_compiler_rate_limit_unknown_stops(self):
+        await self._exercise_compiler(compiler_failure="provider_rate_limited")
+
+    async def _exercise_compiler(self, *, compiler_failure=None):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -154,9 +164,19 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stage["status"], "running")
                     self.assertEqual(saved["steps"], [])
                     self.assertIn(excerpt, input_text)
+                    if compiler_failure == "provider_rate_limited":
+                        sends.append((binding.attempt_id, name, wire_sha))
+                        return httpx2.Response(
+                            429,
+                            json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}},
+                        )
                     result = {
                         "guidance": guidance,
-                        "selected_source_ids": ["proof"],
+                        "selected_source_ids": (
+                            ["not-a-frozen-source"]
+                            if compiler_failure == "invalid_guidance"
+                            else ["proof"]
+                        ),
                         "omitted_source_ids": [],
                         "rationale": "Relevant independent method.",
                     }
@@ -408,6 +428,55 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(start.status_code, 200, start.text)
                     run_id = start.json()["id"]
                     task = rs._tasks[run_id]
+                    if compiler_failure is not None:
+                        await asyncio.wait_for(task, timeout=30)
+                        state = read(run_id)
+                        stage = state["reference_compilation"]
+                        self.assertEqual(state["status"], "paused", state.get("message"))
+                        self.assertEqual(state.get("calls_used"), 0)
+                        self.assertEqual(state["steps"], [])
+                        self.assertFalse(roles)
+                        self.assertFalse(transport_failures)
+                        self.assertEqual(stage["status"], "interrupted")
+                        self.assertEqual(len(stage["attempts"]), 1)
+                        self.assertEqual(len(sends), 1)
+                        entry = stage["attempts"][0]
+                        self.assertEqual(entry["failure_type"], compiler_failure)
+                        self.assertEqual(entry["attempt_id"], sends[0][0])
+                        self.assertEqual(entry["retry_decision"], "not_retryable")
+                        self.assertEqual(
+                            entry["inference_observation"]["connection_id"], vertex
+                        )
+                        self.assertEqual(
+                            entry["inference_observation"]["funding"], "google_project"
+                        )
+                        rows, gap = session_observability.attempts(state, include_auxiliary=True)
+                        self.assertEqual(gap, 0)
+                        self.assertEqual(len(rows), 1)
+                        # Historical checkpoints lack attempt_number. They must
+                        # still project exactly one row for this durable ID.
+                        historical = {
+                            **state,
+                            "reference_compilation": {
+                                k: v for k, v in stage.items() if k != "attempt_number"
+                            },
+                        }
+                        self.assertEqual(len(session_observability.attempts(historical)[0]), 1)
+                        known = compiler_failure == "invalid_guidance"
+                        self.assertEqual(entry["usage_status"], "known" if known else "unknown")
+                        self.assertEqual(
+                            ledger(),
+                            [(sends[0][0], "settled" if known else "unknown", sends[0][2], 0)],
+                        )
+                        self.assertIn(
+                            "separately admitted budget" if known else "Do not retry",
+                            state["message"],
+                        )
+                        if not known:
+                            self.assertEqual(entry["provider_http_status"], 429)
+                        original_cap = cap(run_id)
+                        self.assertEqual(original_cap[2:], (budget.call_limit, budget.token_limit))
+                        return
                     waiter = asyncio.create_task(reached_second_pair.wait())
                     try:
                         await asyncio.wait(

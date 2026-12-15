@@ -453,7 +453,7 @@ def compiler_execution(stage: dict[str, Any]) -> dict[str, Any]:
             )
             if key in metadata
         },
-        "attempt_id": stage.get("attempt_id"),
+        "attempt_id": stage.get("attempt_id") or stage.get("admitted_attempt_id"),
     }
 
 
@@ -568,8 +568,18 @@ def attempts(
         rows.extend(_compiler_row(item) for item in by_number.values())
         rows.extend(_compiler_row(item) for item in unidentified)
         current = compiler.get("attempt_number")
-        if compiler.get("status") in ("running", "interrupted") and (
-            type(current) is not int or current not in by_number
+        admitted_id = compiler.get("admitted_attempt_id")
+        # Admitted compiler checkpoints predating attempt_number still identify
+        # their physical attempt by ID. Do not invent an extra interrupted row.
+        admitted_in_history = (
+            isinstance(admitted_id, str)
+            and bool(admitted_id)
+            and any(item.get("attempt_id") == admitted_id for item in history)
+        )
+        if (
+            compiler.get("status") in ("running", "interrupted")
+            and not admitted_in_history
+            and (type(current) is not int or current not in by_number)
         ):
             rows.append(
                 _compiler_row(

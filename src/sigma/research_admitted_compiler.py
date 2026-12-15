@@ -11,9 +11,11 @@ from dataclasses import asdict
 from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
+import httpx
+
 from sigma import research_reference_compiler as compiler
 from sigma import research_sessions as rs
-from sigma.inference_adapter import InferenceObservation
+from sigma.inference_adapter import InferenceObservation, ProviderRateLimitError
 from sigma.projects import ProjectError, project_write_lock
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 from sigma.provider_settlement_proof import ResearchSettlementProof
@@ -177,6 +179,48 @@ def _usage_matches(entry: dict[str, Any], observation: dict[str, Any]) -> bool:
     }
 
 
+def _failure_message(failure: str, *, proved: bool, http_status: int | None = None) -> str:
+    if failure == "provider_rate_limited":
+        reason = "The selected provider rate-limited reference compilation (HTTP 429)."
+    elif failure == "provider_rejected":
+        reason = (
+            f"The selected provider rejected reference compilation (HTTP {http_status})."
+            if type(http_status) is int and 400 <= http_status <= 599
+            else "The selected provider rejected reference compilation."
+        )
+    elif failure == "deadline":
+        reason = "Reference compilation exceeded its request deadline."
+    elif failure == "invalid_guidance":
+        reason = "Reference compilation returned guidance that failed validation."
+    elif failure == "response_not_accepted":
+        reason = "Reference compilation returned no acceptable structured response."
+    elif failure == "cancelled":
+        reason = "Reference compilation was cancelled before acceptance."
+    elif failure == "settlement_unknown":
+        reason = "Reference compilation did not produce independently verified settlement."
+    else:
+        reason = "Reference compilation failed before guidance was accepted; the cause is unverified."
+    if proved:
+        action = (
+            "The original attempt is settled, but no guidance was accepted. "
+            "This attempt cannot be replayed. Correct the reported issue, then start a new "
+            "session with a separately admitted budget."
+        )
+    else:
+        action = (
+            "Original delivery or billing is not proved settled. Do not retry or switch providers "
+            "to replay this attempt. Ask the administrator to reconcile the original attempt "
+            "and its held allowance."
+        )
+    return f"{reason} {action}"
+
+
+def _pause(record: dict[str, Any], message: str) -> None:
+    record["status"] = "paused"
+    record["current_action"] = "Paused · reference compilation"
+    record["message"] = message
+
+
 async def ensure_admitted_compilation(
     path: str,
     session_id: str,
@@ -257,13 +301,40 @@ async def ensure_admitted_compilation(
                 replay_observation = observation
             else:
                 if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
-                    raise ProjectError("Reference compilation attempt requires reconciliation.")
+                    # A Resume must not erase the closed attempt or silently dispatch again.
+                    entries = stage.get("attempts")
+                    entry = (
+                        entries[0]
+                        if isinstance(entries, list)
+                        and len(entries) == 1
+                        and isinstance(entries[0], dict)
+                        and entries[0].get("attempt_id") == stage.get("admitted_attempt_id")
+                        else {}
+                    )
+                    # Do not infer current settlement from historical usage alone.
+                    # Preserve the original closed checkpoint and require reconciliation.
+                    _pause(
+                        record,
+                        _failure_message(
+                            entry.get("failure_type", "settlement_unknown"),
+                            proved=False,
+                            http_status=entry.get("provider_http_status"),
+                        ),
+                    )
+                    rs._save(path, record)
+                    return False
                 if state != "pending" or stage.get("attempts"):
                     raise ProjectError("Reference compilation state is not a fresh pending task.")
-                if (
-                    rs._stop_advisory_requested(record, path)
-                    or rs._call_timeout_seconds(record) <= 0
-                ):
+                if rs._stop_advisory_requested(record, path):
+                    return False
+                if rs._call_timeout_seconds(record) <= 0:
+                    _pause(
+                        record,
+                        "Session deadline expired before reference compilation. "
+                        "No compiler attempt was started. Start a new session with "
+                        "a new deadline and separately admitted budget.",
+                    )
+                    rs._save(path, record)
                     return False
                 intent = ResearchAuxiliaryIntent(
                     path,
@@ -279,6 +350,7 @@ async def ensure_admitted_compilation(
                     admitted_attempt_id=intent.attempt_id,
                     admitted_task_id=intent.task_id,
                     admitted_context_sha256=digest,
+                    attempt_number=1,
                     attempt_started_at=rs._now(),
                 )
                 rs._save(path, record)
@@ -317,6 +389,8 @@ async def ensure_admitted_compilation(
     proved = False
     cancelled = False
     failure = None
+    binding = None
+    output = None
     try:
         async with route(intent, verify_checkpoint=verify_checkpoint) as selected:
             binding = selected.binding
@@ -336,25 +410,53 @@ async def ensure_admitted_compilation(
                 output_tokens=compiler.OUTPUT_TOKEN_BOUND,
                 on_observation=observations.append,
             )
-        if len(observations) != 1 or observations[0].binding != binding:
-            raise ProjectError("Reference compilation receipt missing.")
-        proved = settled(intent, _observation(observations[0]))
-        if not proved:
-            raise ProjectError("Reference compilation settlement is unknown.")
-        sources = record["research_method_sources"]["sources"]
-        eligible = compiler.compilation_eligible_sources(sources)
-        candidate = compiler.validate_result(output, eligible)
-        eligible_ids = {item["id"] for item in eligible}
-        candidate["omitted_source_ids"] += [
-            item["id"] for item in sources if item["id"] not in eligible_ids
-        ]
-        compiler.validate_result(candidate, sources)
-        result = candidate
     except asyncio.CancelledError:
         cancelled = True
         failure = "cancelled"
+    except (TimeoutError, httpx.TimeoutException):
+        failure = "deadline"
+    except ProviderRateLimitError:
+        failure = "provider_rate_limited"
     except Exception:  # noqa: BLE001 - never expose arbitrary provider/source exceptions
         failure = "not_accepted"
+
+    # Structured parsing can fail *after* the adapter has settled its receipt.
+    # Read the independent durable proof after route closure even on that path.
+    # Never treat HTTP status or a terminal response alone as settlement.
+    event = (
+        observations[0]
+        if len(observations) == 1 and observations[0].binding == binding
+        else None
+    )
+    http_status = event.receipt.http_status if event is not None else None
+    if event is not None:
+        try:
+            proved = settled(intent, _observation(event))
+        except Exception:  # noqa: BLE001 - unavailable proof remains unknown
+            proved = False
+        if not cancelled and type(http_status) is int and 400 <= http_status <= 599:
+            failure = "provider_rate_limited" if http_status == 429 else "provider_rejected"
+        elif failure == "not_accepted" and proved:
+            failure = "response_not_accepted"
+
+    if failure is None:
+        if not proved:
+            failure = "settlement_unknown"
+        else:
+            try:
+                sources = record["research_method_sources"]["sources"]
+                eligible = compiler.compilation_eligible_sources(sources)
+                candidate = compiler.validate_result(output, eligible)
+                eligible_ids = {item["id"] for item in eligible}
+                candidate["omitted_source_ids"] += [
+                    item["id"] for item in sources if item["id"] not in eligible_ids
+                ]
+                compiler.validate_result(candidate, sources)
+                result = candidate
+            except ProjectError:
+                failure = "invalid_guidance"
+            except Exception:  # noqa: BLE001 - fail closed on unexpected validation errors
+                failure = "not_accepted"
 
     async with lock:
         with project_write_lock(path):
@@ -376,9 +478,10 @@ async def ensure_admitted_compilation(
                 "failure_type": None if accepted else failure or "not_accepted",
                 "retry_decision": "not_retryable",
             }
-            if len(observations) == 1 and observations[0].binding.attempt_id == intent.attempt_id:
-                event = observations[0]
+            if event is not None:
                 entry["inference_observation"] = _observation(event)
+                if type(http_status) is int and 100 <= http_status <= 599:
+                    entry["provider_http_status"] = http_status
                 if proved:
                     usage = event.receipt.usage
                     entry["token_usage"] = {
@@ -394,9 +497,12 @@ async def ensure_admitted_compilation(
                 entry["result_sha256"] = _result_digest(result)
                 stage.update(result)
             elif not stopped:
-                saved["status"] = "paused"
-                saved["current_action"] = "Paused · reference compilation"
-                saved["message"] = "Reference compilation requires explicit reconciliation."
+                _pause(
+                    saved,
+                    _failure_message(
+                        failure or "not_accepted", proved=proved, http_status=http_status
+                    ),
+                )
             rs._refresh_token_accounting(saved)
             rs._save(path, saved)
             if accepted and on_verified is not None:
