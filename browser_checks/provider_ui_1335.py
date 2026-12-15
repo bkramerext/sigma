@@ -77,12 +77,18 @@ def inventory():
             if state["explicit_selection"]
             else {}
         ),
-        **({"secondary": {
-            "configured": True,
-            "requested_connection_id": state["secondary"],
-            "effective_connection_id": state["secondary"],
-            "unavailable_reason": None,
-        }} if state["explicit_selection"] and state.get("secondary") else {}),
+        **(
+            {
+                "secondary": {
+                    "configured": True,
+                    "requested_connection_id": state["secondary"],
+                    "effective_connection_id": state["secondary"],
+                    "unavailable_reason": None,
+                }
+            }
+            if state["explicit_selection"] and state.get("secondary")
+            else {}
+        ),
     }
 
 
@@ -125,10 +131,13 @@ def model_catalog(connection_id):
                 "efforts": efforts,
             },
         ]
-    selected = preferences.get(connection_id, (
-        "personal-model" if connection_id == personal["connection_id"] else "fixture-gemini-a",
-        models[0]["efforts"][0]["id"],
-    ))
+    selected = preferences.get(
+        connection_id,
+        (
+            "personal-model" if connection_id == personal["connection_id"] else "fixture-gemini-a",
+            models[0]["efforts"][0]["id"],
+        ),
+    )
     return {
         "connection_id": connection_id,
         "revision": str(catalog_revisions.get(connection_id, 0)),
@@ -1077,8 +1086,8 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_enabled()
     before_swap = count("providers/swap")
     dialog.get_by_role("button", name="Swap with Primary").click()
-    assert count("providers/swap") == before_swap + 1
     expect(primary_pill).to_contain_text("ChatGPT Sponsored")
+    assert count("providers/swap") == before_swap + 1
     expect(secondary_pill).to_contain_text("ChatGPT")
     dialog.get_by_role("button", name="Close model provider").click()
     state.update(secondary=None, selected=personal["connection_id"])
