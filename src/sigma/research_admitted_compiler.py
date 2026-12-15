@@ -223,6 +223,71 @@ def _pause(record: dict[str, Any], message: str) -> None:
     record["message"] = message
 
 
+async def closed_compiler_resume_blocker(
+    path: str, session_id: str, *, jobs: RegisteredAuxiliaryJobs
+) -> str | None:
+    """Read-only refusal for a closed compiler attempt, never launch a worker."""
+    from sigma import project_collaboration
+
+    async with rs._session_state_lock(session_id):
+        project_collaboration.require_execution_operator(
+            path, "session", session_id, "Research session"
+        )
+        record = rs._read(path, session_id)
+        stage = record.get("reference_compilation")
+        if not isinstance(stage, dict) or stage.get("status") != "interrupted":
+            return None
+        if record["status"] not in ("paused", "stopped"):
+            raise ProjectError("Reference compilation requires explicit attempt reconciliation.")
+        task = rs._tasks.get(session_id)
+        if task is not None and not task.done():
+            raise ProjectError("Research worker is still releasing resources.")
+        entries = stage.get("attempts")
+        entry = (
+            entries[0]
+            if isinstance(entries, list) and len(entries) == 1 and isinstance(entries[0], dict)
+            else {}
+        )
+        observation = entry.get("inference_observation")
+        task_id = stage.get("admitted_task_id")
+        attempt_id = stage.get("admitted_attempt_id")
+        proved = False
+        if (
+            isinstance(task_id, str)
+            and task_id
+            and isinstance(attempt_id, str)
+            and attempt_id
+            and entry.get("attempt_id") == attempt_id
+            and entry.get("status") == "interrupted"
+            and entry.get("usage_status") == "known"
+            and isinstance(observation, dict)
+            and _usage_matches(entry, observation)
+        ):
+            try:
+                intent = ResearchAuxiliaryIntent(
+                    path,
+                    record["project_id"],
+                    session_id,
+                    task_id,
+                    attempt_id,
+                    "reference_compiler",
+                    _semantic(record)[1],
+                )
+                proved = _checkpoint(record, intent) and registered_auxiliary_settled(
+                    jobs, intent, observation
+                )
+            except Exception:  # noqa: BLE001 - missing evidence cannot authorize a retry
+                proved = False
+        latest = rs._read(path, session_id)
+        if latest != record:
+            raise ProjectError("Saved reference compilation checkpoint changed.")
+        return _failure_message(
+            entry.get("failure_type", "settlement_unknown"),
+            proved=proved,
+            http_status=entry.get("provider_http_status"),
+        )
+
+
 async def ensure_admitted_compilation(
     path: str,
     session_id: str,
@@ -475,9 +540,7 @@ async def ensure_admitted_compilation(
     # Read the independent durable proof after route closure even on that path.
     # Never treat HTTP status or a terminal response alone as settlement.
     event = (
-        observations[0]
-        if len(observations) == 1 and observations[0].binding == binding
-        else None
+        observations[0] if len(observations) == 1 and observations[0].binding == binding else None
     )
     http_status = event.receipt.http_status if event is not None else None
     if event is not None:

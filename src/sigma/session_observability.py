@@ -481,7 +481,8 @@ def _compiler_terminal_observation(item: dict[str, Any]) -> bool:
             type(observed.get(key)) is int and observed[key] >= 0
             for key in ("input_tokens", "output_tokens")
         )
-        and usage == {
+        and usage
+        == {
             "input_tokens": observed.get("input_tokens"),
             "output_tokens": observed.get("output_tokens"),
             "cached_input_tokens": observed.get("cached_input_tokens"),

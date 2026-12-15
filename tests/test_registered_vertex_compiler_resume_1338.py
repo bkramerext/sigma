@@ -438,6 +438,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     start = await client.post(endpoint + "/start", json=payload)
                     self.assertEqual(start.status_code, 200, start.text)
                     run_id = start.json()["id"]
+
                     async def await_closed_compiler():
                         async with asyncio.timeout(30):
                             while True:
@@ -516,7 +517,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             "output_token_reservation": physical["output_bound"],
                             "cost_bound_usd": (
                                 physical["charged_units"] if known else physical["held_units"]
-                            ) / 1_000_000,
+                            )
+                            / 1_000_000,
                             "claim_id": physical["claim_id"],
                             "wire_sha256": physical["wire_sha"],
                         }
@@ -533,14 +535,15 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             )
                         original_ledger = ledger()
                         control = f"{endpoint}/{run_id}/control"
-                        if known:
-                            response = await client.post(
-                                control, json={"path": path, "action": "resume"}
-                            )
-                            self.assertEqual(response.status_code, 200, response.text)
-                            again = await await_closed_compiler()
-                            self.assertIn("separately admitted budget", again["message"])
-                            self.assertEqual(again["reference_compilation"], stage)
+                        response = await client.post(
+                            control, json={"path": path, "action": "resume"}
+                        )
+                        self.assertEqual(response.status_code, 400, response.text)
+                        advice = "separately admitted budget" if known else "Do not retry"
+                        self.assertIn(advice, response.json()["error"])
+                        self.assertEqual(read(run_id)["reference_compilation"], stage)
+                        self.assertEqual(ledger(), original_ledger)
+                        self.assertEqual(len(sends), 1)
                         inventory = await client.get(prefix)
                         selected = await client.post(
                             prefix + "/select",
@@ -567,20 +570,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         response = await client.post(
                             control, json={"path": path, "action": "resume"}
                         )
-                        if known:
-                            self.assertEqual(response.status_code, 200, response.text)
-                            again = await await_closed_compiler()
-                            self.assertIn("separately admitted budget", again["message"])
-                        else:
-                            # A closed unknown attempt may be blocked at admission or
-                            # paused by the worker, but may never make another send.
-                            self.assertIn(response.status_code, (200, 400))
-                            again = (
-                                await await_closed_compiler()
-                                if response.status_code == 200
-                                else read(run_id)
-                            )
-                            self.assertIn("Do not retry", again["message"])
+                        self.assertEqual(response.status_code, 400, response.text)
+                        self.assertIn(advice, response.json()["error"])
+                        again = read(run_id)
                         self.assertEqual(again["reference_compilation"], stage)
                         self.assertEqual(ledger(), original_ledger)
                         self.assertEqual(cap(run_id), original_cap)
