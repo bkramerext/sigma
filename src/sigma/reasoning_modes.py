@@ -11,7 +11,8 @@ Reviewed: 2026-12-15.
 
 from __future__ import annotations
 
-from typing import Literal, Mapping
+from collections.abc import Mapping
+from typing import Literal
 
 ReasoningMode = Literal["standard", "pro"]
 
