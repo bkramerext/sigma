@@ -319,6 +319,10 @@ async function run() {
   (await next('/api/ai/providers')).respond(again);
   (await next('/api/ai/providers')).respond(again);
   await until(() => context().inventory?.revision === 'inventory-r4' && !context().busy, 'Reconnect not published');
+  // Reconnected Primary now refreshes its model catalog before the
+  // complete Model/Thinking pair is shown. Consume this read before
+  // replacing the dialog with the isolated model-rotation fixture.
+  (await next('/api/ai/providers/same-connection/models')).respond(dialogCatalog);
 
   render(d, 'model');
   const models: Catalog['models'] = [
