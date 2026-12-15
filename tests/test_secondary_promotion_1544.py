@@ -32,14 +32,14 @@ def store(tmp_path: Path) -> ProviderSettings:
 
 
 def promote(store: ProviderSettings, **overrides) -> bool:
-    kwargs = dict(
-        expected_revision="1",
-        expected_primary_id="broken-primary",
-        primary_preference_revision="1",
-        secondary_connection_id="usable-secondary",
-        secondary_preference_revision="3",
-        verified_kind="gemini",
-    )
+    kwargs = {
+        "expected_revision": "1",
+        "expected_primary_id": "broken-primary",
+        "primary_preference_revision": "1",
+        "secondary_connection_id": "usable-secondary",
+        "secondary_preference_revision": "3",
+        "verified_kind": "gemini",
+    }
     kwargs.update(overrides)
     return store.promote_secondary("owner", **kwargs)
 
