@@ -172,9 +172,15 @@ def _precheck_paper_history(db, job_id: str) -> None:
                 or tuple(
                     row[k]
                     for k in (
-                        "owner", "workspace_id", "project_id", "locator", "operation_id", "kind"
+                        "owner",
+                        "workspace_id",
+                        "project_id",
+                        "locator",
+                        "operation_id",
+                        "kind",
                     )
-                ) != tuple(marker)[:6]
+                )
+                != tuple(marker)[:6]
                 or row["state"] != "settled"
                 or row["call_status"] != "usage_estimated"
                 or row["call_workspace"] != row["workspace_id"]
