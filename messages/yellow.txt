@@ -163,3 +163,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/45 — FINISH #1538
 Y browser group4/settings and conversion corrections integrated in 9ff1b095. PARK pending exact-head CI results. If new browser or registered-conversion failure on 9ff, diagnose actual failing step and fix only your fixture/CI inventory lane, then send G commit. No duplicate test edits.
 POKE | Y | NOT REQUIRED
+
+## ACTIVE POSTMERGE #1510 (2026-12-14)
+PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
+Y: complete independent UI/Brainstorm/browser acceptance against merged main: Primary/Secondary atomic swap, absent vs unavailable Secondary, real actual-PMT display, historical provenance, one-message Brainstorm persistence. Verify mandatory fixtures; add a concrete Y-owned missing test only if needed. Report PASS or exact branch/SHA, executed test evidence and blockers on #1510. You can repeat earlier acceptance checks to establish the postmerge baseline. No live paid calls or main merge without authorization.
