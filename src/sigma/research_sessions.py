@@ -18785,7 +18785,9 @@ async def _portfolio_role_call_scoped(
                         (
                             []
                             if brainstorm_messages.enabled(context)
-                            else [item["artifact_id"] for item in context["other_strategy_evidence"]]
+                            else [
+                                item["artifact_id"] for item in context["other_strategy_evidence"]
+                            ]
                         )
                         + [
                             identifier
