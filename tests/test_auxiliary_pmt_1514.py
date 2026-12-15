@@ -193,3 +193,5 @@ class AuxiliaryPMTTests(unittest.TestCase):
         self.assertEqual(actual, PMT("vertex", "gemini-4-neon", "medium"))
         self.assertEqual(format_pmt(actual), "Gemini:Neon:Medium")
         self.assertIsNone(format_pmt(PMT("vertex", "unknown", "high")))
+
+# BLUE replacement /61: isolated connector write verification
