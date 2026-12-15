@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
 import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { GeminiConnectionStageError, safeGeminiErrorCode, safeGeminiDiagnostic } from './gemini-connection-errors';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
@@ -217,16 +218,33 @@ return {
   async waitGemini(attemptId, signal, onPending) {
     for (let i = 0; i < 360; i += 1) {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      const value = await post('gemini/status', { attempt_id: attemptId }, signal);
-      if (!record(value)) throw new ProviderRequestError();
+      let value: unknown;
+      try { value = await post('gemini/status', { attempt_id: attemptId }, signal); }
+      catch (cause) {
+        if (signal.aborted) throw cause;
+        throw new GeminiConnectionStageError('authorization',
+          cause instanceof ProviderRequestError ? cause.status : undefined);
+      }
+      if (!record(value)) throw new GeminiConnectionStageError('authorization');
       if (value.status === 'authorizing') { await wait(signal); continue; }
-      if (value.status !== 'project_selection' || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new ProviderRequestError();
+      if (value.status === 'failed' || value.status === 'denied' || value.status === 'expired') {
+        throw new GeminiConnectionStageError('authorization', undefined,
+          safeGeminiErrorCode(value.error_code ?? (value.status === 'denied' ? 'consent_denied' : value.status === 'expired' ? 'expired' : 'unknown')),
+          safeGeminiDiagnostic(value.diagnostic));
+      }
+      if (value.status !== 'project_selection' || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new GeminiConnectionStageError('authorization');
       const pendingId = value.pending_id;
       onPending(pendingId);
-      const result = await post('gemini/projects', { pending_id: pendingId }, signal);
+      let result: unknown;
+      try { result = await post('gemini/projects', { pending_id: pendingId }, signal); }
+      catch (cause) {
+        if (signal.aborted) throw cause;
+        throw new GeminiConnectionStageError('project discovery',
+          cause instanceof ProviderRequestError ? cause.status : undefined);
+      }
       if (!record(result) || result.confirmation_required !== true || typeof result.manual_allowed !== 'boolean'
         || !['complete', 'unavailable', 'truncated'].includes(String(result.discovery_status))
-        || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new ProviderRequestError();
+        || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new GeminiConnectionStageError('project discovery');
       const projects = result.projects.map(p => ({ project_id: p.project_id as string, label: p.display_name as string }));
       const discoveryStatus: ProjectDiscovery['discovery_status'] = result.discovery_status === 'complete'
         ? (projects.length ? 'ready' : 'empty') : result.discovery_status === 'truncated' ? 'truncated' : 'discovery_denied';

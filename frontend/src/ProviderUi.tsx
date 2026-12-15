@@ -6,6 +6,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
+import { geminiConnectionFailureText } from './gemini-connection-errors';
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -611,8 +612,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         setProject(preselectedProject(next));
       }
       closeChooser(); setHandoff('');
-    } catch {
-      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(isPersonal ? 'ChatGPT account authorization failed. Retry.' : 'Google account authorization or project discovery failed. Retry.'); }
+    } catch (cause) {
+      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(isPersonal ? 'ChatGPT account authorization failed. Retry.' : geminiConnectionFailureText(cause)); }
     } finally { if (!controller.signal.aborted) setAuthorizing(false); }
   }
   useEffect(() => {
