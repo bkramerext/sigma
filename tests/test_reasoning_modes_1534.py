@@ -88,4 +88,4 @@ def test_effective_mode_must_match_authorized_selection(requested, response, rai
         with pytest.raises(ValueError, match="reasoning mode|Pro reasoning"):
             assert_effective_reasoning_mode(requested, response)
     else:
-        assert_effective_reasoning_mode(requested, response) is None
+        assert assert_effective_reasoning_mode(requested, response) is None
