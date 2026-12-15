@@ -539,17 +539,29 @@ with sync_playwright() as playwright:
     # Failure display is a single dismissible toast; dismissal is not a retry.
     toast = dialog.get_by_role("alert", name="Research Q/A error")
     expect(toast).to_have_class(re.compile(r"request-toast-contextual"))
-    expect(page.locator(".request-toast").filter(has_text="Research Q/A provider request failed")).to_have_count(1)
+    expect(
+        page.locator(".request-toast").filter(has_text="Research Q/A provider request failed")
+    ).to_have_count(1)
     expect(dialog.locator("p.error")).to_have_count(0)
     toast.get_by_role("button", name="Dismiss error", exact=True).focus()
     page.keyboard.press("Enter")
     expect(dialog.get_by_role("alert")).to_have_count(0)
     # Wait for routine polling, without making another provider request.
-    with page.expect_response(lambda response: "/api/projects/research-qa?" in response.url
-                              and response.request.headers.get("x-sigma-qa-read") == "background"):
-        pass
+    with page.expect_response(
+        lambda response: (
+            "/api/projects/research-qa?" in response.url
+            and response.request.headers.get("x-sigma-qa-read") == "background"
+        ),
+        timeout=10000,
+    ):
+        # The actual 2s poll owns this read; no synthetic fetch or Ask.
+        expect(ask_button).to_be_enabled()
     expect(toast).to_have_count(0)
     expect(ask_button).to_be_enabled()
+    after_dismiss = page.evaluate(
+        "async () => (await (await fetch('/api/__fixture/qa-state')).json())"
+    )
+    assert after_dismiss["started"] == failed_state_before_retry["started"]
     fail_archive_reads[0] = 1
     ask_button.click()
     expect(dialog.get_by_role("alert")).to_contain_text("fixture archive unavailable")
@@ -720,13 +732,15 @@ with sync_playwright() as playwright:
     # A failed conversion must keep the original plain answer, render safe
     # Markdown in a single local toast, and retry only after a new click.
     conversion_error = (
-        "**Markdown unavailable**\\n\\n- Original answer preserved\\n- Check model settings"
-        "\\n\\n<script>window.__toastUnsafe = true</script>"
-        "\\n\\n[Unsafe link](javascript:alert%281%29)"
+        "**Markdown unavailable**\n\n- Original answer preserved\n- Check model settings"
+        "\n\n<script>window.__toastUnsafe = true</script>"
+        "\n\n[Unsafe link](javascript:alert%281%29)"
     )
+
     def reject_conversion(route):
         assert route.request.headers.get("x-sigma-error-handled") == "true"
         route.fulfill(status=503, json={"error": conversion_error})
+
     context.route("**/api/projects/text/convert", reject_conversion)
     markdown_icon.click()
     toast = dialog.get_by_role("alert", name="Research Q/A error")
