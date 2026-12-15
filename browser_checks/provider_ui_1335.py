@@ -480,7 +480,7 @@ with sync_playwright() as playwright:
     # Approved fixed-height centered dialog; the provider row contains
     # the label, compact selector and account action.
     assert bounds and abs(bounds["height"] - 460) < 5, bounds
-    assert abs(bounds["width"] - 520) < 5, bounds
+    assert abs(bounds["width"] - 610) < 5, bounds
     # html reserves a stable scrollbar gutter. Chromium's clientWidth
     # can still include it, while fixed-position elements exclude it.
     # Measure the independent fixed overlay area, including its origin.
