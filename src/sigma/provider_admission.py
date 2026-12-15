@@ -111,7 +111,9 @@ def _receipt_digest(receipt: AttemptReceipt) -> str:
 
 def _receipt_from_row(raw: sqlite3.Row) -> AttemptReceipt:
     """Reconstruct authenticated evidence, including pre-migration rows."""
-    mode = raw["observed_effective_mode"] if "observed_effective_mode" in tuple(raw.keys()) else None
+    mode = (
+        raw["observed_effective_mode"] if "observed_effective_mode" in tuple(raw.keys()) else None
+    )
     if mode not in (None, "pro"):
         raise _ERROR("Invalid provider receipt mode evidence.")
     return AttemptReceipt(

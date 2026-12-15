@@ -1224,9 +1224,7 @@ with sync_playwright() as playwright:
     original_width = primary_pill.bounding_box()["width"]
     original_writes = count(mode_path)
     primary_pill.press("ArrowDown")
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-        "Low $ · High · Pro"
-    )
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
     assert count(mode_path) == original_writes + 1
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     assert abs(primary_pill.bounding_box()["width"] - original_width) <= 1
@@ -1235,9 +1233,7 @@ with sync_playwright() as playwright:
     expect(confirmation).to_be_visible()
     assert count(mode_path) == original_writes + 1
     confirmation.get_by_role("button", name="Cancel").click()
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-        "Low $ · High · Pro"
-    )
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
     primary_pill.press("ArrowDown")
     confirmation.get_by_role("button", name="Confirm").click()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(

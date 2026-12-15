@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager, closing
@@ -123,7 +122,9 @@ async def conversion_lifecycle(
             if (route.binding.reasoning_mode == "pro") != (
                 receipt.observed_effective_mode == "pro"
             ):
-                raise ProjectError("Registered text conversion effective Mode evidence unavailable.")
+                raise ProjectError(
+                    "Registered text conversion effective Mode evidence unavailable."
+                )
             digest = _receipt_digest(receipt)
             # The live project/creator reservation precedes the auth and ledger
             # fences; the proof is read-only and does not consult provider I/O.
