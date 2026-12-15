@@ -2218,7 +2218,8 @@ def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> di
                 if (
                     row is None
                     or slot is None
-                    or tuple(slot) != (
+                    or tuple(slot)
+                    != (
                         session_id,
                         principal.subject,
                         workspace.workspace_id,
@@ -2242,7 +2243,8 @@ def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> di
                         row["effort"],
                         row["funding"],
                         row["kind"],
-                    ) != (
+                    )
+                    != (
                         workspace.workspace_id,
                         session_id,
                         session_id,
@@ -2275,7 +2277,8 @@ def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> di
                         binding.connection_id,
                         binding.location,
                         binding.reasoning_mode,
-                    ) != (
+                    )
+                    != (
                         principal.subject,
                         project_id,
                         session_id,

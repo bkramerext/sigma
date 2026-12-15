@@ -628,7 +628,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                 db.execute(
                                     "UPDATE admitted_research_jobs_v1 SET owner='wrong-owner' "
                                     "WHERE session_id=?",
-                                    (run_id,)
+                                    (run_id,),
                                 )
                             try:
                                 denied = await client.get(
@@ -641,12 +641,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                     db.execute(
                                         "UPDATE admitted_research_jobs_v1 SET owner=? "
                                         "WHERE session_id=?",
-                                        (fixture.owner, run_id)
+                                        (fixture.owner, run_id),
                                     )
                             with cloud_research._transaction() as db:
                                 db.execute(
                                     "UPDATE admitted_research_jobs_v1 "
-                                    "SET project_id='wrong-project' WHERE session_id=?", (run_id,)
+                                    "SET project_id='wrong-project' WHERE session_id=?",
+                                    (run_id,),
                                 )
                             try:
                                 denied = await client.get(
@@ -659,7 +660,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                     db.execute(
                                         "UPDATE admitted_research_jobs_v1 SET project_id=? "
                                         "WHERE session_id=?",
-                                        (project_id, run_id)
+                                        (project_id, run_id),
                                     )
                             self.assertEqual(ledger(), original_ledger)
                             self.assertEqual(read(run_id)["reference_compilation"], stage)
