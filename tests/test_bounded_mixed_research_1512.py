@@ -51,7 +51,9 @@ def test_mixed_roles_use_actual_payer_without_native_bound_source(tmp_path: Path
         return selected_at_dispatch[slot]
 
     async def registered_route(request: AttemptRequest, **_kwargs):
-        return AdmittedRoute(binding_for(browser, selected_at_dispatch[request.slot], request), Mock())
+        return AdmittedRoute(
+            binding_for(browser, selected_at_dispatch[request.slot], request), Mock()
+        )
 
     resolver = Mock(spec=RouteResolver)
     resolver.route = AsyncMock(side_effect=registered_route)
