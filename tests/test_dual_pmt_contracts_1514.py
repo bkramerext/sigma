@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
@@ -460,21 +461,57 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         self.select("primary", self.connection)
         self.preference("primary", self.connection, "gpt-6.1-sol", "high")
         with tempfile.TemporaryDirectory() as directory:
-            registration = ProviderRegistration(Path(directory), bounded_vertex_admission=True)
+            registration = ProviderRegistration(
+                Path(directory), bounded_vertex_admission=True, managed_local_candidate=True
+            )
             registration.store = self.store
+            request = Mock()
+            request.app.state.local_provider_connector = True
+            view = Mock(path="project.sigma")
+            view.project.id = "project"
+            cases: tuple[
+                tuple[Literal["eli5", "preview", "text_conversion", "score"], str | None], ...
+            ] = (
+                ("eli5", "paper_eli5"),
+                ("preview", "paper_preview_markdown"),
+                ("text_conversion", "text_conversion"),
+                ("score", None),
+            )
             with (
                 patch.object(registration, "_managed_snapshot_fence", return_value=self.snapshot),
                 patch.object(cloud_auth, "config", return_value=Mock(local=True)),
                 patch.object(personal_browser, "enabled", return_value=False),
+                patch.object(api, "inspect_project", return_value=view),
             ):
-                selected = await registration.managed_launch_selection(
-                    self.browser, task="paper_eli5"
-                )
-                self.assertEqual(selected.pmt, PMT("openai", "gpt-6-luna", "medium"))
-                self.assertEqual(selected.preference_pair, ("gpt-6.1-sol", "high"))
-                self.assertEqual(registration.managed_launch_route(selected), "native_personal")
-                with selected.dispatch_fence(self.store, self.browser.owner):
-                    pass
+                for kind, task in cases:
+                    with self.subTest(kind=kind):
+                        native = await api._managed_native_project_authority(
+                            request,
+                            (registration, self.browser),
+                            path="project.sigma",
+                            project_id="project",
+                            expected_binding=self.connection,
+                            kind=kind,
+                            run_id="operation",
+                        )
+                        assert native is not None
+                        selected = native.selected
+                        self.assertEqual(selected.task, task)
+                        expected = (
+                            PMT("openai", "gpt-6-luna", "medium")
+                            if task
+                            else PMT("openai", "gpt-6.1-sol", "high")
+                        )
+                        self.assertEqual(selected.pmt, expected)
+                        self.assertEqual(selected.preference_pair, ("gpt-6.1-sol", "high"))
+                        self.assertEqual(selected.scope, self.scope)
+                        self.assertEqual(selected.connection_id, self.connection)
+                        self.assertEqual(
+                            registration.managed_launch_route(selected), "native_personal"
+                        )
+                        with selected.dispatch_fence(self.store, self.browser.owner):
+                            pass
+                request.app.state.managed_legacy_project_claim.assert_not_called()
         resolver = RouteResolver(self.browser, self.store, self.snapshot, Mock())
         with self.assertRaises(ProjectError):
             await resolver._selection_for_scope("project-a", task="paper_eli5")
