@@ -10,7 +10,6 @@ import pytest
 from pydantic import BaseModel
 
 from sigma import paper_inference
-
 from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
