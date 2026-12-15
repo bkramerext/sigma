@@ -450,11 +450,39 @@ function outcomeDisplayLabel(session: ResearchSession): string {
   return `${session.outcome.label}${session.outcome.provisional ? ' · provisional' : ''}`;
 }
 
+/** Only terminal saved provider rejections or mandatory compiler interruptions
+ * are action-error toasts. Ordinary deliberate stops and historical pauses keep
+ * their existing lifecycle guidance, even if old attempt records contain errors. */
+function savedSessionProviderFailure(session: ResearchSession): { detail: string; httpStatus?: number; uncertain: boolean } | null {
+  if (!['stopped', 'failed'].includes(session.status) || session.termination_reason_code === 'user_stop'
+    || /stopped by user|stopped by you|paused by user/i.test(session.message)) return null;
+  const compilation = session.outcome.source_material?.compilation;
+  const attempt = compilation?.attempts?.at(-1);
+  const compilerInterrupted = /required reference compilation/i.test(session.message + ' ' + session.current_action)
+    || (compilation?.status === 'interrupted' && /reference compil|research standards/i.test(session.message + ' ' + session.current_action));
+  const step = session.steps.at(-1);
+  const failedStep = step && ['failed', 'interrupted'].includes(step.status) ? step : undefined;
+  const detail = [session.message, compilerInterrupted ? attempt?.reason ?? compilation?.reason : failedStep?.failure_message]
+    .filter((value, index, values) => Boolean(value) && values.indexOf(value) === index).join('\n\n');
+  const typedStatus = compilerInterrupted ? attempt?.provider_http_status ?? compilation?.provider_http_status : failedStep?.provider_http_status;
+  const textStatus = /(?:provider[^\n]{0,80})?\bHTTP\s+([45]\d\d)\b/i.exec(detail);
+  const httpStatus = typedStatus != null && typedStatus >= 400 && typedStatus <= 599 ? typedStatus : textStatus ? Number(textStatus[1]) : undefined;
+  if (!compilerInterrupted && httpStatus === undefined) return null;
+  const uncertain = httpStatus === 404 || /(?:usage|settlement|billing)[^\n]{0,50}(?:unknown|unconfirmed|uncertain)|held allowance|not (?:automatically )?re(?:tried|played)|no.replay/i.test(detail)
+    || (compilerInterrupted ? (attempt?.usage_status ?? compilation?.usage_status) === 'unknown' : failedStep?.token_usage_status === 'unknown');
+  return { detail: detail || 'A required provider operation did not complete.', httpStatus, uncertain };
+}
+
 function stoppedSessionGuidance(session: ResearchSession): { cause: string; next: string } {
   // A deliberate stop takes precedence over stale funding or provider diagnostics.
   if (session.status === 'stopped' && (/stopped by user|stopped by you/i.test(session.message) || session.termination_reason_code === 'user_stop')) {
     return { cause: 'Stopped by user. A dispatched provider request may still consume allowance.', next: 'Resume when you are ready.' };
   }
+  const providerFailure = savedSessionProviderFailure(session);
+  // A rejection with unknown usage is not evidence of a funding denial.
+  // Preserve the recorded cause, including any hold, without suggesting replay.
+  if (providerFailure?.uncertain)
+    return { cause: providerFailure.detail, next: 'Review the recorded provider response and original attempt settlement in the Session log. Usage may be unknown or held; this does not establish a funding denial. Do not retry or switch providers to replay the unresolved attempt. Saved research is preserved.' };
   const action = session.current_action.toLowerCase();
   // Aggregate session messages can be replaced by later branch activity. Keep
   // the persisted typed guard diagnostic discoverable after a multi-strategy
@@ -2700,7 +2728,20 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     {createPortal(<div className="request-toast-stack request-toast-contextual-stack" aria-label="Session action errors">
       {sessions.map(item => {
         const failure = sessionControlFailures[item.id];
-        if (!failure || failure.dismissed) return null;
+        if (!failure) {
+          const recorded = savedSessionProviderFailure(item);
+          const key = sessionNoticeKey(item);
+          if (!recorded || dismissedNoticeKeys.has(key)) return null;
+          const guidance = stoppedSessionGuidance(item);
+          const status = recorded.httpStatus === undefined ? '' : ' · HTTP ' + recorded.httpStatus;
+          return <ContextualErrorToast key={key}
+            title={`Session ${item.session_number} · ${item.status === 'failed' ? 'Failed' : 'Stopped'}${status}`}
+            context={`Session ${item.session_number} recorded failure`}
+            dismissLabel={`Dismiss notices for Session ${item.session_number}`}
+            message={`**Why it stopped:**\n\n${guidance.cause}\n\n**Next:**\n\n${guidance.next}`}
+            onDismiss={() => dismissSessionNotice(key)}/>;
+        }
+        if (failure.dismissed) return null;
         const action = failure.action === 'resume' ? 'Resume' : failure.action === 'pause' ? 'Pause' : 'Stop';
         const sponsored = item.cloud_sponsored === true || sponsoredSession;
         return <ContextualErrorToast key={item.id + ':' + failure.serial}
@@ -2842,7 +2883,7 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                   return ['running', 'resuming', 'stopped', 'stopping'].includes(statusLabel)
                     ? <><span tabIndex={0} data-tooltip={getHoverText('sessionStatus') + ' ' + (pendingAction ? statusLabel : formatRunAttribution({ kind: 'session', number: item.session_number, creator, model: item.model, thinking: item.reasoning_effort, mode: 'hover' }))}>{statusLabel}</span>{dot}</> : <>{dot}<span tabIndex={0} data-tooltip={getHoverText('sessionStatus') + ' ' + (pendingAction ? statusLabel : formatRunAttribution({ kind: 'session', number: item.session_number, creator, model: item.model, thinking: item.reasoning_effort, mode: 'hover' }))}>{statusLabel}</span></>;
                 })()}</span>
-                {!sessionControlFailures[item.id] && ((['paused', 'stopped', 'failed'].includes(item.status) || (item.provider_usage_limited && item.status === 'ended'))
+                {!sessionControlFailures[item.id] && !savedSessionProviderFailure(item) && ((['paused', 'stopped', 'failed'].includes(item.status) || (item.provider_usage_limited && item.status === 'ended'))
                     && <SessionRenderBoundary key={`${item.id}:notice:${sessionNoticeKey(item)}`} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at} fallback={<div role="alert" className="session-render-error">Session {item.session_number} status notice could not be displayed; its saved record remains in project export.</div>}><StoppedSessionNotice session={item} dismissed={dismissedNoticeKeys.has(sessionNoticeKey(item))} onDismiss={() => dismissSessionNotice(sessionNoticeKey(item))}/></SessionRenderBoundary>)}
                 <SourceMaterialWarnings key={item.id} session={item} dismissed={dismissedNoticeKeys} onDismiss={dismissSessionNotice}/>
                 {(() => {
