@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -523,10 +524,88 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
                 lambda route: route.fulfill(
                     status=409,
                     content_type="application/json",
-                    body=json.dumps({"error": "AI connection changed; review it before resuming."}),
+                    body=json.dumps(
+                        {
+                            "error": "AI connection changed; review it before resuming.\n\n**Action required**\n\n- Check the selected connection."
+                        }
+                    ),
+                ),
+            )
+            # A fresh session may stop before any Investigator/Skeptic call.
+            # The saved mandatory-compiler failure, not a Resume exception,
+            # must own the same error toast and its reason-keyed dismissal.
+            fresh = json.loads(json.dumps(session))
+            fresh_id = str(uuid4())
+            fresh_message = (
+                "Required reference compilation interrupted: Gemini provider HTTP 404. "
+                "Usage unknown; held allowance retained.\n\n**Provider response**\n\n"
+                "- Original attempt not replayed.\n\n<script>window.__freshUnsafe = true</script>"
+            )
+            fresh.update(
+                {
+                    "id": fresh_id,
+                    "session_number": 14,
+                    "status": "stopped",
+                    "current_action": "Stopped · required reference compilation",
+                    "termination_reason_code": "provider_or_strategy_failure",
+                    "message": fresh_message,
+                    "artifacts": [],
+                    "steps": [],
+                    "strategy_runs": [],
+                    "calls_used": 0,
+                    "cycle": 0,
+                }
+            )
+            fresh_file = sessions_path / f"{fresh_id}.json"
+            fresh_file.write_text(json.dumps(fresh), encoding="utf-8")
+            fresh_bytes = fresh_file.read_bytes()
+            unexpected_dispatches = []
+            page.on(
+                "request",
+                lambda request: (
+                    unexpected_dispatches.append(request.url)
+                    if request.method == "POST"
+                    and (
+                        request.url.endswith("/api/projects/research-sessions/start")
+                        or request.url.endswith("/control")
+                    )
+                    else None
                 ),
             )
             page.goto(target)
+            fresh_row = page.locator(f'li[data-session-id="{fresh_id}"]')
+            fresh_toast = page.locator(".request-toast-contextual").filter(has_text="HTTP 404")
+            expect(fresh_row.locator(".session-status")).to_have_text("stopped")
+            expect(fresh_toast).to_have_count(1)
+            expect(fresh_toast).to_contain_text(re.compile(r"Session #?14\b"))
+            expect(fresh_toast).to_contain_text("Usage unknown")
+            expect(fresh_toast).to_contain_text("Do not retry or switch providers")
+            expect(fresh_toast).not_to_contain_text("Check the specific funding denial")
+            expect(
+                fresh_toast.locator(".request-toast-markdown strong").filter(
+                    has_text="Provider response"
+                )
+            ).to_have_count(1)
+            expect(fresh_toast.locator(".request-toast-markdown li")).to_contain_text(
+                "Original attempt not replayed."
+            )
+            expect(fresh_toast.locator("script")).to_have_count(0)
+            assert page.evaluate("window.__freshUnsafe !== true")
+            expect(fresh_row.locator(".stopped-session-guidance")).to_have_count(0)
+            fresh_toast.get_by_role("button", name=re.compile("Dismiss notices")).click()
+            expect(fresh_toast).to_have_count(0)
+            page.reload()
+            expect(fresh_row.locator(".session-status")).to_have_text("stopped")
+            expect(fresh_toast).to_have_count(0)
+            assert fresh_file.read_bytes() == fresh_bytes
+            fresh["message"] = fresh_message + "\n\nDistinct recorded provider failure."
+            fresh_file.write_text(json.dumps(fresh), encoding="utf-8")
+            page.reload()
+            expect(fresh_toast).to_contain_text("Distinct recorded provider failure")
+            fresh_toast.get_by_role("button", name=re.compile("Dismiss notices")).click()
+            expect(fresh_toast).to_have_count(0)
+            assert not unexpected_dispatches, unexpected_dispatches
+
             row = page.locator(f'li[data-session-id="{session["id"]}"]')
             expect(row.locator(".session-status")).to_have_text("stopped")
             expect(row.locator(".stopped-session-guidance")).to_contain_text(
@@ -537,7 +616,24 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
                 "element => element.click()"
             )
             expect(page.get_by_role("alert")).to_be_visible(timeout=10000)
-            expect(page.get_by_role("alert")).to_contain_text("AI connection changed")
+            toast = page.locator(".request-toast-contextual").filter(
+                has_text="AI connection changed"
+            )
+            expect(toast).to_contain_text("AI connection changed")
+            expect(toast.locator(".request-toast-markdown strong")).to_have_text("Action required")
+            expect(toast.locator(".request-toast-markdown li")).to_have_text(
+                "Check the selected connection."
+            )
+            expect(
+                page.locator(".request-toast").filter(has_text="AI connection changed")
+            ).to_have_count(1)
+            expect(row.locator(".stopped-session-guidance")).to_have_count(0)
+            toast.get_by_role("button", name=re.compile("Dismiss notices for Session")).click()
+            expect(toast).to_have_count(0)
+            page.locator('button[title="Resume this session"]').evaluate(
+                "element => element.click()"
+            )
+            expect(toast).to_be_visible(timeout=10000)
             expect(row.locator(".session-status")).to_have_text("stopped")
             assert page.evaluate("window.scrollY") == scroll_before_resume
             parked_target = f"{ui_url}/project?path={quote(str(parked_path), safe='')}"

@@ -44,7 +44,7 @@ import './text-views.css';
 import './papers-pane.css';
 import './action-icons.css';
 import { AIProvider, ConnectionStatus, ManageUsage, PlanWelcome, beginProviderRequest, watchResearchProviderActivity, useAI } from './ai-connection';
-import { installRequestErrorToasts, reportProviderLimit, reportRequestFailure, reportScientificExhaustion, RequestErrorToasts } from './request-toast';
+import { installRequestErrorToasts, reportProviderLimit, reportRequestFailure, reportScientificExhaustion, RequestErrorToasts, ContextualErrorToast } from './request-toast';
 import { ScientificExhaustionObserver, scientificExhaustionHistory } from './scientific-exhaustion';
 import { invitationWelcomePhrases } from './invitation-welcome-phrases';
 import AboutProvenanceVision, { AboutResearchArchitecture } from './about-provenance';
@@ -450,11 +450,39 @@ function outcomeDisplayLabel(session: ResearchSession): string {
   return `${session.outcome.label}${session.outcome.provisional ? ' · provisional' : ''}`;
 }
 
+/** Only terminal saved provider rejections or mandatory compiler interruptions
+ * are action-error toasts. Ordinary deliberate stops and historical pauses keep
+ * their existing lifecycle guidance, even if old attempt records contain errors. */
+function savedSessionProviderFailure(session: ResearchSession): { detail: string; httpStatus?: number; uncertain: boolean } | null {
+  if (!['stopped', 'failed'].includes(session.status) || session.termination_reason_code === 'user_stop'
+    || /stopped by user|stopped by you|paused by user/i.test(session.message)) return null;
+  const compilation = session.outcome.source_material?.compilation;
+  const attempt = compilation?.attempts?.at(-1);
+  const compilerInterrupted = /required reference compilation/i.test(session.message + ' ' + session.current_action)
+    || (compilation?.status === 'interrupted' && /reference compil|research standards/i.test(session.message + ' ' + session.current_action));
+  const step = session.steps.at(-1);
+  const failedStep = step && ['failed', 'interrupted'].includes(step.status) ? step : undefined;
+  const detail = [session.message, compilerInterrupted ? attempt?.reason ?? compilation?.reason : failedStep?.failure_message]
+    .filter((value, index, values) => Boolean(value) && values.indexOf(value) === index).join('\n\n');
+  const typedStatus = compilerInterrupted ? attempt?.provider_http_status ?? compilation?.provider_http_status : failedStep?.provider_http_status;
+  const textStatus = /(?:provider[^\n]{0,80})?\bHTTP\s+([45]\d\d)\b/i.exec(detail);
+  const httpStatus = typedStatus != null && typedStatus >= 400 && typedStatus <= 599 ? typedStatus : textStatus ? Number(textStatus[1]) : undefined;
+  if (!compilerInterrupted && httpStatus === undefined) return null;
+  const uncertain = httpStatus === 404 || /(?:usage|settlement|billing)[^\n]{0,50}(?:unknown|unconfirmed|uncertain)|held allowance|not (?:automatically )?re(?:tried|played)|no.replay/i.test(detail)
+    || (compilerInterrupted ? (attempt?.usage_status ?? compilation?.usage_status) === 'unknown' : failedStep?.token_usage_status === 'unknown');
+  return { detail: detail || 'A required provider operation did not complete.', httpStatus, uncertain };
+}
+
 function stoppedSessionGuidance(session: ResearchSession): { cause: string; next: string } {
   // A deliberate stop takes precedence over stale funding or provider diagnostics.
   if (session.status === 'stopped' && (/stopped by user|stopped by you/i.test(session.message) || session.termination_reason_code === 'user_stop')) {
     return { cause: 'Stopped by user. A dispatched provider request may still consume allowance.', next: 'Resume when you are ready.' };
   }
+  const providerFailure = savedSessionProviderFailure(session);
+  // A rejection with unknown usage is not evidence of a funding denial.
+  // Preserve the recorded cause, including any hold, without suggesting replay.
+  if (providerFailure?.uncertain)
+    return { cause: providerFailure.detail, next: 'Review the recorded provider response and original attempt settlement in the Session log. Usage may be unknown or held; this does not establish a funding denial. Do not retry or switch providers to replay the unresolved attempt. Saved research is preserved.' };
   const action = session.current_action.toLowerCase();
   // Aggregate session messages can be replaced by later branch activity. Keep
   // the persisted typed guard diagnostic discoverable after a multi-strategy
@@ -1847,7 +1875,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   const [confirmRemoveId, setConfirmRemoveId] = useState('');
   // Contextual failures belong to the affected session, not the global toast.
   // A dismissed failure remains suppressed until the user tries Resume again.
-  const [sessionControlFailures, setSessionControlFailures] = useState<Record<string, { message: string; serial: number; dismissed: boolean }>>({});
+  const [sessionControlFailures, setSessionControlFailures] = useState<Record<string, { message: string; serial: number; dismissed: boolean; action: "pause" | "resume" | "stop" }>>({});
   const sessionControlSerial = useRef(0);
   const [resumeAuthorization, setResumeAuthorization] = useState<ResumeAuthorization | null>(null);
   const resumeApprovalResolver = useRef<((approved: boolean) => void) | null>(null);
@@ -1955,7 +1983,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         else if ((stage === 'session_control' || stage === 'session_failure') && sessionId) {
           setSessionControlFailures(current => {
             const prior = current[sessionId];
-            if (!prior) return current;
+            if (!prior || prior.message !== message) return current;
             return { ...current, [sessionId]: { ...prior, message: sanitizedMessage } };
           });
         } else setError(sanitizedMessage);
@@ -2369,7 +2397,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       const message = errorMessage(cause);
       setSessionControlFailures(current => ({
         ...current,
-        [target.id]: { message, serial: ++sessionControlSerial.current, dismissed: false },
+        [target.id]: { message, serial: ++sessionControlSerial.current, dismissed: false, action },
       }));
       void recordClientError(message, 'session_control', target.id);
     }
@@ -2697,6 +2725,34 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     kind: 'session', creator: viewerEmail, model: config?.model, thinking: config?.reasoning_effort,
   });
   return <section className={`sessions-pane workspace-pane${expanded ? '' : ' is-collapsed'}`} aria-labelledby="sessions-heading">
+    {createPortal(<div className="request-toast-stack request-toast-contextual-stack" aria-label="Session action errors">
+      {sessions.map(item => {
+        const failure = sessionControlFailures[item.id];
+        if (!failure) {
+          const recorded = savedSessionProviderFailure(item);
+          const key = sessionNoticeKey(item);
+          if (!recorded || dismissedNoticeKeys.has(key)) return null;
+          const guidance = stoppedSessionGuidance(item);
+          const status = recorded.httpStatus === undefined ? '' : ' · HTTP ' + recorded.httpStatus;
+          return <ContextualErrorToast key={key}
+            title={`Session ${item.session_number} · ${item.status === 'failed' ? 'Failed' : 'Stopped'}${status}`}
+            context={`Session ${item.session_number} recorded failure`}
+            dismissLabel={`Dismiss notices for Session ${item.session_number}`}
+            message={`**Why it stopped:**\n\n${guidance.cause}\n\n**Next:**\n\n${guidance.next}`}
+            onDismiss={() => dismissSessionNotice(key)}/>;
+        }
+        if (failure.dismissed) return null;
+        const action = failure.action === 'resume' ? 'Resume' : failure.action === 'pause' ? 'Pause' : 'Stop';
+        const sponsored = item.cloud_sponsored === true || sponsoredSession;
+        return <ContextualErrorToast key={item.id + ':' + failure.serial}
+          title={`Session ${item.session_number} · ${providerInterruptionCopy(failure.message, sponsored)?.title ?? (action + ' could not start')}`}
+          context={`Session ${item.session_number} ${action} feedback`}
+          dismissLabel={`Dismiss notices for Session ${item.session_number}`}
+          message={friendlyProviderError(failure.message, sponsored)}
+          onDismiss={() => setSessionControlFailures(current => current[item.id]?.serial === failure.serial
+            ? { ...current, [item.id]: { ...current[item.id], dismissed: true } } : current)}/>;
+      })}
+    </div>, document.body)}
     {settingsDialog && <SessionSettingsDialog key={settingsDialog.sessionId ?? 'new-session'}
       settings={settingsDialog.initial} mode={settingsDialog.mode}
       onClose={next => {
@@ -2827,19 +2883,8 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                   return ['running', 'resuming', 'stopped', 'stopping'].includes(statusLabel)
                     ? <><span tabIndex={0} data-tooltip={getHoverText('sessionStatus') + ' ' + (pendingAction ? statusLabel : formatRunAttribution({ kind: 'session', number: item.session_number, creator, model: item.model, thinking: item.reasoning_effort, mode: 'hover' }))}>{statusLabel}</span>{dot}</> : <>{dot}<span tabIndex={0} data-tooltip={getHoverText('sessionStatus') + ' ' + (pendingAction ? statusLabel : formatRunAttribution({ kind: 'session', number: item.session_number, creator, model: item.model, thinking: item.reasoning_effort, mode: 'hover' }))}>{statusLabel}</span></>;
                 })()}</span>
-                {sessionControlFailures[item.id]
-                  ? (!sessionControlFailures[item.id].dismissed && <SessionNotice key={`${item.id}:control:${sessionControlFailures[item.id].serial}`}
-                      number={item.session_number}
-                      title={providerInterruptionCopy(sessionControlFailures[item.id].message, item.cloud_sponsored === true || sponsoredSession)?.title ?? 'Resume could not start'}
-                      kind="stopped-session-guidance"
-                      ariaLabel={`Session ${item.session_number} Resume feedback`}
-                      onDismiss={() => setSessionControlFailures(current => ({
-                        ...current, [item.id]: { ...current[item.id], dismissed: true },
-                      }))}>
-                      <p>{friendlyProviderError(sessionControlFailures[item.id].message, item.cloud_sponsored === true || sponsoredSession)}</p>
-                    </SessionNotice>)
-                  : (['paused', 'stopped', 'failed'].includes(item.status) || (item.provider_usage_limited && item.status === 'ended'))
-                    && <SessionRenderBoundary key={`${item.id}:notice:${sessionNoticeKey(item)}`} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at} fallback={<div role="alert" className="session-render-error">Session {item.session_number} status notice could not be displayed; its saved record remains in project export.</div>}><StoppedSessionNotice session={item} dismissed={dismissedNoticeKeys.has(sessionNoticeKey(item))} onDismiss={() => dismissSessionNotice(sessionNoticeKey(item))}/></SessionRenderBoundary>}
+                {!sessionControlFailures[item.id] && !savedSessionProviderFailure(item) && ((['paused', 'stopped', 'failed'].includes(item.status) || (item.provider_usage_limited && item.status === 'ended'))
+                    && <SessionRenderBoundary key={`${item.id}:notice:${sessionNoticeKey(item)}`} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at} fallback={<div role="alert" className="session-render-error">Session {item.session_number} status notice could not be displayed; its saved record remains in project export.</div>}><StoppedSessionNotice session={item} dismissed={dismissedNoticeKeys.has(sessionNoticeKey(item))} onDismiss={() => dismissSessionNotice(sessionNoticeKey(item))}/></SessionRenderBoundary>)}
                 <SourceMaterialWarnings key={item.id} session={item} dismissed={dismissedNoticeKeys} onDismiss={dismissSessionNotice}/>
                 {(() => {
                   const history = item.project_id === projectId ? scientificExhaustionHistory(item) : [];
@@ -7501,6 +7546,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [errorContext, setErrorContext] = useState('Research Q/A');
   const [success, setSuccess] = useState('');
   const [expanded, setExpanded] = useState('');
   const [removeId, setRemoveId] = useState('');
@@ -7516,6 +7562,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
   useEffect(() => {
     dialog.current?.showModal();
     setQuestion('');
+    setError(''); setErrorContext('Research Q/A');
     setRecovery(null);
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(requestKey) ?? 'null') as { question?: string; id?: string } | null;
@@ -7529,8 +7576,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
     try {
       const q = new URLSearchParams({ path });
       const response = await fetch(`/api/projects/research-qa?${q}`, {
-        cache: 'no-store', signal,
-        ...(silent ? { headers: { 'X-Sigma-Error-Handled': 'true' } } : {}),
+        cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true', 'X-Sigma-QA-Read': silent ? 'background' : 'explicit' },
       });
       const list = await response.json();
       if (signal?.aborted) return null;
@@ -7541,7 +7587,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
       return { answers: saved, archiveAvailable: list.archive_available };
     } catch (cause) {
       // Background polling must not impersonate a failed explicit archive read.
-      if (!silent) setError(errorMessage(cause));
+      if (!silent) { setErrorContext('Q/A archive could not be loaded'); setError(errorMessage(cause)); }
       return null;
     }
     finally { if (!silent) setLoading(false); }
@@ -7634,10 +7680,10 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
   }
   async function submitQuestion(requestId: string) {
     if (!question.trim() || busy || !binding) return;
-    const controller = new AbortController(); request.current = controller; setBusy(true); setError(''); setSuccess('');
+    const controller = new AbortController(); request.current = controller; setBusy(true); setError(''); setErrorContext('Research Q/A failed'); setSuccess('');
     window.sessionStorage.setItem(requestKey, JSON.stringify({ question, id: requestId }));
     try {
-      const response = await fetch('/api/projects/research-qa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ path, question, expected_project_id: projectId, expected_binding: binding, request_id: requestId }) });
+      const response = await fetch('/api/projects/research-qa', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' }, signal: controller.signal, body: JSON.stringify({ path, question, expected_project_id: projectId, expected_binding: binding, request_id: requestId }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Research Q/A failed.');
       window.sessionStorage.removeItem(requestKey); setRecovery(null); setQuestion(''); setExpanded(result.qa_id); setSuccess(''); await refresh();
@@ -7646,14 +7692,15 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
       // might finish after the browser stops listening.
       setRecovery({ question, id: requestId });
       if (!controller.signal.aborted) {
-        setError(errorMessage(cause));
-        await refresh();
+        setErrorContext('Research Q/A failed'); setError(errorMessage(cause));
+        await refresh(true);
       }
     } finally { request.current = null; setBusy(false); }
   }
   async function remove(id: string) {
+    setError(''); setErrorContext('Answer removal failed');
     try {
-      const response = await fetch(`/api/projects/research-qa/${encodeURIComponent(id)}?${new URLSearchParams({ path })}`, { method: 'DELETE' });
+      const response = await fetch(`/api/projects/research-qa/${encodeURIComponent(id)}?${new URLSearchParams({ path })}`, { method: 'DELETE', headers: { 'X-Sigma-Error-Handled': 'true' } });
       const data = await response.json(); if (!response.ok) throw new Error(data.error ?? 'Could not remove answer.');
       setRemoveId(''); setAnswers(current => current.filter(item => item.qa_id !== id)); setSuccess('Answer removed. Research sessions were unchanged.');
     } catch (cause) { setError(errorMessage(cause)); }
@@ -7671,11 +7718,11 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
     if (guest) { setGuestAnswerMarkdownPreview(true); return; }
     const controller = new AbortController();
     formattingRequest.current = controller;
-    setError('');
+    setError(''); setErrorContext('Markdown conversion failed');
     let finishProviderRequest = () => {};
     try {
       const expectedDigest = await sha256Text(record.answer);
-      const markdownResponse = await fetch(`/api/projects/proposals/config?${new URLSearchParams({ path, purpose: 'markdown' })}`, { signal: controller.signal, cache: 'no-store' });
+      const markdownResponse = await fetch(`/api/projects/proposals/config?${new URLSearchParams({ path, purpose: 'markdown' })}`, { signal: controller.signal, cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
       const markdownSettings = await markdownResponse.json();
       if (!markdownResponse.ok || !markdownSettings.available) throw new Error(markdownSettings.message ?? 'Markdown formatting is unavailable.');
       if (record.markdown_answer
@@ -7692,7 +7739,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
       setFormattingAnswerId(record.qa_id);
       finishProviderRequest = beginProviderRequest('text-conversion');
       const response = await fetch('/api/projects/text/convert', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' }, signal: controller.signal,
         body: JSON.stringify({ path, scope: 'research-qa', qa_id: record.qa_id, target: 'markdown', request_id: conversionRequestId([path, projectId, 'research-qa', record.qa_id, 'markdown', expectedDigest, markdownSettings.binding, markdownSettings.model, markdownSettings.reasoning_effort]),
           expected_digest: expectedDigest, expected_binding: markdownSettings.binding, expected_project_id: projectId }),
       });
@@ -7703,15 +7750,16 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
       setAnswers(current => current.map(item => item.qa_id === record.qa_id ? { ...item, markdown_answer: converted, markdown_provenance: data.markdown?.provenance ?? { model: markdownSettings.model, reasoning_effort: markdownSettings.reasoning_effort } } : item));
       setRenderedAnswerIds(current => new Set(current).add(record.qa_id));
     } catch (cause) {
-      if (!controller.signal.aborted) { setError(errorMessage(cause)); reportRequestFailure(errorMessage(cause)); }
+      if (!controller.signal.aborted) { setErrorContext('Markdown conversion failed'); setError(errorMessage(cause)); }
     } finally {
       finishProviderRequest();
       formattingRequest.current = null; setFormattingAnswerId('');
     }
   }
   async function copy(record: ResearchQARecord) {
+    setError(''); setErrorContext('Answer copy failed');
     try {
-      const response = await fetch(`/api/projects/research-qa/${encodeURIComponent(record.qa_id)}/markdown?${new URLSearchParams({ path })}`, { cache: 'no-store' });
+      const response = await fetch(`/api/projects/research-qa/${encodeURIComponent(record.qa_id)}/markdown?${new URLSearchParams({ path })}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
       if (!response.ok) throw new Error('Could not load the Markdown document.');
       const markdown = await response.text();
       try { await navigator.clipboard.writeText(markdown); }
@@ -7722,6 +7770,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
 
   return <dialog ref={dialog} className="project-settings-dialog ai-paper-dialog research-qa-dialog" aria-labelledby="research-qa-heading" onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }} onKeyDownCapture={event => { if (event.key === 'Escape' && busy) { event.preventDefault(); event.stopPropagation(); } }}>
     <header className="settings-header"><h2 id="research-qa-heading">Research Q/A</h2><div className="settings-actions"><DialogDismissButton label="Close research Q/A" disabled={busy} onClick={onCancel}/></div></header>
+    {error && <div className="request-toast-stack request-toast-contextual-stack" data-modal="true" aria-label="Research Q/A errors"><ContextualErrorToast title={errorContext} context="Research Q/A error" message={friendlyProviderError(error)} onDismiss={() => setError('')}/></div>}
     <div className="settings-body ai-paper-body">
       {guestAnswerMarkdownPreview && createPortal(<GuestFeatureDialog title="Format an answer as Markdown"
         message="With an authorized model, SIGMA can format an answer as readable Markdown for review. This does not re-evaluate the research or prove its findings."
@@ -7740,7 +7789,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
             {' Answering · '}{formatRunAttribution({ kind: 'answer', creator: pending.creator, model: pending.model, thinking: pending.thinking })}
           </p>)}
         </section>}
-        {busy && <p role="status" className="ai-paper-status">Preparing evidence and asking the selected model…</p>}{success && <p role="status" className="ai-paper-status">{success}</p>}{error && <p role="alert" className="error">{error} <DialogDismissButton label="Dismiss error" onClick={() => setError('')}/></p>}
+        {busy && <p role="status" className="ai-paper-status">Preparing evidence and asking the selected model…</p>}{success && <p role="status" className="ai-paper-status">{success}</p>}
         {loading ? <p>Loading answers…</p> : answers.length > 0 && <section className="saved-paper-library research-qa-library" aria-label="Questions and answers"><h3>Answers</h3>{answers.map(record => <article className="saved-paper-card" key={record.qa_id}>
           <div className="saved-paper-row"><div className="saved-paper-heading"><SavedPaperTitle title={record.question} itemLabel="answer" expanded={expanded === record.qa_id} controls={`qa-body-${record.qa_id}`} onToggle={() => setExpanded(current => current === record.qa_id ? '' : record.qa_id)} copyName="Markdown answer" copied={copiedId === record.qa_id} onCopy={() => void copy(record)} inlineTitleActions beforeCopy={<span className="text-view-format-control qa-markdown-control sigma-unified-markdown-progress">{formattingAnswerId === record.qa_id ? <span className="sigma-unified-hourglass" aria-hidden="true"><ProjectOpeningHourglass/></span> : <button type="button"
 className={`qa-markdown-action sigma-render-toggle sigma-unified-markdown${renderedAnswerIds.has(record.qa_id) ? ' sigma-render-active' : ''}`}
