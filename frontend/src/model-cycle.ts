@@ -1,4 +1,4 @@
-import { eligibleModels, type Catalog, type Model } from './provider-ui-contract';
+import type { Model } from './provider-ui-contract';
 
 const costTier = (model: Model) => /^[$]{1,3}$/.test(model.relative_cost ?? '')
   ? (model.relative_cost?.length ?? 0) : Number.POSITIVE_INFINITY;
@@ -7,8 +7,8 @@ const costTier = (model: Model) => /^[$]{1,3}$/.test(model.relative_cost ?? '')
  * Reuse this for both Primary and Secondary; the caller remains responsible
  * for the existing higher-cost confirmation and saved-PMT authorization.
  */
-export function nextLowerCostModel(catalog: Catalog, selectedModelId: string | null): Model | null {
-  const available = eligibleModels(catalog).sort((a, b) =>
+export function nextLowerCostModel(eligible: readonly Model[], selectedModelId: string | null): Model | null {
+  const available = [...eligible].sort((a, b) =>
     costTier(a) - costTier(b) || a.label.localeCompare(b.label));
   const index = available.findIndex(model => model.id === selectedModelId);
   return index >= 0 && available.length > 1

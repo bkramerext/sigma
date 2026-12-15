@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
-import { compatibleEffort, isHigherCost, providerLabels,
+import { compatibleEffort, eligibleModels, isHigherCost, providerLabels,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
 import { nextLowerCostModel } from './model-cycle';
 
@@ -42,7 +42,7 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && model?.availability === 'available' && !!effort;
   // Move down in cost; only the lowest-to-highest wrap needs confirmation.
-  const next = usable && current ? nextLowerCostModel(current, model?.id ?? null) : null;
+  const next = usable && current ? nextLowerCostModel(eligibleModels(current), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
   const line = usable ? model!.label + ' · ' + effort!.label : available && !current && !error
