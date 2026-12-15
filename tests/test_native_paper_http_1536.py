@@ -401,7 +401,9 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                         ),
                     ),
                     patch.object(
-                        api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
+                        api,
+                        "require_cloud_inference_binding",
+                        side_effect=AssertionError("Legacy API"),
                     ),
                     patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
                     patch.object(papers, "configuration", side_effect=native_configuration),
@@ -409,7 +411,9 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                     patch.object(
                         registration, "managed_launch_selection", side_effect=managed_selection
                     ),
-                    patch.object(registration, "_managed_snapshot_fence", registration.snapshot_fence),
+                    patch.object(
+                        registration, "_managed_snapshot_fence", registration.snapshot_fence
+                    ),
                     patch(
                         "sigma.provider_openai_authority.sponsored_plan_credential_fence",
                         side_effect=native_credential,
