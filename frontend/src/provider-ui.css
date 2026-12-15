@@ -236,3 +236,52 @@
     flex-wrap: nowrap;
   }
 }
+
+/* Swap is anchored to the dialog bottom, independent of field loading/errors.
+   Primary points toward Secondary on the right; Secondary toward Primary. */
+.project-settings-dialog.model-provider-dialog .model-provider-swap-footer {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  min-height: 50px;
+  padding: 0 24px 18px;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-swap-footer-primary { justify-content: flex-end; }
+.project-settings-dialog.model-provider-dialog .model-provider-swap-footer-secondary { justify-content: flex-start; }
+/* Override the generic model-provider-project label rule that centers the
+   label: both text and dropdown must start at the same left edge. */
+.project-settings-dialog.model-provider-dialog .model-provider-project label.model-provider-pair-field {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  width: max-content;
+  max-width: 100%;
+  gap: 6px;
+  margin: 0;
+  text-align: left;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-project label.model-provider-pair-field > span {
+  align-self: flex-start;
+  text-align: left;
+}
+/* Thinking takes only its longest option width (plus chevron/padding).
+   "Select" replaces the long disabled placeholder in the intrinsic measure. */
+.project-settings-dialog.model-provider-dialog .model-provider-pair-field
+.sigma-select.sigma-select-compact.model-provider-thinking-select {
+  box-sizing: border-box;
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: max-content;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: start;
+  align-self: flex-start;
+}
+@media (max-width: 460px) {
+  .project-settings-dialog.model-provider-dialog .model-provider-swap-footer {
+    padding-inline: 14px;
+  }
+}
