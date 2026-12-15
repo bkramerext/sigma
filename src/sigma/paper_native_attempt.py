@@ -69,7 +69,6 @@ async def claim_native_paper_attempt(
         or job.project_id != authority.project_id
         or getattr(authority.execution, "kind", None) != "paper"
         or getattr(authority.execution, "run_id", None) != job.operation_id
-        or job.locator != authority.path
         or not job.operation_id
         or not job.job_id
         or not job.owner
