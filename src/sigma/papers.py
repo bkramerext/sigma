@@ -12793,9 +12793,26 @@ async def _provider_structured(
                 headers["Accept"] = "text/event-stream"
             transport_phase("Admitting scoring request")
             if native is not None:
-                attempt = await native.claim_project_attempt(
-                    binding, project_id, project_path_value, payload, max_output_tokens
-                )
+                job = getattr(native, "auxiliary_job", None)
+                budget = getattr(native, "execution_budget", None)
+                if job is not None or budget is not None:
+                    if job is None or budget is None:
+                        raise ProjectError(
+                            "Managed native paper auxiliary authority is incomplete."
+                        )
+                    from sigma.paper_native_attempt import claim_native_paper_attempt
+
+                    attempt = await claim_native_paper_attempt(
+                        native, binding, job, budget, payload, max_output_tokens
+                    )
+                else:
+                    if native.execution is not None and native.execution.kind == "paper":
+                        from sigma.provider_managed_legacy import require_unfunded_native_paper
+
+                        require_unfunded_native_paper(native, native.execution.run_id)
+                    attempt = await native.claim_project_attempt(
+                        binding, project_id, project_path_value, payload, max_output_tokens
+                    )
                 native_attempt_id = attempt.call_id if attempt is not None else uuid4().hex
             elif cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
