@@ -157,6 +157,76 @@ class RouterTests(unittest.TestCase):
                 self.client.post(url, json=body, headers=self.headers).json(), first.json()
             )
 
+    def test_inventory_promotes_usable_secondary_when_primary_unavailable(self):
+        self.store.initialize(self.owner)
+        with self.store._write() as db:
+            db.execute(
+                "UPDATE provider_selection SET requested=?,secondary_requested=? WHERE owner=?",
+                ("sponsor", "gemini", self.owner),
+            )
+            db.execute(
+                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                (self.owner, "gemini", 1, "m", "high"),
+            )
+        response = self.client.get(self.prefix)
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertEqual(result["requested_connection_id"], "gemini")
+        self.assertEqual(result["effective_connection_id"], "gemini")
+        self.assertEqual(result["secondary"]["configured"], False)
+        self.assertEqual(result["secondary"]["requested_connection_id"], None)
+        pair = self.store.preference(self.owner, "gemini")
+        self.assertEqual((pair.model_id, pair.thinking_id), ("m", "high"))
+        revision = self.store.selection(self.owner).revision
+        self.assertEqual(self.client.get(self.prefix).status_code, 200)
+        self.assertEqual(self.store.selection(self.owner).revision, revision)
+
+    def test_inventory_does_not_promote_unverified_secondary(self):
+        self.store.initialize(self.owner)
+        with self.store._write() as db:
+            db.execute(
+                "UPDATE provider_selection SET requested=?,secondary_requested=? WHERE owner=?",
+                ("sponsor", "gemini", self.owner),
+            )
+            db.execute(
+                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                (self.owner, "gemini", 1, "unreviewed-model", "high"),
+            )
+        result = self.client.get(self.prefix).json()
+        self.assertIsNone(result["effective_connection_id"])
+        self.assertEqual(result["secondary"]["requested_connection_id"], "gemini")
+        self.assertEqual(self.store.selection(self.owner).revision, "1")
+
+    def test_inventory_promotes_same_connection_only_when_primary_model_invalid(self):
+        self.store.initialize(self.owner)
+        with self.store._write() as db:
+            db.execute(
+                "UPDATE provider_selection SET requested=?,secondary_requested=? WHERE owner=?",
+                ("gemini", "gemini", self.owner),
+            )
+            db.execute(
+                "INSERT INTO provider_preferences VALUES (?,?,?,?,?)",
+                (self.owner, "gemini", 1, "m", "high"),
+            )
+            db.execute(
+                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                (self.owner, "gemini", 1, "m", "high"),
+            )
+        before = self.store.selection(self.owner).revision
+        result = self.client.get(self.prefix).json()
+        self.assertTrue(result["secondary"]["configured"])
+        self.assertEqual(self.store.selection(self.owner).revision, before)
+
+        with self.store._write() as db:
+            db.execute(
+                "UPDATE provider_preferences SET model_id=? WHERE owner=?",
+                ("stale-model", self.owner),
+            )
+        result = self.client.get(self.prefix).json()
+        self.assertEqual(result["requested_connection_id"], "gemini")
+        self.assertFalse(result["secondary"]["configured"])
+        self.assertEqual(self.store.preference(self.owner, "gemini").model_id, "m")
+
     def test_auth_and_unavailable_connection(self):
         self.authenticated = False
         self.assertEqual(self.client.get(self.prefix).status_code, 401)
