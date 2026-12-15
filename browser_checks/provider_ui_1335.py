@@ -1074,8 +1074,10 @@ with sync_playwright() as playwright:
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     primary_pill = page.get_by_role("combobox", name=re.compile(r"^Primary ·"))
     secondary_pill = page.get_by_role("combobox", name=re.compile(r"^Secondary ·"))
-    expect(primary_pill).to_contain_text("Primary · ChatGPT")
-    expect(secondary_pill).to_contain_text("Secondary · ChatGPT Sponsored")
+    expect(primary_pill.locator(".provider-role-pill-top")).to_have_text("ChatGPT")
+    expect(secondary_pill.locator(".provider-role-pill-top")).to_have_text("ChatGPT Sponsored")
+    expect(primary_pill).to_have_accessible_name(re.compile(r"^Primary · ChatGPT;"))
+    expect(secondary_pill).to_have_accessible_name(re.compile(r"^Secondary · ChatGPT Sponsored;"))
     expect(primary_pill).to_contain_text("Personal model · High")
     bounds = [item.bounding_box() for item in (primary_pill, secondary_pill)]
     assert all(bounds) and bounds[0]["x"] < bounds[1]["x"], bounds
