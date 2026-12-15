@@ -269,11 +269,23 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 thinking_id=thinking,
             )
 
+        rejected = await commit("minimal")
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(rejected["error_code"], "catalog_unavailable")
+        self.assertNotIn("connection_id", rejected)
+        self.assertEqual(await commit("minimal"), rejected)
+        self.assertEqual(
+            store.operation_status(
+                "sigma-owner-a", cloud_auth._provider_session_generation(self.browser), operation
+            ),
+            rejected,
+        )
         with self.assertRaises(g.GeminiConnectionError) as error:
-            await commit("minimal")
-        self.assertEqual(error.exception.code, "catalog_unavailable")
+            await commit("low")
+        self.assertEqual(error.exception.code, "operation_conflict")
         self.assertEqual(store.selection("sigma-owner-a"), initial)
         self.assertEqual(self.service.connections(), [])
+        operation = str(uuid4())
         receipt = await commit("low")
         self.assertEqual(receipt["status"], "applied")
         pair = store.preference("sigma-owner-a", receipt["connection_id"])

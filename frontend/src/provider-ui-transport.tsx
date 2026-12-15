@@ -243,6 +243,7 @@ return {
       if (value.status === 'authorizing') { await wait(signal); continue; }
       if ((!resumed && value.status !== 'project_selection') || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new GeminiRequestError(undefined, {code: value.error_code ?? 'confirmation_expired', diagnostic: value.diagnostic}, 'Google authorization callback');
       const pendingId = value.pending_id, accountLabel = value.account_label;
+      if (resumed && pendingId !== attemptId) throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization recovery');
       onPending(pendingId);
       const result = await read('gemini/projects', { pending_id: pendingId }, signal);
       if (!record(result) || result.confirmation_required !== true || typeof result.manual_allowed !== 'boolean'

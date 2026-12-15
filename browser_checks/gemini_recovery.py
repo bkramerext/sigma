@@ -48,6 +48,11 @@ class RecoveryFixture(SettingsFixture):
         if step == "resume":
             if self.calls[step] == 1 and self.mode == "busy-start":
                 return 409, {"detail": {"code": "busy"}}
+            if self.mode == "replaced-resume":
+                return 200, {
+                    "pending_id": "replacement-pending-1547",
+                    "account_label": "replacement@example.invalid",
+                }
             return 200, pending
         if step == "status":
             if self.calls[step] == 1:
@@ -93,6 +98,14 @@ class RecoveryFixture(SettingsFixture):
         if step == "commit-selection":
             assert body["model_id"] == "gemini-3.7-flash" and body["thinking_id"] == "low"
             assert body["expected_revision"] == str(self.revision)
+            if self.mode == "catalog-rejected":
+                receipt = {
+                    "operation_id": body["operation_id"],
+                    "status": "rejected",
+                    "error_code": "catalog_unavailable",
+                }
+                self.receipts[body["operation_id"]] = ((method, path, deepcopy(body)), receipt)
+                return 200, receipt
             self.pair = deepcopy(body)
             self.connections[GEMINI] = self.gemini
             slot = body.get("slot", "primary")
@@ -126,9 +139,11 @@ def main():
                 "normal",
                 "resume",
                 "busy-start",
+                "replaced-resume",
                 "conflict",
                 "denied-list",
                 "empty-catalog",
+                "catalog-rejected",
             ):
                 fixture = RecoveryFixture(mode)
                 context = browser.new_context(service_workers="block")
@@ -171,6 +186,12 @@ def main():
                     expect(dialog.get_by_role("alert")).to_contain_text("original SIGMA window")
                     expect(dialog.get_by_role("alert")).not_to_contain_text("SECRET")
                     assert fixture.calls["start"] == 1 and fixture.calls["resume"] == 0
+                elif mode == "replaced-resume":
+                    expect(dialog.get_by_role("alert")).to_contain_text(
+                        "staged Google grant expired"
+                    )
+                    assert fixture.calls["start"] == 1 and fixture.calls["resume"] == 1
+                    assert fixture.calls["projects"] == 0
                 else:
                     expect(dialog.get_by_text("gemini@example.invalid", exact=True)).to_be_visible()
                     if mode == "denied-list":
@@ -189,9 +210,20 @@ def main():
                         page.get_by_role("option", name="Gemini 3.7 Flash", exact=True).click()
                         dialog.get_by_role("combobox", name="Gemini Thinking", exact=True).click()
                         page.get_by_role("option", name="Low", exact=True).click()
-                        expect(
-                            dialog.get_by_role("combobox", name="Model", exact=True)
-                        ).to_have_attribute("data-value", "gemini-3.7-flash")
+                        if mode == "catalog-rejected":
+                            expect(dialog.get_by_role("alert")).to_contain_text(
+                                "Selection was rejected"
+                            )
+                            assert fixture.readback() == before
+                            pending_journals = page.evaluate(
+                                "Object.keys(sessionStorage).filter("
+                                "k => k.startsWith('sigma.provider-operation.')).length"
+                            )
+                            assert pending_journals == 0
+                        else:
+                            expect(
+                                dialog.get_by_role("combobox", name="Model", exact=True)
+                            ).to_have_attribute("data-value", "gemini-3.7-flash")
                         assert (
                             fixture.calls["commit-selection"] == 1 and fixture.calls["start"] == 1
                         )
@@ -199,7 +231,7 @@ def main():
                             before.secondary.connection_id if before.secondary else None
                         )
                 assert not fixture.errors, fixture.errors
-                if mode in ("empty-catalog", "conflict"):
+                if mode in ("empty-catalog", "conflict", "replaced-resume"):
                     assert fixture.readback() == before and fixture.calls["commit-selection"] == 0
                 context.close()
                 print("PASS Gemini recovery:", mode)

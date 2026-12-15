@@ -1,4 +1,4 @@
-import { geminiMessage } from './gemini-connection-errors';
+import { GeminiRequestError, geminiMessage } from './gemini-connection-errors';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import SigmaSelect from './SigmaSelect';
@@ -623,12 +623,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         if (ok && transport.catalogGemini) {
           const models = await transport.catalogGemini(discovery.pending_id, project, controller.signal);
           if (controller.signal.aborted) return;
-          if (!models.length) throw new Error('No compatible Gemini Model and Thinking pair is available. Choose another project or select Connect to retry.');
+          if (!models.length) throw new GeminiRequestError(undefined, {code: 'catalog_unavailable'}, 'Gemini model discovery');
           setStagedModels(models);
         }
         if (!controller.signal.aborted) { if (ok) setVerified(project); else setError('Project access could not be verified.'); }
       }).catch((cause) => {
-        if (!controller.signal.aborted) setError(geminiMessage(cause, cause instanceof Error ? cause.message : 'Project access could not be verified. Check the project or choose another account.'));
+        if (!controller.signal.aborted) setError(geminiMessage(cause, 'Project access could not be verified. Check the project or choose another account.'));
       }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };

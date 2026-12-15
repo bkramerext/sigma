@@ -369,6 +369,43 @@ class ProviderSettings:
                 raise ValueError("Conflicting staged operation identity")
             return self._public_receipt(operation_id, row)
 
+    def reject_staged_catalog(
+        self, owner: str, session_generation: str, operation_id: str, binding: str
+    ) -> dict:
+        """Settle a proven pre-prepare catalog rejection without selecting a payer."""
+        for value in (owner, session_generation, operation_id, binding):
+            _identifier(value)
+        if not self.explicit_only:
+            raise ValueError("Invalid staged provider selection")
+        with self._write() as db:
+            previous = self._receipt(db, owner, operation_id)
+            if previous is not None:
+                if previous[0] != session_generation or previous[5] != binding:
+                    raise ValueError("Conflicting staged operation identity")
+                return self._public_receipt(operation_id, previous)
+            if (
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_mutations WHERE owner=?", (owner,)
+                ).fetchone()[0]
+                >= _MAX_OWNER_RECEIPTS
+            ):
+                raise RuntimeError("Provider operation receipt capacity reached.")
+            digest = hashlib.sha256(("staged-catalog-rejected:" + binding).encode()).hexdigest()
+            row = (
+                session_generation,
+                digest,
+                "rejected",
+                None,
+                "catalog_unavailable",
+                binding,
+                None,
+            )
+            db.execute(
+                "INSERT INTO provider_mutations VALUES (?,?,?,?,?,?,?,?,?)",
+                (owner, operation_id, *row),
+            )
+            return self._public_receipt(operation_id, row)
+
     @staticmethod
     def _public_receipt(operation_id: str, row) -> dict:
         receipt = {"operation_id": operation_id, "status": row[2]}

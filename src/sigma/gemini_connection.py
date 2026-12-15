@@ -1166,17 +1166,27 @@ class GeminiService:
             self._check_live()
             self._pending(stored, pending_id, browser)
             if model_id is not None or thinking_id is not None:
-                models = await self._pending_catalog(account, token, project_id, location)
+                try:
+                    models = await self._pending_catalog(account, token, project_id, location)
+                except GeminiConnectionError as exc:
+                    if exc.code != "catalog_unavailable":
+                        raise
+                    models = []
+                self._check_live()
+                self._pending(stored, pending_id, browser)
                 if not any(
                     model["id"] == model_id
                     and any(effort["id"] == thinking_id for effort in model["efforts"])
                     for model in models
                 ):
-                    raise _fail(
-                        "catalog_unavailable", "Select an available Gemini model and Thinking pair."
-                    )
-                self._check_live()
-                self._pending(stored, pending_id, browser)
+                    # Discovery can change between the read and explicit commit.
+                    # This rejection precedes vault prepare and any payer change.
+                    # Settle the journal using the same session and intent fence.
+                    with commit_fence():
+                        self._pending(stored, pending_id, browser)
+                        return store.reject_staged_catalog(
+                            self._owner_subject, epoch, operation_id, binding
+                        )
             key = next(
                 (
                     identifier
