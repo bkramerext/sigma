@@ -1169,7 +1169,13 @@ class GeminiService:
                 try:
                     models = await self._pending_catalog(account, token, project_id, location)
                 except GeminiConnectionError as exc:
-                    if exc.code != "catalog_unavailable":
+                    # Only failures of the publisher catalog read are safe to
+                    # settle here: no vault prepare or selection write has begun.
+                    if exc.code not in (
+                        "catalog_unavailable",
+                        "response_invalid",
+                        "request_failed",
+                    ):
                         raise
                     models = []
                 self._check_live()

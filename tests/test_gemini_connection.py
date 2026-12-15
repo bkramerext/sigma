@@ -58,6 +58,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.refresh_denied = False
         self.billing_enabled = True
         self.vertex_enabled = True
+        self.publisher_failure: tuple[int, bytes] | None = None
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.google))
         self.addAsyncCleanup(self.client.aclose)
         self.service = g.GeminiService(
@@ -73,6 +74,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.calls.append((request.method, url))
         if url == g.VERTEX_PUBLISHER_MODELS:
             self.assertEqual(request.headers.get("X-Goog-User-Project"), "first-project")
+            if self.publisher_failure is not None:
+                status, body = self.publisher_failure
+                return httpx.Response(status, content=body)
             return httpx.Response(
                 200,
                 json={"publisherModels": [{"name": "publishers/google/models/gemini-3.7-flash"}]},
@@ -300,6 +304,66 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(g.GeminiConnectionError) as error:
             await commit("high")
         self.assertEqual(error.exception.code, "operation_conflict")
+        self.assertEqual(self.revoke_calls, 0)
+
+    async def test_publisher_failure_at_commit_rejects_and_allows_explicit_retry(self):
+        store = ProviderSettings(Path(self.tmp.name) / "publisher.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        secondary = store.selection("sigma-owner-a", slot="secondary")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        epoch = cloud_auth._provider_session_generation(self.browser)
+
+        async def commit(operation):
+            return await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+                model_id="gemini-3.7-flash",
+                thinking_id="low",
+            )
+
+        for failure in ((200, b"not-json"), (400, b'{"error":"private-detail"}'), (503, b"")):
+            with self.subTest(failure=failure[0]):
+                # Discovery was valid; the publisher fails only on explicit commit.
+                self.publisher_failure = None
+                models = await self.service.pending_catalog(
+                    pending, self.browser, "first-project", "global"
+                )
+                self.assertEqual(models[0]["id"], "gemini-3.7-flash")
+                operation = str(uuid4())
+                self.publisher_failure = failure
+                receipt = await commit(operation)
+                self.assertEqual(
+                    receipt,
+                    {
+                        "operation_id": operation,
+                        "status": "rejected",
+                        "error_code": "catalog_unavailable",
+                    },
+                )
+                self.assertEqual(store.operation_status("sigma-owner-a", epoch, operation), receipt)
+                self.assertEqual(store.selection("sigma-owner-a"), initial)
+                self.assertEqual(store.selection("sigma-owner-a", slot="secondary"), secondary)
+                self.assertEqual(self.service.connections(), [])
+                self.assertEqual(self.service.resume(self.browser)["pending_id"], pending)
+                # Even after the catalog recovers, replaying the rejected operation
+                # must not issue another publisher read or apply a selection.
+                self.publisher_failure = None
+                before = list(self.calls)
+                self.assertEqual(await commit(operation), receipt)
+                self.assertEqual(self.calls, before)
+                self.assertEqual(store.selection("sigma-owner-a"), initial)
+
+        receipt = await commit(str(uuid4()))
+        self.assertEqual(receipt["status"], "applied")
+        pair = store.preference("sigma-owner-a", receipt["connection_id"])
+        self.assertEqual((pair.model_id, pair.thinking_id), ("gemini-3.7-flash", "low"))
         self.assertEqual(self.revoke_calls, 0)
 
     async def test_pending_catalog_invalid_and_empty_fail_closed(self):
