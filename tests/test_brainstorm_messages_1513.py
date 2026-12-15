@@ -242,7 +242,11 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         view.project.id,
                         credential["identity"],
                         expected_limits=limits,
-                        session_settings={"brainstorm_mode": True, "supervisor_mode": "none"},
+                        session_settings={
+                            "brainstorm_mode": True,
+                            "supervisor_mode": "none",
+                            "turn_limit": 1,
+                        },
                     )
                     session_id = started["id"]
                     await asyncio.wait_for(entered.wait(), 10)
