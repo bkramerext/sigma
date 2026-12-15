@@ -109,7 +109,10 @@ def test_pro_dispatch_settles_before_accepting_only_attested_output(
         else:
             with pytest.raises(ProjectError, match="reasoning mode could not be confirmed"):
                 await dispatch_openai(
-                    prepared, limits=limits, authority=authority, transport=httpx.MockTransport(send)
+                    prepared,
+                    limits=limits,
+                    authority=authority,
+                    transport=httpx.MockTransport(send),
                 )
 
     asyncio.run(run())
@@ -127,3 +130,76 @@ def test_bound_standard_payload_is_legacy_and_pro_cannot_use_implicit_sponsor() 
     assert openai_reasoning_payload(standard) == {"effort": "medium"}
     with pytest.raises(ValueError, match="Pro reasoning requires"):
         replace(standard, reasoning_mode="pro", openai_mode=None)
+
+
+@pytest.mark.parametrize("status", ["completed", "incomplete"])
+def test_unattested_pro_stream_never_releases_delta_or_partial_output(status: str) -> None:
+    binding = _binding("pro")
+    limits = Limits(30, 4096, 4096, 16)
+    prepared = prepare_openai(
+        binding,
+        {
+            "model": binding.model,
+            "store": False,
+            "reasoning": openai_reasoning_payload(binding),
+            "max_output_tokens": 16,
+            "stream": True,
+            "input": [{"role": "user", "content": "fixture"}],
+        },
+        limits,
+    )
+    authority = _Authority()
+    deltas: list[str] = []
+    terminal = {
+        "id": "response-fixture",
+        "status": status,
+        "model": binding.model,
+        "output": [],
+        "usage": {"input_tokens": 5, "output_tokens": 3},
+        "reasoning": {"mode": "standard"},
+        "incomplete_details": {"reason": "max_output_tokens"},
+    }
+    events = [
+        {
+            "type": "response.created",
+            "sequence_number": 0,
+            "response": {"id": terminal["id"]},
+        },
+        {
+            "type": "response.output_text.delta",
+            "sequence_number": 1,
+            "delta": "unattested fixture text",
+        },
+        {
+            "type": f"response.{status}",
+            "sequence_number": 2,
+            "response": terminal,
+        },
+    ]
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert len(authority.claims) == 1
+        assert request.content == prepared.admission.body
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        )
+
+    async def run() -> None:
+        with pytest.raises(ProjectError, match="reasoning mode could not be confirmed"):
+            await dispatch_openai(
+                prepared,
+                limits=limits,
+                authority=authority,
+                transport=httpx.MockTransport(send),
+                on_text_delta=deltas.append,
+            )
+
+    asyncio.run(run())
+    assert deltas == []
+    assert len(authority.claims) == len(authority.receipts) == 1
+    settled_binding, receipt, settled_claim = authority.receipts[0]
+    assert settled_binding == binding and settled_claim == authority.claims[0][1]
+    assert receipt.state == "terminal"
+    assert receipt.usage.output_tokens == 3

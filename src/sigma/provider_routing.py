@@ -339,8 +339,10 @@ def catalog_dto(
         "selected_model_id": selected_model_id,
         "selected_thinking_id": selected_thinking_id,
     }
-    if selected_model_id is not None and selected_mode_id is not None and any(
-        row["id"] == selected_model_id and row.get("modes") for row in rows
+    if (
+        selected_model_id is not None
+        and selected_mode_id is not None
+        and any(row["id"] == selected_model_id and row.get("modes") for row in rows)
     ):
         # Keep an unavailable saved Pro visible on a verified Standard-only
         # connection; the UI must require an explicit compatible choice.

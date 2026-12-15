@@ -580,7 +580,7 @@ class DualPMTSettingsTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 path = self.path.parent / f"v5-{index}.sqlite"
                 # Construct the previous schema with actual Primary operations,
-                # then remove only the additive v6 columns/table to model v5.
+                # then remove additive v6/v7 columns/tables to model v5.
                 old = ProviderSettings(path, explicit_only=True)
                 old.initialize("owner")
                 args = {
@@ -593,8 +593,10 @@ class DualPMTSettingsTests(unittest.TestCase):
                 identity = old.identity()
                 with sqlite3.connect(path) as db:
                     db.execute(
-                        "INSERT INTO provider_preferences VALUES ('owner','existing',7,'model','high')"
+                        "INSERT INTO provider_preferences (owner,connection_id,revision,model_id,thinking_id) "
+                        "VALUES ('owner','existing',7,'model','high')"
                     )
+                    db.execute("ALTER TABLE provider_preferences DROP COLUMN mode_id")
                     db.execute("DROP TABLE provider_secondary_preferences")
                     db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_requested")
                     db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_last_selected")
@@ -604,12 +606,13 @@ class DualPMTSettingsTests(unittest.TestCase):
                 self.assertEqual(migrated.mutate("owner", "session", "prior", **args), receipt)
                 self.assertEqual(migrated.selection("owner").requested, "existing")
                 self.assertEqual(migrated.preference("owner", "existing").revision, "7")
+                self.assertEqual(migrated.preference("owner", "existing").mode_id, "standard")
                 self.assertIsNone(migrated.selection("owner", slot="secondary").requested)
                 self.assertIsNone(
                     migrated.preference("owner", "existing", slot="secondary").model_id
                 )
                 with sqlite3.connect(path) as db:
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
 
 
 if __name__ == "__main__":

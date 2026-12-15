@@ -22,12 +22,8 @@ class ReasoningModeSettings(unittest.TestCase):
         self.scope = CatalogScope(
             self.owner, self.connection, "openai", "payer", None, None, "generation", "reviewed"
         )
-        self.capability = ReviewedCapability(
-            "gpt-6.1-sol", "Sol", (("high", "High"),), True, True
-        )
-        self.evidence = ModelEvidence(
-            self.scope, self.capability.model_id, True, True, "available"
-        )
+        self.capability = ReviewedCapability("gpt-6.1-sol", "Sol", (("high", "High"),), True, True)
+        self.evidence = ModelEvidence(self.scope, self.capability.model_id, True, True, "available")
         self.store.initialize(self.owner)
         self.select_slot("primary")
         self.select_slot("secondary")
@@ -108,8 +104,11 @@ class ReasoningModeSettings(unittest.TestCase):
         second = self.store.preference(self.owner, self.connection, slot="secondary")
         self.assertEqual((first.mode_id, second.mode_id), ("pro", "standard"))
         rev = self.store.selection(self.owner).revision
-        with self.assertRaises(ValueError), self.store.dispatch_fence(
-            self.owner, self.connection, rev, first.revision, self.capability.model_id, "high"
+        with (
+            self.assertRaises(ValueError),
+            self.store.dispatch_fence(
+                self.owner, self.connection, rev, first.revision, self.capability.model_id, "high"
+            ),
         ):
             self.fail("Standard must not dispatch a saved Pro selection")
         with self.store.dispatch_fence(
@@ -150,9 +149,7 @@ class ReasoningModeSettings(unittest.TestCase):
         # Reconstruct the v6 on-disk shape without changing the old operation
         # receipt, just as an application upgrade encounters it.
         with sqlite3.connect(self.path) as db:
-            before = db.execute(
-                "SELECT * FROM provider_mutations ORDER BY operation_id"
-            ).fetchall()
+            before = db.execute("SELECT * FROM provider_mutations ORDER BY operation_id").fetchall()
             for table in ("provider_preferences", "provider_secondary_preferences"):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN mode_id")
             db.execute("PRAGMA user_version=6")

@@ -98,7 +98,8 @@ class InferenceBinding:
         if self.reasoning_mode == "pro" and (
             self.family != "openai"
             or (self.kind == "chatgpt_sponsored" and self.openai_mode != "api_key")
-            or "pro" not in available_reasoning_modes(
+            or "pro"
+            not in available_reasoning_modes(
                 family=self.family,
                 model=self.model,
                 transport_mode=self.effective_openai_mode(),
