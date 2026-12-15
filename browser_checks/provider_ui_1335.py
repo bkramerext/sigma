@@ -48,6 +48,7 @@ state = {
     "personal_staging_available": False,
     "model_selection_enabled": True,
     "signed_out": False,
+    "secondary": None,
 }
 calls = []
 preferences = {}
@@ -76,6 +77,18 @@ def inventory():
             if state["explicit_selection"]
             else {}
         ),
+        **(
+            {
+                "secondary": {
+                    "configured": True,
+                    "requested_connection_id": state["secondary"],
+                    "effective_connection_id": state["secondary"],
+                    "unavailable_reason": None,
+                }
+            }
+            if state["explicit_selection"] and state.get("secondary")
+            else {}
+        ),
     }
 
 
@@ -94,19 +107,21 @@ def model_catalog(connection_id):
             {"id": "dynamic-a", "label": "Dynamic A"},
             {"id": "dynamic-b", "label": "Dynamic B"},
         ]
+        # Deliberately returned out of cost order; the Model dropdown must
+        # sort by reviewed relative cost rather than backend catalog order.
         models = [
-            {
-                "id": "fixture-gemini-a",
-                "label": "Fixture Gemini A",
-                "availability": "available",
-                "relative_cost": "$",
-                "efforts": efforts,
-            },
             {
                 "id": "fixture-gemini-b",
                 "label": "Fixture Gemini B",
                 "availability": "available",
                 "relative_cost": "$$",
+                "efforts": efforts,
+            },
+            {
+                "id": "fixture-gemini-a",
+                "label": "Fixture Gemini A",
+                "availability": "available",
+                "relative_cost": "$",
                 "efforts": efforts,
             },
             {
@@ -116,7 +131,13 @@ def model_catalog(connection_id):
                 "efforts": efforts,
             },
         ]
-    selected = preferences.get(connection_id, (models[0]["id"], models[0]["efforts"][0]["id"]))
+    selected = preferences.get(
+        connection_id,
+        (
+            "personal-model" if connection_id == personal["connection_id"] else "fixture-gemini-a",
+            models[0]["efforts"][0]["id"],
+        ),
+    )
     return {
         "connection_id": connection_id,
         "revision": str(catalog_revisions.get(connection_id, 0)),
@@ -170,6 +191,22 @@ def provider_api(route):
                 selected=body["connection_id"], mode="explicit", model_selection_enabled=True
             )
         state["revision"] += 1
+        result = inventory()
+    elif path == "providers/swap":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["expected_revision"] == str(state["revision"])
+        assert body["primary_connection_id"] == state["selected"]
+        assert body["secondary_connection_id"] == state["secondary"]
+        assert body["primary_preference_revision"] == str(
+            catalog_revisions.get(state["selected"], 0)
+        )
+        assert body["secondary_preference_revision"] == str(
+            catalog_revisions.get(state["secondary"], 0)
+        )
+        state["selected"], state["secondary"] = state["secondary"], state["selected"]
+        state["revision"] += 1
+        receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
         result = inventory()
     elif path.startswith("providers/"):
         _, connection_id, action = path.split("/")
@@ -443,7 +480,7 @@ with sync_playwright() as playwright:
     # Approved fixed-height centered dialog; the provider row contains
     # the label, compact selector and account action.
     assert bounds and abs(bounds["height"] - 460) < 5, bounds
-    assert abs(bounds["width"] - 520) < 5, bounds
+    assert abs(bounds["width"] - 610) < 5, bounds
     # html reserves a stable scrollbar gutter. Chromium's clientWidth
     # can still include it, while fixed-position elements exclude it.
     # Measure the independent fixed overlay area, including its origin.
@@ -816,9 +853,13 @@ with sync_playwright() as playwright:
     assert count("gemini/confirm") == 0
 
     state["scenario"] = "waiting"
+    # A blocked popup uses a manual fallback; otherwise Connect opens the
+    # chooser itself and must not present a redundant second control.
+    page.evaluate("window.__sigma_originalOpen = window.open; window.open = () => null")
     dialog = open_gemini()
     expect(dialog.get_by_text("Waiting for Google account authorization…")).to_be_visible()
     expect(dialog.get_by_role("link", name="Open Google account chooser")).to_be_visible()
+    page.evaluate("window.open = window.__sigma_originalOpen")
     dialog.get_by_role("button", name="Cancel", exact=True).click()
     expect(dialog).to_have_count(0)
     assert ("gemini/cancel", {"attempt_id": "attempt-3"}) in calls
@@ -902,22 +943,24 @@ with sync_playwright() as playwright:
     expect(model).to_contain_text("Personal model")
     pill.click()
     menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
-    nonselected = page.get_by_role("dialog", name="Disconnect Gemini?")
-    expect(nonselected).to_contain_text("manual-project")
-    nonselected.get_by_role("button", name="Cancel", exact=True).click()
-    expect(nonselected).to_have_count(0)
-    pill.click()
-    menu.get_by_role("option", name="Gemini · manual-project", exact=True).click()
+    expect(page.get_by_role("dialog", name="Disconnect Gemini?")).to_have_count(0)
+    expect(pill).to_be_visible()
+    assert count("gemini/disconnect") == 1
+    assert state["selected"] == personal["connection_id"]
+    # Connection can be established again with the same account/project flow.
+    state["scenario"] = "manual"
+    dialog = open_gemini()
+    dialog.get_by_role("checkbox", name="Enter project ID manually").check()
+    dialog.get_by_role("textbox", name="Google Cloud project ID").fill("manual-project")
+    dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(gemini_pill).to_be_visible()
     expect(model).to_contain_text("Fixture Gemini B")
     gemini_pill.click()
     menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
-    disconnect = page.get_by_role("dialog", name="Disconnect Gemini?")
-    expect(disconnect).to_be_visible()
-    disconnect.get_by_role("button", name="Disconnect", exact=True).click()
+    expect(page.get_by_role("dialog", name="Disconnect Gemini?")).to_have_count(0)
     expect(pill).to_be_visible()
     expect(model).to_contain_text("Personal model")
-    assert count("gemini/disconnect") == 1
+    assert count("gemini/disconnect") == 2
     pill.click()
     menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     sponsor_pill = page.get_by_role("combobox", name="Provider · ChatGPT Sponsored", exact=False)
@@ -1014,13 +1057,44 @@ with sync_playwright() as playwright:
     # immediate selection or two-write Gemini confirmation is permitted.
     state.update(explicit_selection=True, mode="explicit", selected=personal["connection_id"])
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    expect(pill).to_be_visible()
-    pill.click()
+    role_pill = page.get_by_role("combobox", name=re.compile(r"^Primary ·"))
+    expect(role_pill).to_be_visible()
+    role_pill.click(position={"x": 15, "y": 5})
     dialog = page.get_by_role("dialog", name="Model provider")
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     provider = dialog.get_by_role("combobox", name="Provider", exact=True)
     expect(dialog.get_by_role("checkbox", name="Enable model selection")).to_have_count(0)
+    expect(provider).to_have_attribute("data-value", "chatgpt")
+    # Dual PMT roles each have a full two-line pill; the rightmost anchor
+    # is reserved for Secondary while Primary moves to its left.
+    dialog.get_by_role("button", name="Close model provider").click()
+    state["secondary"] = sponsored["connection_id"]
+    state["revision"] += 1
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    primary_pill = page.get_by_role("combobox", name=re.compile(r"^Primary ·"))
+    secondary_pill = page.get_by_role("combobox", name=re.compile(r"^Secondary ·"))
+    expect(primary_pill).to_contain_text("Primary · ChatGPT")
+    expect(secondary_pill).to_contain_text("Secondary · ChatGPT Sponsored")
+    expect(primary_pill).to_contain_text("Personal model · High")
+    bounds = [item.bounding_box() for item in (primary_pill, secondary_pill)]
+    assert all(bounds) and bounds[0]["x"] < bounds[1]["x"], bounds
+    secondary_pill.click(position={"x": 15, "y": 5})
+    expect(dialog.get_by_role("tab", name="Secondary")).to_have_attribute("aria-selected", "true")
+    expect(dialog.get_by_role("combobox", name="Model")).to_be_visible()
+    expect(dialog.get_by_role("combobox", name="Thinking")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_enabled()
+    before_swap = count("providers/swap")
+    dialog.get_by_role("button", name="Swap with Primary").click()
+    expect(primary_pill).to_contain_text("ChatGPT Sponsored")
+    assert count("providers/swap") == before_swap + 1
+    expect(secondary_pill).to_contain_text("ChatGPT")
+    dialog.get_by_role("button", name="Close model provider").click()
+    state.update(secondary=None, selected=personal["connection_id"])
+    state["revision"] += 1
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(secondary_pill).to_have_count(0)
+    role_pill.click(position={"x": 15, "y": 5})
     expect(provider).to_have_attribute("data-value", "chatgpt")
     before = count("providers/select")
     with page.expect_response(
@@ -1038,9 +1112,8 @@ with sync_playwright() as playwright:
     assert count("providers/select") == before + 1
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    browse_pill = page.get_by_role("combobox", name="Provider · No model provider", exact=True)
-    expect(browse_pill).to_be_visible()
-    browse_pill.click()
+    expect(role_pill).to_contain_text("Model unavailable")
+    role_pill.click(position={"x": 15, "y": 5})
     expect(provider).to_have_attribute("data-value", "none")
     with page.expect_response(
         lambda response: (
@@ -1128,8 +1201,8 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    expect(sponsor_pill).to_be_visible()
-    sponsor_pill.click()
+    expect(role_pill).to_be_visible()
+    role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
@@ -1157,13 +1230,25 @@ with sync_playwright() as playwright:
     assert count("providers/select") == before
     assert count("gemini/confirm") == old_confirm
     assert count("gemini/commit-selection") == 1
+    model_picker = dialog.get_by_role("combobox", name="Model", exact=True)
+    thinking_picker = dialog.get_by_role("combobox", name="Thinking", exact=True)
+    expect(model_picker).to_be_visible()
+    expect(thinking_picker).to_be_visible()
+    positions = [item.bounding_box() for item in (model_picker, thinking_picker)]
+    assert all(positions) and positions[0]["y"] == positions[1]["y"], positions
+    model_picker.click()
+    model_list = page.get_by_role("listbox", name="Model", exact=True)
+    model_labels = model_list.get_by_role("option").all_text_contents()
+    assert "Fixture Gemini A" in model_labels[1], model_labels
+    assert "Fixture Gemini B" in model_labels[2], model_labels
+    page.keyboard.press("Escape")
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    expect(gemini_pill).to_be_visible()
+    expect(role_pill).to_be_visible()
     expect(model).to_contain_text("Fixture Gemini")
     # Changing to an already authorized provider applies live. Changing
     # the account preserves the payer until the new grant commits.
-    gemini_pill.click()
+    role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt")
@@ -1176,7 +1261,7 @@ with sync_playwright() as playwright:
     state["personal_staging_available"] = True
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    pill.click()
+    role_pill.click(position={"x": 15, "y": 5})
     dialog.get_by_role("button", name="Change account", exact=True).click()
     expect(dialog.get_by_text("staged-chatgpt@example.invalid", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
@@ -1191,8 +1276,8 @@ with sync_playwright() as playwright:
     state["hosted"] = True
     before_selection = state["selected"]
     page.reload()
-    expect(pill).to_be_visible()
-    pill.click()
+    expect(role_pill).to_be_visible()
+    role_pill.click(position={"x": 15, "y": 5})
     expect(dialog).to_be_visible()
     provider.click()
     expect(options.get_by_role("option", name="Gemini", exact=True)).to_have_count(0)

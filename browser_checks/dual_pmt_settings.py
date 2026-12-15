@@ -11,7 +11,6 @@ from urllib.parse import urlsplit
 from dual_pmt_assertions import (
     SlotPMT,
     assert_full_swap,
-    assert_master_controls,
     assert_secondary_controls,
     assert_slot_edit,
     assert_unchanged,
@@ -91,7 +90,12 @@ def main():
             # Migration: opening the existing single-model state is read-only.
             start = fixture.readback()
             open_dialog()
-            assert_master_controls(primary, secondary, master, enabled=True)
+            expect(primary).to_be_visible()
+            expect(primary).to_be_enabled()
+            expect(secondary).to_be_visible()
+            expect(secondary).to_be_enabled()
+            # The obsolete master checkbox is intentionally gone.
+            expect(master).to_have_count(0)
             visible_pair(start.primary)
             expect(swap_primary).to_be_disabled()
             secondary.click()
@@ -200,20 +204,19 @@ def main():
             # Browse-only keeps both persisted choices but disables Secondary.
             ready_slot(primary, before.primary)
             # The server commits before React publishes the controlled value.
-            master.click()
-            expect(master).not_to_be_checked()
+            select(provider, "none")
+            expect(master).to_have_count(0)
             expect(secondary).to_be_disabled()
             expect(provider).to_have_attribute("data-value", "none")
-            expect(master).to_be_enabled()
             disabled = fixture.readback()
             assert not disabled.enabled
             assert disabled.primary == before.primary and disabled.secondary == before.secondary
             assert fixture.role_connection("primary") is None
             assert fixture.role_connection("secondary") is None
-            master.click()
-            expect(master).to_be_checked()
+            select(provider, "chatgpt_sponsored")
+            expect(master).to_have_count(0)
+            expect(secondary).to_be_enabled()
             visible_pair(before.primary)
-            assert_master_controls(primary, secondary, master, enabled=True)
             assert fixture.readback().secondary == before.secondary
             close_dialog()
 
