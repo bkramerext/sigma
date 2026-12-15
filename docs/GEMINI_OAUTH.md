@@ -90,10 +90,22 @@ No deployment or live authorization was performed in Wave A.
 All selection/status operations use authenticated same-origin POST and
 the existing SIGMA window/session headers. GET connections is read-only.
 POST /api/ai/gemini/start uses an empty JSON object body and returns
-authorization_url and attempt_id.
+authorization_url and attempt_id, or an owned, still-valid pending_id and
+account_label for a staged grant. A busy start is never automatically resent.
+POST resume is an idempotent, browser-bound recovery read; it returns an owned
+staged grant or a specific recovery error, without opening new consent.
 POST status returns authorizing/project_selection/denied/failed/expired;
 project_selection includes pending_id and account_label. POST projects
 returns projects, discovery_status, manual_allowed, confirmation_required.
+POST catalog requires pending_id, project_id, location. It verifies the staged
+project and returns only the intersection of live publisher metadata with
+reviewed exact model/Thinking capabilities. Publisher metadata is scoped with
+X-Goog-User-Project to that verified project; no generation request is made.
+It is selectable catalog evidence, not proof of generation entitlement.
+The registered dialog requires an explicit compatible pair before committing.
+POST commit-selection requires model_id and thinking_id, rechecks the live
+catalog and commits the pair and slot selection in the same CAS transaction.
+Its durable receipt fingerprint includes both fields.
 POST verify requires pending_id, project_id, location. It validates the staged
 account/project without confirming a connection or mutating the provider
 selection; the response echoes project_id and location and returns IAM/API/
@@ -106,7 +118,11 @@ accepts exactly one attempt_id or pending_id. POST disconnect accepts
 connection_id. GET connections returns public metadata only.
 Use the existing session header on the initiating window; callback reads
 the original window's scoped cookies. Polling can temporarily return 409
-while an authorization operation holds the per-owner lock.
+while an authorization operation holds the per-owner lock. Only proven 409
+busy responses on idempotent status/discovery/verification/catalog/recovery
+reads receive bounded abortable backoff (six attempts, at most about seven
+seconds of backoff). Other conflicts are surfaced without retry. Mutations,
+consent, commit and inference are never retried by this recovery helper.
 
 Project search uses Resource Manager v3 projects:search, bounded pagination
 and manual entry when listing is unavailable. Confirmation checks

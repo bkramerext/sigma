@@ -466,8 +466,10 @@ class ProviderSettings:
                 if current.revision == "0" or current.revision != expected_revision:
                     error = "stale_revision"
                 elif (
-                    model_id is not None
-                    or thinking_id is not None
+                    (
+                        (model_id is not None or thinking_id is not None)
+                        and (staged_binding is None or model_id is None or thinking_id is None)
+                    )
                     or (not model_selection_enabled and connection_id is not None)
                     or (
                         slot == "secondary"
@@ -564,6 +566,15 @@ class ProviderSettings:
                             "UPDATE provider_selection SET revision=revision+1 WHERE owner=?",
                             (owner,),
                         )
+            if (
+                error is None
+                and action == "select"
+                and staged_binding is not None
+                and model_id is not None
+                and thinking_id is not None
+            ):
+                assert connection_id is not None
+                self._save_preference(db, owner, connection_id, model_id, thinking_id, slot)
             status = "rejected" if error is not None else "applied"
             staged_connection = connection_id if staged_binding is not None else None
             row = (

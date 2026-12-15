@@ -331,6 +331,16 @@ def provider_api(route):
                 "inference": "unverified",
             },
         }
+    elif path == "gemini/catalog":
+        result = {
+            "project_id": body["project_id"],
+            "location": "global",
+            "models": [
+                model
+                for model in model_catalog("gemini-fixture")["models"]
+                if model["availability"] == "available"
+            ],
+        }
     elif path == "gemini/commit-selection":
         assert state["explicit_selection"]
         operation_id = body["operation_id"]
@@ -1218,12 +1228,16 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_disabled()
     field = dialog.get_by_role("textbox", name="Google Cloud project ID")
     field.fill("denied-project")
-    expect(dialog.get_by_role("alert")).to_contain_text("Project access could not be verified")
+    expect(dialog.get_by_role("alert")).to_contain_text("Project verification failed")
     assert count("gemini/commit-selection") == 0
     assert inventory()["effective_connection_id"] == sponsored["connection_id"]
     before = count("providers/select")
     old_confirm = count("gemini/confirm")
     field.fill("manual-project")
+    dialog.get_by_role("combobox", name="Gemini Model", exact=True).click()
+    page.get_by_role("option", name="Fixture Gemini A", exact=True).click()
+    dialog.get_by_role("combobox", name="Gemini Thinking", exact=True).click()
+    page.get_by_role("option", name="Dynamic A", exact=True).click()
     expect(dialog.get_by_text(re.compile("Google Cloud project: manual-project"))).to_be_visible()
     expect(dialog).to_be_visible()
     assert state["selected"] == "gemini-fixture" and state["model_selection_enabled"]

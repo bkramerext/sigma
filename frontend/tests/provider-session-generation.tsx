@@ -192,7 +192,7 @@ async function run() {
     connections: [{ ...reconnected.connections[0], availability: 'unavailable' as const }] };
   const mutate = (action: (signal: AbortSignal) => Promise<unknown>) =>
     context().mutate(action).then(() => 'resolved', () => 'rejected');
-  const reconnect = mutate(signal => context().transport.commitGemini!('verified-pending', 'fixture-project', 'same-revision', signal));
+  const reconnect = mutate(signal => context().transport.commitGemini!('verified-pending', 'fixture-project', 'same-revision', signal, 'primary', {model_id: 'fixture-a', thinking_id: 'high'}));
   const reconnectPost = await next('/api/ai/gemini/commit-selection', 'POST');
   const reconnectId = operationId(reconnectPost, d);
   assert(reconnectPost.body.expected_revision === 'same-revision', 'Reconnect lost selection revision');
@@ -310,6 +310,7 @@ async function run() {
     projects: [{ project_id: 'fixture-project', display_name: 'Fixture project' }] });
   (await next('/api/ai/gemini/verify', 'POST')).respond({ project_id: 'fixture-project', location: 'global',
     validation: { iam: 'verified', inference: 'unverified', vertex_api: 'enabled', billing: 'unknown' } });
+  (await next('/api/ai/gemini/catalog', 'POST')).respond({project_id: 'fixture-project', location: 'global', models: dialogCatalog.models});
   const confirmed = await next('/api/ai/gemini/commit-selection', 'POST');
   assert(confirmed.body.expected_revision === 'inventory-r3' && confirmed.body.pending_id === 'fixture-pending', 'Reconnect lost revision or identity');
   const confirmedId = operationId(confirmed, d);
