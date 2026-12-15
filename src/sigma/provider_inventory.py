@@ -161,9 +161,7 @@ def _gemini_rows_locked(
             account["generation"],
             _VERTEX_REVISION,
         )
-        rows.append(
-            DiscoveredConnection(option, scope, bool(account.get("verification_pending")))
-        )
+        rows.append(DiscoveredConnection(option, scope, bool(account.get("verification_pending"))))
     return tuple(rows)
 
 
@@ -758,12 +756,9 @@ def make_snapshot_fence(
                 verified_catalog,
                 transport_mode if current is not None and current.scope is not None else None,
                 catalog_current=catalog_current if catalog_scope is not None else None,
-                inventory_complete=complete and not any(
-                    row.verification_pending for row in discovered
-                ),
-                connection_scopes=tuple(
-                    row.scope for row in discovered if row.scope is not None
-                ),
+                inventory_complete=complete
+                and not any(row.verification_pending for row in discovered),
+                connection_scopes=tuple(row.scope for row in discovered if row.scope is not None),
             )
 
         if selected is None:

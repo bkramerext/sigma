@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from sigma import cloud_auth
+from sigma.provider_pmt import PMTSlot
 from sigma.provider_router import (
     ProviderSnapshot,
     VerifiedSession,
@@ -226,7 +227,7 @@ class RouterTests(unittest.TestCase):
             )
         original = self.store.preference
 
-        def change_after_read(owner, connection_id, *, slot="primary"):
+        def change_after_read(owner, connection_id, *, slot: PMTSlot = "primary"):
             pref = original(owner, connection_id, slot=slot)
             if slot == "secondary" and pref.revision == "1":
                 with self.store._write() as db:
@@ -241,7 +242,9 @@ class RouterTests(unittest.TestCase):
             self.assertEqual(self.client.get(self.prefix).status_code, 200)
         self.assertEqual(self.store.selection(self.owner).requested, "sponsor")
         self.assertEqual(self.store.selection(self.owner).revision, "1")
-        self.assertEqual(self.store.preference(self.owner, "gemini", slot="secondary").revision, "2")
+        self.assertEqual(
+            self.store.preference(self.owner, "gemini", slot="secondary").revision, "2"
+        )
 
     def test_inventory_does_not_promote_unverified_secondary(self):
         self.store.initialize(self.owner)

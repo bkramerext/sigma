@@ -500,7 +500,11 @@ def make_provider_router(
                     None,
                 ),
                 next(
-                    (row for row in snapshot.connection_scopes if row.connection_id == connection_id),
+                    (
+                        row
+                        for row in snapshot.connection_scopes
+                        if row.connection_id == connection_id
+                    ),
                     None,
                 ),
             )
@@ -565,9 +569,7 @@ def make_provider_router(
                     return "unusable" if evidence.health == "unavailable" else "unknown"
             # An empty or wholly unverified discovery is not a negative result.
             return (
-                "unusable"
-                if any(row["availability"] == "available" for row in rows)
-                else "unknown"
+                "unusable" if any(row["availability"] == "available" for row in rows) else "unknown"
             )
 
         async with request_snapshot(session, None) as snapshot:
