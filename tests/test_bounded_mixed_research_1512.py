@@ -45,11 +45,13 @@ def test_mixed_roles_use_actual_payer_without_native_bound_source(tmp_path: Path
         slot="secondary",
     )
 
+    selected_at_dispatch = {"primary": primary, "secondary": secondary}
+
     async def selection(*_args, slot="primary"):
-        return primary if slot == "primary" else secondary
+        return selected_at_dispatch[slot]
 
     async def registered_route(request: AttemptRequest, **_kwargs):
-        return AdmittedRoute(binding_for(browser, secondary, request), Mock())
+        return AdmittedRoute(binding_for(browser, selected_at_dispatch[request.slot], request), Mock())
 
     resolver = Mock(spec=RouteResolver)
     resolver.route = AsyncMock(side_effect=registered_route)
@@ -72,6 +74,25 @@ def test_mixed_roles_use_actual_payer_without_native_bound_source(tmp_path: Path
         assert not second.native_allowance
         assert second.binding.funding == "google_project"
         assert first.binding.operation_id == second.binding.operation_id == "run"
+        # Resolve a later investigator against its *current* configured Primary.
+        # The original native attempt must retain its immutable Personal binding.
+        selected_at_dispatch["primary"] = SelectedProvider(
+            "vertex",
+            "gemini",
+            "vertex",
+            "gemini-new-primary",
+            "medium",
+            CatalogScope("owner", "vertex", "vertex", "principal", "billing", "global", "1", "1"),
+            transport_mode="gemini",
+        )
+        third = await resolve(RoleIdentity("path", "project", "run", "s", "investigator", 2, "c"))
+        assert not third.native_allowance
+        assert third.binding.model == "gemini-new-primary"
+        assert third.binding.funding == "google_project"
+        assert third.binding.operation_id == first.binding.operation_id == "run"
+        assert first.binding.model == "gpt-primary"
+        assert first.binding.funding == "personal"
+        selected_at_dispatch["primary"] = primary
         payload = {
             "model": first.binding.model,
             "reasoning": {"effort": first.binding.effort},
