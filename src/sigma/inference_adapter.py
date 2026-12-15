@@ -290,6 +290,9 @@ class AttemptReceipt:
     state: Literal["terminal", "unknown"]
     usage: UsageObservation = UNKNOWN_USAGE
     http_status: int | None = None
+    # Authenticated physical response evidence, not the requested binding.
+    # Absent for legacy/Standard, unverified and uncertain attempts.
+    observed_effective_mode: Literal["pro"] | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -750,8 +753,21 @@ async def dispatch_openai(
                 and raw.get("model") == binding.model
             )
             terminal_reason = status if terminal else None
+            observed_effective_mode: Literal["pro"] | None = None
+            if (
+                terminal
+                and status == "completed"
+                and receipt.http_status == 200
+                and mode == "api_key"
+                and binding.reasoning_mode == "pro"
+                and _mapping(raw.get("reasoning")).get("mode") == "pro"
+            ):
+                observed_effective_mode = "pro"
             receipt = AttemptReceipt(
-                "terminal" if terminal else "unknown", openai_usage(raw), receipt.http_status
+                "terminal" if terminal else "unknown",
+                openai_usage(raw),
+                receipt.http_status,
+                observed_effective_mode,
             )
     finally:
         if admission_started:
@@ -776,11 +792,12 @@ async def dispatch_openai(
     # No Pro partial output or success may escape without an authenticated
     # terminal response confirming the requested mode. Accounting above still
     # settles every actual attempt, including a missing/mismatched attestation.
-    if binding.reasoning_mode == "pro" and receipt.state == "terminal":
-        try:
-            assert_effective_reasoning_mode(binding.reasoning_mode, raw)
-        except ValueError as exc:
-            raise ProjectError("Provider reasoning mode could not be confirmed.") from exc
+    if (
+        binding.reasoning_mode == "pro"
+        and receipt.state == "terminal"
+        and receipt.observed_effective_mode != "pro"
+    ):
+        raise ProjectError("Provider reasoning mode could not be confirmed.")
     if receipt.state == "terminal" and raw.get("status") == "incomplete":
         details = _mapping(raw.get("incomplete_details"))
         reason = details.get("reason")
