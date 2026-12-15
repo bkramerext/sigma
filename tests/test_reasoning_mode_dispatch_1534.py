@@ -254,9 +254,53 @@ def test_registered_paper_freezes_mode_without_mutating_semantic_payload(
     result = asyncio.run(paper_inference.dispatch(route, payload, Draft, 30, 4096))
     assert isinstance(result.value, Draft)
     assert result.value.answer == "fixture"
+    assert result.attempt is not None
+    metadata = result.attempt.metadata()
+    assert paper_inference.valid_attempt_metadata(metadata)
+    if mode == "pro":
+        assert metadata["reasoning_mode"] == "pro"
+    else:
+        assert "reasoning_mode" not in metadata
     assert payload["reasoning"] == {"effort": binding.effort}
     assert len(sends) == len(authority.claims) == len(authority.receipts) == 1
     wire, claim = authority.claims[0]
     assert wire.body_sha256 == hashlib.sha256(sends[0]).hexdigest()
     assert authority.receipts[0][0] == binding
     assert authority.receipts[0][2] == claim
+
+
+def test_paper_provenance_preserves_historical_shapes_and_rejects_unconfirmed_pro() -> None:
+    standard = _binding("standard")
+    historical = {
+        "provider": "openai",
+        "model": standard.model,
+        "effort": standard.effort,
+        "attempt_id": standard.attempt_id,
+    }
+    assert paper_inference.valid_attempt_metadata(historical)
+    attributed = paper_inference.PaperAttempt.from_binding(standard).metadata()
+    assert paper_inference.valid_attempt_metadata(attributed)
+    assert "reasoning_mode" not in attributed
+
+    pro = _binding("pro")
+    with pytest.raises(ProjectError, match="settled completed response"):
+        paper_inference.PaperAttempt.from_binding(pro)
+    completed = {
+        "status": "completed",
+        "model": pro.model,
+        "reasoning": {"mode": "pro"},
+    }
+    unknown = AttemptReceipt("unknown")
+    with pytest.raises(ProjectError, match="settled completed response"):
+        paper_inference.PaperAttempt.from_binding(
+            pro, unknown.usage, receipt=unknown, response=completed
+        )
+    terminal = AttemptReceipt("terminal")
+    with pytest.raises(ProjectError, match="confirmed reasoning mode"):
+        paper_inference.PaperAttempt.from_binding(
+            pro, terminal.usage, receipt=terminal, response={**completed, "reasoning": {}}
+        )
+    assert not paper_inference.valid_attempt_metadata({**historical, "reasoning_mode": "pro"})
+    assert not paper_inference.valid_attempt_metadata(
+        {**attributed, "funding": "personal", "reasoning_mode": "pro"}
+    )
