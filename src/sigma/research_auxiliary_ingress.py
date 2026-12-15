@@ -18,6 +18,7 @@ from sigma.inference_adapter import (
     InferenceObservation,
     WireAdmission,
     dispatch_openai,
+    openai_reasoning_payload,
     prepare_openai,
 )
 from sigma.inference_vertex import dispatch_vertex_raw
@@ -121,7 +122,7 @@ async def dispatch_auxiliary(
         payload = {
             **semantic,
             "model": binding.model,
-            "reasoning": {"effort": binding.effort},
+            "reasoning": openai_reasoning_payload(binding),
             "store": False,
             **({} if route.native_allowance else {"max_output_tokens": limits.output_tokens}),
         }
