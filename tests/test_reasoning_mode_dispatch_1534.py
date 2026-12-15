@@ -7,7 +7,9 @@ from dataclasses import replace
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
+from sigma import paper_inference
 from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
@@ -203,3 +205,58 @@ def test_unattested_pro_stream_never_releases_delta_or_partial_output(status: st
     assert settled_binding == binding and settled_claim == authority.claims[0][1]
     assert receipt.state == "terminal"
     assert receipt.usage.output_tokens == 3
+
+
+@pytest.mark.parametrize("mode", ["standard", "pro"])
+def test_registered_paper_freezes_mode_without_mutating_semantic_payload(
+    mode: ReasoningMode,
+) -> None:
+    binding = _binding(mode)
+    authority = _Authority()
+    sends: list[bytes] = []
+
+    class Draft(BaseModel):
+        answer: str
+
+    payload = {
+        "model": binding.model,
+        "store": False,
+        "reasoning": {"effort": binding.effort},
+        "max_output_tokens": 16,
+        "instructions": "fixture",
+        "input": "fixture",
+        "text": {"format": {"type": "json_schema", "schema": Draft.model_json_schema()}},
+    }
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert len(authority.claims) == 1
+        assert json.loads(request.content)["reasoning"] == openai_reasoning_payload(binding)
+        sends.append(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "model": binding.model,
+                "reasoning": {"mode": mode},
+                "usage": {"input_tokens": 5, "output_tokens": 3},
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": '{"answer":"fixture"}'}],
+                    }
+                ],
+            },
+        )
+
+    route = paper_inference.PaperRoute(
+        binding, authority, openai_transport=httpx.MockTransport(send)
+    )
+    result = asyncio.run(paper_inference.dispatch(route, payload, Draft, 30, 4096))
+    assert isinstance(result.value, Draft)
+    assert result.value.answer == "fixture"
+    assert payload["reasoning"] == {"effort": binding.effort}
+    assert len(sends) == len(authority.claims) == len(authority.receipts) == 1
+    wire, claim = authority.claims[0]
+    assert wire.body_sha256 == hashlib.sha256(sends[0]).hexdigest()
+    assert authority.receipts[0][0] == binding
+    assert authority.receipts[0][2] == claim

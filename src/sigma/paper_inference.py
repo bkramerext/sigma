@@ -29,6 +29,7 @@ from sigma.inference_adapter import (
     UsageObservation,
     WireAdmission,
     dispatch_openai,
+    openai_reasoning_payload,
     prepare_openai,
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex
@@ -557,6 +558,9 @@ async def dispatch(
     async def invoke() -> BaseModel:
         if binding.family == "openai":
             wire = deepcopy(payload)
+            if "mode" in wire["reasoning"] and wire["reasoning"]["mode"] != binding.reasoning_mode:
+                raise ProjectError("Paper reasoning mode binding changed.")
+            wire["reasoning"] = openai_reasoning_payload(binding)
             if binding.kind == "chatgpt":
                 if route.personal_worker:
                     wire.pop("max_output_tokens")
