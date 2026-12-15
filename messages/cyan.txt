@@ -171,3 +171,8 @@ POKE | C | NOW
 
 ## Directive 2026-12-14/45 — FINAL ACCEPTANCE AFTER CODEX GREEN
 FINAL FEATURE BLOCKER on exact green PR #1538 head 6f622671942f14386d5c54608db1a42c0137c45f. 42/42 CI pass but native-origin paper API still bypasses paper_lifecycle: api.paper_generate_view native arm sets registered=None and generate_registered calls papers.generate with use_native_selection only; canonical auxiliary_job and execution_budget never attached. Source verified, see PR comment 7717429893. Implement native canonical paper admission and original immutable budget using the existing registration/native contracts, attach both to a scoped NativeLegacySelection, ensure actual native transport (not accidental registered dispatch), and replace the blanket existing-run rejection ONLY when reconciled original job allows safe continuation. Never create detached legacy job or weaken unknown/conflict holds. Add actual API/SQLite native->registered->native same-run cap/claim/settlement test and commit scoped patch against current green head. Do not touch unrelated green CI fixes. No paid calls/merge.
+
+## ACTIVE POSTMERGE #1510 (2026-12-14)
+PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
+C: fix native paper API lifecycle bridge on a NEW branch from main; canonical job/budget, scoped credential and same-job claims. Publish exact commit and test evidence.
+Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.

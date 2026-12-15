@@ -202,3 +202,8 @@ POKE | G | NOW
 
 ## Directive 2026-12-14/54 — FINAL ACCEPTANCE AFTER CODEX GREEN
 PR #1538 exact green head 6f622671942f14386d5c54608db1a42c0137c45f has 42/42 success, is DRAFT and mergeable. Freeze green stabilization. Coordinator's documented acceptance blocker PR comment 7717429893: native paper generation API still bypasses canonical paper_lifecycle job/budget, so no proven native-origin cross-transport continuity. C owns one narrow API bridge and real SQLite test; M owns independent end-to-end paper acceptance once C patch lands. Integrate only those focused patches with expected-head checks, preserve Codex changes, run exact-head CI and targeted native->registered->native receipts tests. Then independent authorization/Brainstorm/UI acceptance using already-existing tests; do not demand new audit loops. Once evidence is green, update PR description/mark ready and ask operator for merge approval. Keep separate #1495 live-provider validation outside #1510; no paid calls or main merge without authorization.
+
+## ACTIVE POSTMERGE #1510 (2026-12-14)
+PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
+G: own ONE follow-up integration PR from merged main. Collect C/M/B/R/Y results and exact-head CI; do not wait to begin integration planning.
+Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.

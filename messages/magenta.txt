@@ -182,3 +182,8 @@ POKE | M | NOW
 
 ## Directive 2026-12-14/49 — FINAL ACCEPTANCE AFTER CODEX GREEN
 Codex stabilized exact PR head 6f622671942f14386d5c54608db1a42c0137c45f (42/42 checks). M contract adapter integrated. C is sole owner of remaining native-origin API paper_lifecycle bridge, PR comment 7717429893. PARK until C publishes bridge; then independently implement/test realistic paper API/SQLite native->registered->native same-run continuation, receipts and unknown holds + no replay of accepted work. Report exact evidence to G; don't re-audit or change C api.py. No paid calls/merge.
+
+## ACTIVE POSTMERGE #1510 (2026-12-14)
+PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
+M: start an independent API/SQLite native-to-registered-to-native same-run regression NOW on a NEW branch; the initial failing test is useful and need not wait for C.
+Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.

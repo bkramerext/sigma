@@ -192,3 +192,8 @@ POKE | R | NOW
 ## Directive 2026-12-14/49 — FINISH #1538
 Current PR head 9ff1b0954c7064b4cd1a378c8798cf03f83318c1. Ruff failure still present in prior 7093 head (15 lint/23 format). Inspect CURRENT run 49407908750 when complete and make disjoint Ruff corrections only, avoid C api/provider/native paper and M papers. Coordinate exact diagnostic-to-owner ledger with G. If no disjoint fixes, park with evidence. Do not run broad autoformatter on other workers' files.
 POKE | R | NOW
+
+## ACTIVE POSTMERGE #1510 (2026-12-14)
+PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
+R: confirm session PMT portability tests and historical fail-closed semantics; report concrete gaps or PASS with evidence.
+Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.
