@@ -354,9 +354,7 @@ class NativeClaimsTests(unittest.TestCase):
             # $0.02 native + $0.10 Google + $0.10 new native > original $0.20.
             # The local sponsor projection alone would incorrectly admit it.
             with self.assertRaisesRegex(ProjectError, "Original paper all-provider cost ceiling"):
-                reserve_native_auxiliary_attempt(
-                    self.live, self.selected, job, budget, payload, 50
-                )
+                reserve_native_auxiliary_attempt(self.live, self.selected, job, budget, payload, 50)
             self.assertEqual(self.calls(), before)
 
     def test_sponsored_unknown_hold_dedupe_and_exact_settlement(self):
