@@ -133,8 +133,10 @@ def test_pro_mode_wire_requires_explicit_mode_and_different_native_scope():
         "input": [{"role": "user", "content": "test"}],
     }
     limits = Limits(
-        timeout_seconds=30, max_request_bytes=4096,
-        max_response_bytes=4096, output_tokens=16,
+        timeout_seconds=30,
+        max_request_bytes=4096,
+        max_response_bytes=4096,
+        output_tokens=16,
     )
     prepared = prepare_openai(pro, payload, limits)
     assert b'"mode":"pro"' in prepared.admission.body

@@ -540,9 +540,8 @@ def prepare_openai(
     reasoning = _mapping(payload.get("reasoning"))
     if reasoning.get("effort") != binding.effort:
         raise ProjectError("Inference thinking binding changed.")
-    if (
-        (binding.reasoning_mode == "pro" and reasoning.get("mode") != "pro")
-        or ("mode" in reasoning and reasoning.get("mode") != binding.reasoning_mode)
+    if (binding.reasoning_mode == "pro" and reasoning.get("mode") != "pro") or (
+        "mode" in reasoning and reasoning.get("mode") != binding.reasoning_mode
     ):
         raise ProjectError("Inference reasoning mode binding changed.")
     if payload.get("store") is not False:
