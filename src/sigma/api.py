@@ -2413,8 +2413,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             if native is not None:
                 scoped = replace(
                     native,
-                    auxiliary_job=getattr(resolver, "auxiliary_job"),
-                    execution_budget=getattr(resolver, "execution_budget"),
+                    auxiliary_job=cast(Any, resolver).auxiliary_job,
+                    execution_budget=cast(Any, resolver).execution_budget,
                 )
                 with use_native_selection(scoped):
                     return await papers.generate(*args, **kwargs)
