@@ -123,7 +123,18 @@
   justify-content: flex-start;
   text-align: left;
 }
-.provider-role-pill-bottom { grid-row: 2; }
+/* A faint divider separates the provider/settings hit area above from
+   Model/Thinking rotation below. Keep its full width fixed across cycles. */
+.provider-role-pill-bottom {
+  grid-row: 2;
+  box-sizing: border-box;
+  justify-self: stretch;
+  width: 100%;
+  padding-top: 3px;
+  margin-top: 2px;
+  border-top: 1px solid rgba(221, 175, 128, .24);
+  text-align: center;
+}
 .provider-role-pill-width-reserve {
   display: grid;
   grid-column: 1;
