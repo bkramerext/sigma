@@ -38,6 +38,7 @@ _AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
 _JWKS = "https://www.googleapis.com/oauth2/v3/certs"
 _USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
+VERTEX_PUBLISHER_MODELS = "https://aiplatform.googleapis.com/v1beta1/publishers/google/models"
 _RESOURCE = "https://cloudresourcemanager.googleapis.com/v3"
 _CLOUD_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 _PERMISSIONS = {"aiplatform.endpoints.predict", "serviceusage.services.use"}
@@ -79,6 +80,8 @@ def _google_stage(url: str, data: dict[str, str] | None) -> str:
         )
     if url == _JWKS:
         return "identity signing keys"
+    if url == VERTEX_PUBLISHER_MODELS:
+        return "Vertex model catalog"
     if url == _USERINFO:
         return "Google account identity"
     if url == _RESOURCE + "/projects:search":
@@ -371,10 +374,20 @@ class GeminiService:
         data: dict[str, str] | None = None,
         body: dict[str, Any] | None = None,
         optional: bool = False,
+        catalog_project: str | None = None,
     ) -> dict[str, Any] | None:
         headers = {"Accept-Encoding": "identity"}
         if token:
             headers["Authorization"] = "Bearer " + token
+        if catalog_project is not None:
+            if (
+                method != "GET"
+                or url != VERTEX_PUBLISHER_MODELS
+                or not token
+                or not _PROJECT.fullmatch(catalog_project)
+            ):
+                raise _fail("selection_invalid", "Invalid catalog project scope.")
+            headers["X-Goog-User-Project"] = catalog_project
         try:
             async with (
                 asyncio.timeout(20),
@@ -432,6 +445,20 @@ class GeminiService:
         except (ValueError, TypeError, UnicodeError):
             raise _fail("response_invalid", "Google Cloud returned an invalid response.") from None
         return value
+
+    def resume(self, browser_binding: str) -> dict[str, str]:
+        """Read an owned staged grant after an ambiguous/busy start, without consent."""
+        browser = self._browser(browser_binding)
+        with self._locked():
+            stored = self._read()
+            pending = stored.get("pending")
+            if pending and pending["expires_at"] > time.time():
+                self._pending(stored, pending["id"], browser)
+                return {"pending_id": pending["id"], "account_label": pending["account"]["email"]}
+            raise _fail(
+                "confirmation_pending",
+                "No resumable grant. Return to the original authorization window or select Connect again.",
+            )
 
     async def begin(self, browser_binding: str) -> dict[str, str]:
         browser = self._browser(browser_binding)
@@ -911,6 +938,66 @@ class GeminiService:
             stored = self._read()
             return [self._public(stored, key) for key in sorted(stored["connections"])]
 
+    async def _pending_catalog(
+        self, account: dict[str, Any], token: str, project: str, location: str
+    ) -> list[dict[str, Any]]:
+        # The shared catalog parser intersects live publisher metadata with
+        # reviewed exact model/Thinking capabilities. This is not generation proof.
+        from sigma.provider_inventory import _VERTEX_REVISION, _vertex_catalog_rows
+        from sigma.provider_routing import CatalogScope
+
+        scope = CatalogScope(
+            self._owner_subject,
+            "pending-catalog",
+            "vertex",
+            account["subject"],
+            project,
+            location,
+            account["generation"],
+            _VERTEX_REVISION,
+        )
+        access = GeminiAccess(
+            "pending-catalog",
+            account["generation"],
+            account["subject"],
+            project,
+            location,
+            token,
+            account["expires_at"],
+        )
+        try:
+            rows = await _vertex_catalog_rows(scope, self, access)
+        except ValueError:
+            raise _fail(
+                "catalog_unavailable",
+                "Google returned an invalid or unavailable Gemini model catalog.",
+            ) from None
+        return [
+            {
+                "id": capability.model_id,
+                "label": capability.label,
+                "efforts": [{"id": effort, "label": label} for effort, label in capability.efforts],
+            }
+            for capability, evidence in rows
+            if evidence.advertised and evidence.health == "available"
+        ]
+
+    async def pending_catalog(
+        self, pending_id: str, browser_binding: str, project_id: str, location: str
+    ) -> list[dict[str, Any]]:
+        if not _PROJECT.fullmatch(project_id) or location != "global":
+            raise _fail("selection_invalid", "Enter a valid project and supported location.")
+        browser = self._browser(browser_binding)
+        with self._locked():
+            stored = self._read()
+            pending = self._pending(stored, pending_id, browser)
+            token = await self._access_token(stored, pending["account"])
+            await self._validate_project(token, project_id)
+            models = await self._pending_catalog(pending["account"], token, project_id, location)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            return models
+
     async def verify_pending_project(
         self, pending_id: str, browser_binding: str, project_id: str, location: str
     ) -> dict[str, str]:
@@ -1025,6 +1112,8 @@ class GeminiService:
         commit_fence: Callable[[], AbstractContextManager[None]],
         selection_store: ProviderSettings | None = None,
         slot: PMTSlot = "primary",
+        model_id: str | None = None,
+        thinking_id: str | None = None,
     ) -> dict[str, Any]:
         """Commit staged credentials and explicit selection via a recoverable prepare.
 
@@ -1044,7 +1133,9 @@ class GeminiService:
             raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
         browser = self._browser(browser_binding)
         epoch = cloud_auth._provider_session_generation(browser_binding)
-        intent = [pending_id, project_id, location, expected_revision]
+        intent: list[str | None] = [pending_id, project_id, location, expected_revision]
+        if model_id is not None or thinking_id is not None:
+            intent.extend(("model", model_id, "thinking", thinking_id))
         if slot != "primary":
             intent.extend(("slot", slot))
         binding = _digest(json.dumps(intent, separators=(",", ":")))
@@ -1074,6 +1165,34 @@ class GeminiService:
             validation = await self._validate_project(token, project_id)
             self._check_live()
             self._pending(stored, pending_id, browser)
+            if model_id is not None or thinking_id is not None:
+                try:
+                    models = await self._pending_catalog(account, token, project_id, location)
+                except GeminiConnectionError as exc:
+                    # Only failures of the publisher catalog read are safe to
+                    # settle here: no vault prepare or selection write has begun.
+                    if exc.code not in (
+                        "catalog_unavailable",
+                        "response_invalid",
+                        "request_failed",
+                    ):
+                        raise
+                    models = []
+                self._check_live()
+                self._pending(stored, pending_id, browser)
+                if not any(
+                    model["id"] == model_id
+                    and any(effort["id"] == thinking_id for effort in model["efforts"])
+                    for model in models
+                ):
+                    # Discovery can change between the read and explicit commit.
+                    # This rejection precedes vault prepare and any payer change.
+                    # Settle the journal using the same session and intent fence.
+                    with commit_fence():
+                        self._pending(stored, pending_id, browser)
+                        return store.reject_staged_catalog(
+                            self._owner_subject, epoch, operation_id, binding
+                        )
             key = next(
                 (
                     identifier
@@ -1117,6 +1236,8 @@ class GeminiService:
                     verified_connections={key: "gemini"},
                     staged_binding=binding,
                     slot=slot,
+                    model_id=model_id,
+                    thinking_id=thinking_id,
                 )
             self._recover_selection(stored)
             return receipt
