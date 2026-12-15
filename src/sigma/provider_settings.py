@@ -617,6 +617,85 @@ class ProviderSettings:
             )
             return self._public_receipt(operation_id, row)
 
+    def promote_secondary(
+        self,
+        owner: str,
+        *,
+        expected_revision: str,
+        expected_primary_id: str | None,
+        primary_preference_revision: str,
+        secondary_connection_id: str,
+        secondary_preference_revision: str,
+        verified_kind: Kind,
+        verified_mode: ReasoningMode,
+    ) -> bool:
+        """Atomically move a verified Secondary PMT into an unusable Primary.
+
+        The caller verifies the old Primary is unusable and independently
+        attests the exact Secondary model/Thinking/Mode and connection authorization.
+        CAS prevents overwriting concurrent owner changes or model rotations.
+        """
+        for value in (
+            owner,
+            expected_revision,
+            primary_preference_revision,
+            secondary_connection_id,
+            secondary_preference_revision,
+        ):
+            _identifier(value)
+        if expected_primary_id is not None:
+            _identifier(expected_primary_id)
+        if verified_kind not in ("chatgpt", "chatgpt_sponsored", "gemini"):
+            raise ValueError("Invalid verified provider kind.")
+        if verified_mode not in ("standard", "pro"):
+            raise ValueError("Invalid verified reasoning mode.")
+        if verified_mode == "pro" and verified_kind != "chatgpt_sponsored":
+            return False
+        with self._write() as db:
+            primary = self._selection(db, owner, "primary")
+            secondary = self._selection(db, owner, "secondary")
+            current_primary_pref = (
+                self._preference(db, owner, primary.requested, "primary").revision
+                if primary.requested is not None
+                else "0"
+            )
+            if (
+                not primary.model_selection_enabled
+                or primary.unresolved_legacy is not None
+                or current_primary_pref != primary_preference_revision
+                or primary.revision != expected_revision
+                or primary.requested != expected_primary_id
+                or secondary.requested != secondary_connection_id
+                or secondary.revision != expected_revision
+            ):
+                return False
+            pair = self._preference(db, owner, secondary_connection_id, "secondary")
+            if (
+                pair.revision != secondary_preference_revision
+                or pair.mode_id != verified_mode
+                or pair.model_id is None
+                or pair.thinking_id is None
+            ):
+                return False
+            self._save_preference(
+                db,
+                owner,
+                secondary_connection_id,
+                pair.model_id,
+                pair.thinking_id,
+                "primary",
+                pair.mode_id,
+            )
+            last = dict(primary.last_selected)
+            last[verified_kind] = secondary_connection_id
+            db.execute(
+                "UPDATE provider_selection SET revision=revision+1,requested=?,"
+                "unresolved_legacy=NULL,last_selected=?,secondary_requested=NULL,"
+                "secondary_last_selected='{}' WHERE owner=?",
+                (secondary_connection_id, json.dumps(last, sort_keys=True), owner),
+            )
+            return True
+
     def swap(
         self,
         owner: str,
