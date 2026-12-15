@@ -6,22 +6,23 @@ This is a minimized accounting proof, not proof of accepted domain output.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from contextlib import ExitStack, closing
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
-from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
+from sigma.inference_adapter import InferenceBinding, UsageObservation
 from sigma.provider_accounting import maximum_liability, receipt_usage_cost
 from sigma.provider_admission import (
     _binding_json,
     _digest,
     _read_frozen_input_policy,
     _read_tariff,
+    _receipt_digest,
+    _receipt_from_row,
     _units,
 )
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
@@ -177,11 +178,19 @@ def _read(
         != (row["observed_input"], row["observed_output"], row["token_hold"])
     ):
         return None
-    usage = UsageObservation(incoming, outgoing, cached, reasoning)
-    receipt = AttemptReceipt("terminal", usage, receipt_row["http_status"])
-    digest = hashlib.sha256(
-        json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    # Reconstruct the exact authenticated physical terminal receipt using
+    # admission's legacy-compatible canonicalization. The requested Mode is
+    # intent, never evidence that Pro actually ran.
+    try:
+        receipt = _receipt_from_row(receipt_row)
+    except cloud_research.CloudResearchUnavailable:
+        return None
+    if (binding.reasoning_mode == "pro" and receipt.observed_effective_mode != "pro") or (
+        binding.reasoning_mode != "pro" and receipt.observed_effective_mode is not None
+    ):
+        return None
+    usage = receipt.usage
+    digest = _receipt_digest(receipt)
     if digest != row["receipt_digest"]:
         return None
     charge = row["charged_units"]

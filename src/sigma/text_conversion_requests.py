@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from sigma import cloud_research, cloud_workspaces, project_collaboration
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.projects import ProjectError, project_write_lock
-from sigma.provider_admission import _binding_json, _digest
+from sigma.provider_admission import _binding_json, _digest, _receipt_digest
 
 if TYPE_CHECKING:
     from sigma.provider_lifecycle import BrowserAuthority, FencedRole
@@ -191,7 +191,7 @@ def _settled(db, marker, provenance):
         "p.wire_sha,a.owner,a.locator,a.kind,a.project_id,b.call_limit,r.state,r.input_tokens,"
         "r.output_tokens,r.cached_input_tokens,r.reasoning_output_tokens,r.invalid,"
         "p.binding_digest,e.binding_json,p.receipt_digest,r.http_status,c.status,"
-        "c.token_reservation,c.input_tokens,c.output_tokens "
+        "c.token_reservation,c.input_tokens,c.output_tokens,r.observed_effective_mode "
         "FROM admitted_auxiliary_jobs_v1 a "
         "JOIN admitted_auxiliary_budget_v1 b ON b.job_id=a.job_id "
         "JOIN provider_attempts_v1 p ON p.job_id=a.job_id AND p.workspace_id=a.workspace_id "
@@ -230,10 +230,15 @@ def _settled(db, marker, provenance):
         raise ProjectError("Conversion settlement proof unavailable.")
     try:
         binding = InferenceBinding(**json.loads(row["binding_json"]))
-        receipt = AttemptReceipt("terminal", UsageObservation(**usage), row["http_status"])
-        digest = hashlib.sha256(
-            json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
+        receipt = AttemptReceipt(
+            "terminal",
+            UsageObservation(**usage),
+            row["http_status"],
+            observed_effective_mode=row[-1],
+        )
+        # Match the original admitted physical receipt, not a newly shaped
+        # serialization of requested Mode or historical Standard metadata.
+        digest = _receipt_digest(receipt)
     except (TypeError, ValueError) as exc:
         raise ProjectError("Conversion historical proof is invalid.") from exc
     if (
@@ -248,8 +253,9 @@ def _settled(db, marker, provenance):
         or binding.funding != provenance["funding"]
         or binding.model != marker["model"]
         or binding.effort != marker["effort"]
+        or (binding.reasoning_mode == "pro") != (receipt.observed_effective_mode == "pro")
         or digest != row["receipt_digest"]
-        or tuple(row)[24:]
+        or tuple(row)[24:-1]
         != (
             "usage_estimated",
             usage["input_tokens"] + usage["output_tokens"],

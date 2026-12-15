@@ -28,6 +28,7 @@ from sigma.provider_routing import (
     inventory_dto,
 )
 from sigma.provider_settings import ProviderSettings, SavedPreference, SecondaryUnconfiguredError
+from sigma.reasoning_modes import ReasoningMode
 
 _PREFIX = "/api/ai/providers"
 
@@ -47,6 +48,7 @@ class PreferenceBody(BaseModel):
     expected_revision: str = Field(min_length=1, max_length=128)
     model_id: str = Field(min_length=1, max_length=512)
     thinking_id: str = Field(min_length=1, max_length=128)
+    mode_id: ReasoningMode | None = None
     slot: PMTSlot = "primary"
     expected_selection_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -167,6 +169,18 @@ def _authorized(snapshot: ProviderSnapshot) -> dict[str, Kind]:
         and (option.kind != "chatgpt_sponsored" or snapshot.sponsor_eligible)
         and (not snapshot.force_sponsored or option.kind == "chatgpt_sponsored")
     }
+
+
+def _mode_transport(snapshot: ProviderSnapshot) -> SelectedTransportMode | None:
+    """Only a selected, currently authorized connection can advertise Mode."""
+    if snapshot.scope is None:
+        return None
+    kind = _authorized(snapshot).get(snapshot.scope.connection_id)
+    if kind == "chatgpt_sponsored" and snapshot.transport_mode in ("chatgpt", "api_key"):
+        return snapshot.transport_mode
+    if kind == "chatgpt" and snapshot.transport_mode == "chatgpt":
+        return "chatgpt"
+    return None
 
 
 def _inventory(
@@ -300,10 +314,17 @@ class SelectedProvider:
     configured_effort: str | None = None
     task: str | None = None
     catalog_current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
+    reasoning_mode: ReasoningMode = "standard"
 
     @property
     def pmt(self) -> PMT:
-        return PMT(self.family, self.model, self.effort, self.kind == "chatgpt_sponsored")
+        return PMT(
+            self.family,
+            self.model,
+            self.effort,
+            self.kind == "chatgpt_sponsored",
+            self.reasoning_mode,
+        )
 
     @property
     def requested_slot(self) -> PMTSlot:
@@ -318,6 +339,11 @@ class SelectedProvider:
         """Fence the saved pair, not the derived physical attempt pair."""
         if self.slot != "primary" or self.require_secondary_absent:
             kwargs.update(slot=self.slot, require_secondary_absent=self.require_secondary_absent)
+        # Preserve legacy callers' signature, while fencing explicit Pro.
+        if self.reasoning_mode != "standard":
+            kwargs["mode_id"] = self.reasoning_mode
+        elif "mode_id" in kwargs and kwargs["mode_id"] != "standard":
+            raise ValueError("Conflicting reasoning Mode fence.")
         with store.dispatch_fence(
             owner,
             self.connection_id,
@@ -326,10 +352,10 @@ class SelectedProvider:
             *self.preference_pair,
             **kwargs,
         ):
-            if self.task is not None and (
+            if (self.task is not None or self.reasoning_mode == "pro") and (
                 self.catalog_current is None or not self.catalog_current()
             ):
-                raise ValueError("Reviewed auxiliary model evidence changed.")
+                raise ValueError("Reviewed selected model evidence changed.")
             yield
 
 
@@ -407,12 +433,18 @@ async def read_selection(
             selected_model_id=preference.model_id,
             selected_thinking_id=preference.thinking_id,
             require_streaming=False,
+            selected_mode_id=preference.mode_id,
+            transport_mode=_mode_transport(snapshot),
         )
         for row in catalog["models"]:
             if (
                 row["id"] == preference.model_id
                 and row["availability"] == "available"
                 and any(item["id"] == preference.thinking_id for item in row["efforts"])
+                and (
+                    preference.mode_id == "standard"
+                    or any(item["id"] == preference.mode_id for item in row.get("modes", ()))
+                )
             ):
                 selected = SelectedProvider(
                     connection_id,
@@ -427,9 +459,10 @@ async def read_selection(
                     slot=effective_slot,
                     require_secondary_absent=fallback,
                     task=task,
+                    reasoning_mode=preference.mode_id,
                     catalog_current=snapshot.catalog_current,
                 )
-                if task is not None:
+                if task is not None and preference.mode_id == "standard":
                     from sigma.auxiliary_pmt import derive_auxiliary_pmt
 
                     # Registered callers supply project-specific hard-bound proof.
@@ -546,6 +579,8 @@ def make_provider_router(
                 selected_model_id=pref.model_id,
                 selected_thinking_id=pref.thinking_id,
                 require_streaming=True,
+                selected_mode_id=pref.mode_id,
+                transport_mode=_mode_transport(snapshot),
             )
             rows = catalog["models"]
             if not rows or any(row["availability"] == "temporarily_throttled" for row in rows):
@@ -555,6 +590,10 @@ def make_provider_router(
                     if row["availability"] == "advertised":
                         return "unknown"
                     if row["availability"] == "available":
+                        if pref.mode_id != "standard" and not any(
+                            item["id"] == pref.mode_id for item in row.get("modes", ())
+                        ):
+                            return "unknown"
                         return (
                             "usable"
                             if any(effort["id"] == pref.thinking_id for effort in row["efforts"])
@@ -644,6 +683,7 @@ def make_provider_router(
                 secondary_connection_id=secondary_id,
                 secondary_preference_revision=pref.revision,
                 verified_kind=kind,
+                verified_mode=pref.mode_id,
             )
 
     @router.get(_PREFIX)
@@ -743,11 +783,17 @@ def make_provider_router(
                 selected_model_id=preference.model_id,
                 selected_thinking_id=preference.thinking_id,
                 require_streaming=False,
+                selected_mode_id=preference.mode_id,
+                transport_mode=_mode_transport(snapshot),
             )
             return any(
                 row["id"] == preference.model_id
                 and row["availability"] == "available"
                 and any(item["id"] == preference.thinking_id for item in row["efforts"])
+                and (
+                    preference.mode_id == "standard"
+                    or any(item["id"] == preference.mode_id for item in row.get("modes", ()))
+                )
                 for row in catalog["models"]
             )
 
@@ -805,6 +851,8 @@ def make_provider_router(
                 selected_model_id=preference.model_id,
                 selected_thinking_id=preference.thinking_id,
                 require_streaming=False,
+                selected_mode_id=preference.mode_id,
+                transport_mode=_mode_transport(snapshot),
             )
 
     @router.put(_PREFIX + "/{connection_id}/preferences")
@@ -844,6 +892,8 @@ def make_provider_router(
                     connection_id=connection_id,
                     model_id=body.model_id,
                     thinking_id=body.thinking_id,
+                    mode_id=body.mode_id,
+                    transport_mode=_mode_transport(snapshot),
                     verified_connections=_authorized(snapshot),
                     current_scope=snapshot.scope,
                     capability=pair[0],

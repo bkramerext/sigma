@@ -16,6 +16,7 @@ from sigma import cloud_auth
 from sigma.provider_pmt import PMTSlot
 from sigma.provider_router import (
     ProviderSnapshot,
+    SelectedTransportMode,
     VerifiedSession,
     make_provider_router,
     read_selection,
@@ -174,7 +175,8 @@ class RouterTests(unittest.TestCase):
                 ("sponsor", "gemini", self.owner),
             )
             db.execute(
-                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                "INSERT INTO provider_secondary_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id) VALUES (?,?,?,?,?)",
                 (self.owner, "gemini", 1, "m", "high"),
             )
         response = self.client.get(self.prefix)
@@ -198,7 +200,8 @@ class RouterTests(unittest.TestCase):
                 ("sponsor", "gemini", self.owner),
             )
             db.execute(
-                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                "INSERT INTO provider_secondary_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id) VALUES (?,?,?,?,?)",
                 (self.owner, "gemini", 1, "m", "high"),
             )
         for incomplete, stale in ((True, False), (False, True)):
@@ -222,7 +225,8 @@ class RouterTests(unittest.TestCase):
                 ("sponsor", "gemini", self.owner),
             )
             db.execute(
-                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                "INSERT INTO provider_secondary_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id) VALUES (?,?,?,?,?)",
                 (self.owner, "gemini", 1, "m", "high"),
             )
         original = self.store.preference
@@ -246,6 +250,75 @@ class RouterTests(unittest.TestCase):
             self.store.preference(self.owner, "gemini", slot="secondary").revision, "2"
         )
 
+    def test_inventory_preserves_verified_pro_and_rejects_unknown_mode_evidence(self):
+        self.store.initialize(self.owner)
+        with self.store._write() as db:
+            db.execute(
+                "UPDATE provider_selection SET requested=?,secondary_requested=? WHERE owner=?",
+                ("gemini", "sponsor", self.owner),
+            )
+            db.execute(
+                "INSERT INTO provider_secondary_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id,mode_id) VALUES (?,?,?,?,?,?)",
+                (self.owner, "sponsor", 1, "gpt-6.1-sol", "high", "pro"),
+            )
+        scope = CatalogScope(
+            self.owner, "sponsor", "openai", "payer", None, None, "generation", "reviewed"
+        )
+        cap = ReviewedCapability("gpt-6.1-sol", "Sol", (("high", "High"),), True, True)
+        transport: SelectedTransportMode = "chatgpt"
+        verified = True
+        current = True
+
+        @asynccontextmanager
+        async def fence(session, connection_id):
+            yield ProviderSnapshot(
+                session.owner,
+                session.generation,
+                (
+                    ConnectionOption(session.owner, "gemini", "gemini", "unavailable", True),
+                    ConnectionOption(
+                        session.owner, "sponsor", "chatgpt_sponsored", "available", True
+                    ),
+                ),
+                True,
+                False,
+                None,
+                scope if connection_id else None,
+                ((cap, ModelEvidence(scope, cap.model_id, True, verified, "available")),)
+                if connection_id
+                else (),
+                transport if connection_id else None,
+                catalog_current=lambda: current,
+                connection_scopes=(scope,),
+            )
+
+        app = FastAPI()
+        app.include_router(make_provider_router(self.store, fence))
+        with TestClient(app) as client:
+            scenarios: tuple[tuple[SelectedTransportMode, bool, bool], ...] = (
+                ("chatgpt", True, True),
+                ("api_key", False, True),
+                ("api_key", True, False),
+            )
+            for transport, verified, current in scenarios:
+                with self.subTest(transport=transport, verified=verified, current=current):
+                    self.assertEqual(client.get(self.prefix).status_code, 200)
+                    self.assertEqual(self.store.selection(self.owner).requested, "gemini")
+                    self.assertEqual(self.store.selection(self.owner).revision, "1")
+                    pair = self.store.preference(self.owner, "sponsor", slot="secondary")
+                    self.assertEqual(pair.mode_id, "pro")
+            transport, verified, current = "api_key", True, True
+            response = client.get(self.prefix)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["requested_connection_id"], "sponsor")
+            self.assertFalse(response.json()["secondary"]["configured"])
+            pair = self.store.preference(self.owner, "sponsor")
+            self.assertEqual(
+                (pair.model_id, pair.thinking_id, pair.mode_id), ("gpt-6.1-sol", "high", "pro")
+            )
+            self.assertEqual(self.store.selection(self.owner).revision, "2")
+
     def test_inventory_does_not_promote_unverified_secondary(self):
         self.store.initialize(self.owner)
         with self.store._write() as db:
@@ -254,7 +327,8 @@ class RouterTests(unittest.TestCase):
                 ("sponsor", "gemini", self.owner),
             )
             db.execute(
-                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                "INSERT INTO provider_secondary_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id) VALUES (?,?,?,?,?)",
                 (self.owner, "gemini", 1, "unreviewed-model", "high"),
             )
         result = self.client.get(self.prefix).json()
@@ -270,11 +344,13 @@ class RouterTests(unittest.TestCase):
                 ("gemini", "gemini", self.owner),
             )
             db.execute(
-                "INSERT INTO provider_preferences VALUES (?,?,?,?,?)",
+                "INSERT INTO provider_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id) VALUES (?,?,?,?,?)",
                 (self.owner, "gemini", 1, "m", "high"),
             )
             db.execute(
-                "INSERT INTO provider_secondary_preferences VALUES (?,?,?,?,?)",
+                "INSERT INTO provider_secondary_preferences "
+                "(owner,connection_id,revision,model_id,thinking_id) VALUES (?,?,?,?,?)",
                 (self.owner, "gemini", 1, "m", "high"),
             )
         before = self.store.selection(self.owner).revision

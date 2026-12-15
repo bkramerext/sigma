@@ -24,6 +24,7 @@ import httpx
 from sigma import model_dispatch
 from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError
+from sigma.reasoning_modes import assert_effective_reasoning_mode, available_reasoning_modes
 
 Family = Literal["openai", "vertex"]
 Kind = Literal["chatgpt", "chatgpt_sponsored", "gemini", "api_key"]
@@ -52,6 +53,7 @@ class InferenceBinding:
     # Explicit only for the sponsored route, whose funding identity alone
     # cannot distinguish the designated plan from operator API billing.
     openai_mode: OpenAIMode | None = None
+    reasoning_mode: Literal["standard", "pro"] = "standard"
 
     def __post_init__(self) -> None:
         for value in (
@@ -91,6 +93,22 @@ class InferenceBinding:
             self.kind != "chatgpt_sponsored" or self.openai_mode not in {"chatgpt", "api_key"}
         ):
             raise ValueError("Invalid explicit sponsored transport mode")
+        if self.reasoning_mode not in ("standard", "pro"):
+            raise ValueError("Invalid reasoning mode.")
+        if self.reasoning_mode == "pro" and (
+            self.family != "openai"
+            or (self.kind == "chatgpt_sponsored" and self.openai_mode != "api_key")
+            or "pro"
+            not in available_reasoning_modes(
+                family=self.family,
+                model=self.model,
+                transport_mode=self.effective_openai_mode(),
+                model_access_verified=True,
+            )
+        ):
+            # The legacy implicit sponsored transport is not proof of Pro.
+            # Live selection and credential fences must separately verify access.
+            raise ValueError("Pro reasoning requires a reviewed API-key Responses transport.")
 
     def effective_openai_mode(self) -> OpenAIMode:
         if self.family != "openai":
@@ -116,7 +134,8 @@ class InferenceBinding:
         )
         # Native state is ephemeral. Keep the original scope for old bindings;
         # an explicit sponsored transport always creates a fresh scope.
-        return legacy if self.openai_mode is None else (*legacy, self.openai_mode)
+        scope = legacy if self.openai_mode is None else (*legacy, self.openai_mode)
+        return (*scope, "reasoning-mode:pro") if self.reasoning_mode == "pro" else scope
 
 
 @dataclass(frozen=True)
@@ -271,6 +290,9 @@ class AttemptReceipt:
     state: Literal["terminal", "unknown"]
     usage: UsageObservation = UNKNOWN_USAGE
     http_status: int | None = None
+    # Authenticated physical response evidence, not the requested binding.
+    # Absent for legacy/Standard, unverified and uncertain attempts.
+    observed_effective_mode: Literal["pro"] | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -513,6 +535,21 @@ class PreparedOpenAI:
     native_allowance: bool = False
 
 
+def openai_reasoning_payload(binding: InferenceBinding) -> dict[str, str]:
+    """Construct reasoning options from the frozen binding, not ambient settings.
+
+    This is a wire builder, not an entitlement grant. The binding constructor
+    and the live admission authority enforce Pro capability and selection.
+    Legacy Standard keeps exactly its historical effort-only representation.
+    """
+    if binding.family != "openai":
+        raise ProjectError("Not an OpenAI reasoning binding.")
+    return {
+        "effort": binding.effort,
+        **({"mode": "pro"} if binding.reasoning_mode == "pro" else {}),
+    }
+
+
 def prepare_openai(
     binding: InferenceBinding,
     payload: Mapping[str, Any],
@@ -524,8 +561,13 @@ def prepare_openai(
     """Freeze the same HTTPX JSON encoding as the historical strict path."""
     if binding.family != "openai" or payload.get("model") != binding.model:
         raise ProjectError("Inference model binding changed.")
-    if _mapping(payload.get("reasoning")).get("effort") != binding.effort:
+    reasoning = _mapping(payload.get("reasoning"))
+    if reasoning.get("effort") != binding.effort:
         raise ProjectError("Inference thinking binding changed.")
+    if (binding.reasoning_mode == "pro" and reasoning.get("mode") != "pro") or (
+        "mode" in reasoning and reasoning.get("mode") != binding.reasoning_mode
+    ):
+        raise ProjectError("Inference reasoning mode binding changed.")
     if payload.get("store") is not False:
         raise ProjectError("Unexpected provider storage policy.")
     if personal_worker and binding.kind != "chatgpt":
@@ -686,7 +728,10 @@ async def dispatch_openai(
                             guard,
                             max_stream_bytes=limits.max_response_bytes,
                             max_text_bytes=limits.max_response_bytes,
-                            on_text_delta=on_text_delta,
+                            # Pro text cannot escape before terminal mode attestation.
+                            on_text_delta=(
+                                None if binding.reasoning_mode == "pro" else on_text_delta
+                            ),
                             return_incomplete=True,
                         )
                     else:
@@ -708,8 +753,21 @@ async def dispatch_openai(
                 and raw.get("model") == binding.model
             )
             terminal_reason = status if terminal else None
+            observed_effective_mode: Literal["pro"] | None = None
+            if (
+                terminal
+                and status == "completed"
+                and receipt.http_status == 200
+                and mode == "api_key"
+                and binding.reasoning_mode == "pro"
+                and _mapping(raw.get("reasoning")).get("mode") == "pro"
+            ):
+                observed_effective_mode = "pro"
             receipt = AttemptReceipt(
-                "terminal" if terminal else "unknown", openai_usage(raw), receipt.http_status
+                "terminal" if terminal else "unknown",
+                openai_usage(raw),
+                receipt.http_status,
+                observed_effective_mode,
             )
     finally:
         if admission_started:
@@ -731,6 +789,15 @@ async def dispatch_openai(
     measured = receipt.usage.output_tokens
     if cap is not None and receipt.state == "terminal" and measured is not None and measured > cap:
         raise ProjectError("Inference provider exceeded the requested output bound.")
+    # No Pro partial output or success may escape without an authenticated
+    # terminal response confirming the requested mode. Accounting above still
+    # settles every actual attempt, including a missing/mismatched attestation.
+    if (
+        binding.reasoning_mode == "pro"
+        and receipt.state == "terminal"
+        and receipt.observed_effective_mode != "pro"
+    ):
+        raise ProjectError("Provider reasoning mode could not be confirmed.")
     if receipt.state == "terminal" and raw.get("status") == "incomplete":
         details = _mapping(raw.get("incomplete_details"))
         reason = details.get("reason")
@@ -740,6 +807,10 @@ async def dispatch_openai(
             )
     if raw.get("status") != "completed" or raw.get("model") != binding.model:
         raise ProjectError("Inference response did not complete for the selected model.")
+    try:
+        assert_effective_reasoning_mode(binding.reasoning_mode, raw)
+    except ValueError as exc:
+        raise ProjectError("Provider reasoning mode could not be confirmed.") from exc
     output = raw.get("output")
     if not isinstance(output, list):
         raise ProjectError("Invalid inference output.")

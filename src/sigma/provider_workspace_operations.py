@@ -20,14 +20,19 @@ from uuid import UUID, uuid4
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces
 from sigma.inference_adapter import (
-    AttemptReceipt,
     InferenceBinding,
     InferenceObservation,
-    UsageObservation,
 )
 from sigma.projects import ProjectError
 from sigma.provider_accounting import maximum_liability, receipt_usage_cost
-from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
+from sigma.provider_admission import (
+    _binding_json,
+    _digest,
+    _read_tariff,
+    _receipt_digest,
+    _receipt_from_row,
+    _units,
+)
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 
 if TYPE_CHECKING:
@@ -535,12 +540,14 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
         or row["input_bound"] + row["output_bound"] > saved["token_limit"]
     ):
         raise ProjectError("Workspace settlement usage changed.")
-    settled = AttemptReceipt(
-        "terminal", UsageObservation(incoming, outgoing, cached, reasoning), receipt["http_status"]
-    )
-    digest = hashlib.sha256(
-        json.dumps(asdict(settled), sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    # Match the original canonical receipt, including any physical Pro proof.
+    try:
+        settled = _receipt_from_row(receipt)
+    except cloud_research.CloudResearchUnavailable as exc:
+        raise ProjectError("Workspace settlement receipt unavailable.") from exc
+    if (binding.reasoning_mode == "pro") != (settled.observed_effective_mode == "pro"):
+        raise ProjectError("Workspace effective Mode attestation unavailable.")
+    digest = _receipt_digest(settled)
     if digest != row["receipt_digest"]:
         raise ProjectError("Workspace settlement receipt digest changed.")
     if binding.funding == "personal":
