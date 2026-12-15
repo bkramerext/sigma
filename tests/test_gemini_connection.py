@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -57,6 +58,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.refresh_denied = False
         self.billing_enabled = True
         self.vertex_enabled = True
+        self.publisher_failure: tuple[int, bytes] | None = None
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.google))
         self.addAsyncCleanup(self.client.aclose)
         self.service = g.GeminiService(
@@ -70,6 +72,15 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
     def google(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url).split("?", 1)[0]
         self.calls.append((request.method, url))
+        if url == g.VERTEX_PUBLISHER_MODELS:
+            self.assertEqual(request.headers.get("X-Goog-User-Project"), "first-project")
+            if self.publisher_failure is not None:
+                status, body = self.publisher_failure
+                return httpx.Response(status, content=body)
+            return httpx.Response(
+                200,
+                json={"publisherModels": [{"name": "publishers/google/models/gemini-3.7-flash"}]},
+            )
         if url == g._TOKEN:
             payload = parse_qs(request.content.decode())
             self.assertEqual(payload["client_id"], [self.config.client_id])
@@ -188,6 +199,202 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.other.status(self.browser, state)["status"], "expired")
         return result["pending_id"]
+
+    async def test_callback_busy_then_resume_preserves_grant_and_identity(self):
+        attempt = await self.start()
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = self.service._complete_authorization
+
+        async def blocked(*args):
+            entered.set()
+            await release.wait()
+            return await original(*args)
+
+        with patch.object(self.service, "_complete_authorization", side_effect=blocked):
+            callback = asyncio.create_task(
+                self.service.finish(self.browser, attempt, attempt, code="fixture-code")
+            )
+            await entered.wait()
+            try:
+                for read in (
+                    lambda: self.service.status(self.browser, attempt),
+                    lambda: self.service.resume(self.browser),
+                ):
+                    with self.assertRaises(g.GeminiConnectionError) as error:
+                        read()
+                    self.assertEqual(error.exception.code, "busy")
+            finally:
+                release.set()
+            await callback
+        pending = self.service.resume(self.browser)
+        self.assertEqual(
+            self.service.status(self.browser, attempt)["pending_id"], pending["pending_id"]
+        )
+        self.assertEqual(
+            (await self.service.begin(self.browser))["pending_id"], pending["pending_id"]
+        )
+        with self.assertRaises(g.GeminiConnectionError):
+            self.service.resume("different-browser-proof" * 3)
+        self.assertEqual(self.token_calls, 1)
+        self.assertEqual(self.revoke_calls, 0)
+
+    async def test_pending_catalog_is_project_scoped_without_connection_or_selection(self):
+        pending = await self.pending()
+        models = await self.service.pending_catalog(
+            pending, self.browser, "first-project", "global"
+        )
+        self.assertEqual(models[0]["id"], "gemini-3.7-flash")
+        self.assertEqual([e["id"] for e in models[0]["efforts"]], ["low", "medium", "high"])
+        self.assertEqual(self.service.connections(), [])
+        self.granted = []
+        with self.assertRaises(g.GeminiConnectionError) as error:
+            await self.service.pending_catalog(pending, self.browser, "first-project", "global")
+        self.assertEqual(error.exception.code, "project_denied")
+
+    async def test_staged_pair_commit_atomic_idempotent_and_rejects_incompatible_thinking(self):
+        store = ProviderSettings(Path(self.tmp.name) / "pair.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        secondary = store.selection("sigma-owner-a", slot="secondary")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        operation = str(uuid4())
+
+        async def commit(thinking):
+            return await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+                model_id="gemini-3.7-flash",
+                thinking_id=thinking,
+            )
+
+        rejected = await commit("minimal")
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(rejected["error_code"], "catalog_unavailable")
+        self.assertNotIn("connection_id", rejected)
+        self.assertEqual(await commit("minimal"), rejected)
+        self.assertEqual(
+            store.operation_status(
+                "sigma-owner-a", cloud_auth._provider_session_generation(self.browser), operation
+            ),
+            rejected,
+        )
+        with self.assertRaises(g.GeminiConnectionError) as error:
+            await commit("low")
+        self.assertEqual(error.exception.code, "operation_conflict")
+        self.assertEqual(store.selection("sigma-owner-a"), initial)
+        self.assertEqual(self.service.connections(), [])
+        operation = str(uuid4())
+        receipt = await commit("low")
+        self.assertEqual(receipt["status"], "applied")
+        pair = store.preference("sigma-owner-a", receipt["connection_id"])
+        self.assertEqual((pair.model_id, pair.thinking_id), ("gemini-3.7-flash", "low"))
+        self.assertEqual(
+            store.selection("sigma-owner-a", slot="secondary").requested, secondary.requested
+        )
+        self.assertEqual(
+            await commit("low"),
+            receipt,
+        )
+        with self.assertRaises(g.GeminiConnectionError) as error:
+            await commit("high")
+        self.assertEqual(error.exception.code, "operation_conflict")
+        self.assertEqual(self.revoke_calls, 0)
+
+    async def test_publisher_failure_at_commit_rejects_and_allows_explicit_retry(self):
+        store = ProviderSettings(Path(self.tmp.name) / "publisher.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        secondary = store.selection("sigma-owner-a", slot="secondary")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        epoch = cloud_auth._provider_session_generation(self.browser)
+
+        async def commit(operation):
+            return await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+                model_id="gemini-3.7-flash",
+                thinking_id="low",
+            )
+
+        for failure in ((200, b"not-json"), (400, b'{"error":"private-detail"}'), (503, b"")):
+            with self.subTest(failure=failure[0]):
+                # Discovery was valid; the publisher fails only on explicit commit.
+                self.publisher_failure = None
+                models = await self.service.pending_catalog(
+                    pending, self.browser, "first-project", "global"
+                )
+                self.assertEqual(models[0]["id"], "gemini-3.7-flash")
+                operation = str(uuid4())
+                self.publisher_failure = failure
+                receipt = await commit(operation)
+                self.assertEqual(
+                    receipt,
+                    {
+                        "operation_id": operation,
+                        "status": "rejected",
+                        "error_code": "catalog_unavailable",
+                    },
+                )
+                self.assertEqual(store.operation_status("sigma-owner-a", epoch, operation), receipt)
+                self.assertEqual(store.selection("sigma-owner-a"), initial)
+                self.assertEqual(store.selection("sigma-owner-a", slot="secondary"), secondary)
+                self.assertEqual(self.service.connections(), [])
+                self.assertEqual(self.service.resume(self.browser)["pending_id"], pending)
+                # Even after the catalog recovers, replaying the rejected operation
+                # must not issue another publisher read or apply a selection.
+                self.publisher_failure = None
+                before = list(self.calls)
+                self.assertEqual(await commit(operation), receipt)
+                self.assertEqual(self.calls, before)
+                self.assertEqual(store.selection("sigma-owner-a"), initial)
+
+        receipt = await commit(str(uuid4()))
+        self.assertEqual(receipt["status"], "applied")
+        pair = store.preference("sigma-owner-a", receipt["connection_id"])
+        self.assertEqual((pair.model_id, pair.thinking_id), ("gemini-3.7-flash", "low"))
+        self.assertEqual(self.revoke_calls, 0)
+
+    async def test_pending_catalog_invalid_and_empty_fail_closed(self):
+        pending = await self.pending()
+        for payload in (
+            {"publisherModels": []},
+            {"publisherModels": "bad"},
+            {"publisherModels": [{"name": "publishers/google/models/unreviewed"}]},
+        ):
+            original = self.service._json
+
+            async def read(method, url, payload=payload, original=original, **kwargs):
+                if url == g.VERTEX_PUBLISHER_MODELS:
+                    return payload
+                return await original(method, url, **kwargs)
+
+            with patch.object(self.service, "_json", side_effect=read):
+                if payload == {"publisherModels": "bad"}:
+                    with self.assertRaises(g.GeminiConnectionError) as error:
+                        await self.service.pending_catalog(
+                            pending, self.browser, "first-project", "global"
+                        )
+                    self.assertEqual(error.exception.code, "catalog_unavailable")
+                else:
+                    self.assertEqual(
+                        await self.service.pending_catalog(
+                            pending, self.browser, "first-project", "global"
+                        ),
+                        [],
+                    )
+        self.assertEqual(self.service.connections(), [])
 
     async def test_resume_pending_in_original_verified_browser(self):
         pending = await self.pending()
@@ -1316,6 +1523,8 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                         "project_id": "first-project",
                         "location": "global",
                         "expected_revision": initial.revision,
+                        "model_id": "gemini-3.7-flash",
+                        "thinking_id": "low",
                     }
                     self.assertEqual(registration.store.initialize(subject), initial)
                     # Force the genuine policy predicate's denied result while
@@ -1358,7 +1567,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                         json={
                             key: value
                             for key, value in payload.items()
-                            if key != "expected_revision"
+                            if key not in ("expected_revision", "model_id", "thinking_id")
                         },
                     )
                     self.assertEqual(legacy.status_code, 409)

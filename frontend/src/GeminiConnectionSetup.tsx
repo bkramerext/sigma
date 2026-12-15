@@ -1,3 +1,4 @@
+import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import SigmaSelect from './SigmaSelect';
 import { isDefinitiveProviderRejection } from './provider-ui-transport';
@@ -12,24 +13,9 @@ type Pending = { pending_id: string; account_label: string };
 type Project = { project_id: string; display_name: string };
 type Discovery = { projects: Project[]; manual_allowed: boolean; discovery_status: string };
 type Attempt = { id: string; kind: 'attempt' | 'pending' };
-const messages: Record<string, string> = {
-  busy: 'Google authorization is still being processed.',
-  confirmation_pending: 'Finish the pending Gemini authorization in its original SIGMA window.',
-  identity_invalid: 'Google account identity could not be verified.',
-  authorization_invalid: 'Google authorization did not return the required credentials.',
-  reauthorize: 'Google authorization expired or was denied. Reconnect Gemini.',
-  access_denied: 'Google Cloud access could not be verified.',
-  project_denied: 'The selected project is inactive or the account lacks required project permissions.',
-  vertex_disabled: 'Vertex AI is disabled for the selected project.',
-  billing_disabled: 'Billing is disabled for the selected project.',
-  not_configured: 'Gemini configuration is unavailable. Check SIGMA setup.',
-  confirmation_expired: 'The pending project selection expired. Connect again.',
-  temporary: 'Google Cloud is temporarily unavailable.',
-};
-class ConnectionError extends Error {
-  constructor(readonly code: string, fallback: string, diagnostic?: unknown) {
-    const safe = typeof diagnostic === 'string' && /^(token exchange|token refresh|identity signing keys|Google account identity|project discovery|project IAM|project metadata|Vertex API status|project billing status|Google Cloud metadata): (HTTP [1-5][0-9]{2}|transport failure)$/.test(diagnostic) ? diagnostic : '';
-    super((messages[code] ?? fallback) + (safe ? ' (' + safe + ')' : ''));
+class ConnectionError extends GeminiRequestError {
+  constructor(code: string, stage: string, diagnostic?: unknown, status?: number) {
+    super(status, {code, diagnostic}, stage);
   }
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -39,8 +25,8 @@ async function setupRequest(transport: ProviderUiTransport, path: Exclude<Gemini
   const value = response.value;
   if (!response.ok) {
     const code = record(value) && record(value.detail) && typeof value.detail.code === 'string' ? value.detail.code : '';
-    throw new ConnectionError(code, 'Gemini request failed (HTTP ' + response.status + ').',
-      record(value) && record(value.detail) ? value.detail.diagnostic : undefined);
+    throw new ConnectionError(code, ({start:'Google authorization start', status:'Google authorization callback', projects:'Cloud project discovery', resume:'Google authorization recovery', cancel:'Google authorization cancellation'} as Record<string,string>)[path] ?? 'Gemini connection',
+      record(value) && record(value.detail) ? value.detail.diagnostic : undefined, response.status);
   }
   if (!record(value)) throw new Error('Invalid Gemini status response.');
   return value;
@@ -122,7 +108,12 @@ export default forwardRef<GeminiSetupActions, {
       if (controller.signal.aborted || !mounted.current) return;
       // A dialog close alone does not abort start: a returned ID is needed
       // for cancellation. Session retirement always fences the request.
-      const start = await setupRequest(transport, 'start', {});
+      let start: Record<string, unknown>;
+      try { start = await setupRequest(transport, 'start', {}); }
+      catch (cause) {
+        if (!(cause instanceof GeminiRequestError) || cause.status !== 409 || cause.code !== 'busy') throw cause;
+        start = await geminiRead(() => setupRequest(transport, 'resume', {}, controller.signal), controller.signal);
+      }
       let staged = pendingValue(start);
       if (!staged) {
         if (typeof start.attempt_id !== 'string') throw new Error('Invalid Google authorization attempt.');
@@ -135,9 +126,7 @@ export default forwardRef<GeminiSetupActions, {
         popup.current.location.replace(url);
         const deadline = performance.now() + 660000;
         while (!staged && performance.now() < deadline) {
-          let status: Record<string, unknown>;
-          try { status = await setupRequest(transport, 'status', {attempt_id: start.attempt_id}, controller.signal); }
-          catch (cause) { if (cause instanceof ConnectionError && cause.code === 'busy') { await delay(controller.signal); continue; } throw cause; }
+          const status = await geminiRead(() => setupRequest(transport, 'status', {attempt_id: start.attempt_id}, controller.signal), controller.signal);
           if (status.status === 'authorizing') { await delay(controller.signal); continue; }
           if (status.status === 'project_selection') { staged = pendingValue(status); break; }
           if (status.status === 'denied') throw new Error('Google authorization was cancelled or denied.');
@@ -149,14 +138,7 @@ export default forwardRef<GeminiSetupActions, {
       attempt.current = {id: staged.pending_id, kind: 'pending'};
       closePopup();
       if (controller.signal.aborted) { await cancelAttempt(); return; }
-      let result: Record<string, unknown> | undefined;
-      for (let read = 0; read < 8; read += 1) {
-        try { result = await setupRequest(transport, 'projects', {pending_id: staged.pending_id}, controller.signal); break; }
-        catch (cause) {
-          if (!(cause instanceof ConnectionError) || cause.code !== 'busy' || read === 7) throw cause;
-          await delay(controller.signal);
-        }
-      }
+      const result = await geminiRead(() => setupRequest(transport, 'projects', {pending_id: staged!.pending_id}, controller.signal), controller.signal);
       if (!result || !Array.isArray(result.projects) || typeof result.manual_allowed !== 'boolean' || result.confirmation_required !== true ||
           !result.projects.every(row => record(row) && typeof row.project_id === 'string' && typeof row.display_name === 'string')) throw new Error('Invalid Google Cloud project list.');
       const projects = result.projects as Project[];

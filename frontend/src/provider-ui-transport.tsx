@@ -1,3 +1,4 @@
+import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
@@ -68,7 +69,13 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (!response.ok) throw new ProviderRequestError(response.status);
+  if (!response.ok) {
+    if (path.startsWith('gemini/')) {
+      const value: unknown = await response.json().catch(() => null);
+      throw new GeminiRequestError(response.status, record(value) ? value.detail : null, ({start: 'Google authorization start', status: 'Google authorization callback', projects: 'Cloud project discovery', verify: 'Cloud project verification', resume: 'Google authorization recovery'} as Record<string,string>)[path.slice(7)] ?? 'Gemini connection');
+    }
+    throw new ProviderRequestError(response.status);
+  }
   return response.json();
 }
 function sessionRequest(fence: ProviderSessionFence): typeof request {
@@ -146,6 +153,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
 const post = (path: string, body: object, signal?: AbortSignal) => request(path, signal, 'POST', body);
+const read = (path: string, body: object, signal: AbortSignal) => geminiRead(() => post(path, body, signal), signal);
 async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
 const slotBody = (slot: PMTSlot) => slot === 'secondary' ? { slot } : {};
 const slotQuery = (slot: PMTSlot) => slot === 'secondary' ? '?slot=secondary' : '';
@@ -192,7 +200,7 @@ return {
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
   async verifyGemini(pendingId, projectId, signal) {
-    const result = await post('gemini/verify', { pending_id: pendingId, project_id: projectId, location: 'global' }, signal);
+    const result = await read('gemini/verify', { pending_id: pendingId, project_id: projectId, location: 'global' }, signal);
     if (!record(result) || result.project_id !== projectId || result.location !== 'global'
       || !record(result.validation) || result.validation.iam !== 'verified'
       || result.validation.inference !== 'unverified'
@@ -200,39 +208,53 @@ return {
       || !['enabled', 'unknown'].includes(String(result.validation.billing))) throw new ProviderRequestError();
     return true;
   },
-  async commitGemini(pendingId, projectId, revision, signal, slot = 'primary') {
+  async catalogGemini(pendingId, projectId, signal) {
+    const value = await read('gemini/catalog', {pending_id: pendingId, project_id: projectId, location: 'global'}, signal);
+    if (!record(value) || value.project_id !== projectId || value.location !== 'global' || !Array.isArray(value.models)) throw new GeminiRequestError(undefined, {code: 'catalog_unavailable'}, 'Gemini model discovery');
+    const catalog = catalogValue({connection_id: pendingId, revision: 'pending', selected_model_id: null, selected_thinking_id: null, models: value.models.map(m => record(m) ? {...m, availability: 'available'} : m)}, pendingId);
+    if (!catalog.models.length || new Set(catalog.models.map(m => m.id)).size !== catalog.models.length || catalog.models.some(m => !m.efforts.length || new Set(m.efforts.map(e => e.id)).size !== m.efforts.length)) throw new GeminiRequestError(undefined, {code: 'catalog_unavailable'}, 'Gemini model discovery');
+    return catalog.models;
+  },
+  async commitGemini(pendingId, projectId, revision, signal, slot = 'primary', pair) {
     const receipt = await journal.execute('providers', 'gemini/commit-selection', {
-      pending_id: pendingId, project_id: projectId, location: 'global', expected_revision: revision, ...slotBody(slot),
+      pending_id: pendingId, project_id: projectId, location: 'global', expected_revision: revision, ...slotBody(slot), ...pair,
     }, signal);
     if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
-  // Do not abort the start response: if the user closes before it arrives,
-  // its opaque attempt ID is needed to cancel the server-side authorization.
-  async beginGemini() {
-    const value = await post('gemini/start', {});
-    if (!record(value) || typeof value.attempt_id !== 'string' || typeof value.authorization_url !== 'string') throw new ProviderRequestError();
+  async beginGemini(signal) {
+    let value: unknown;
+    try { value = await post('gemini/start', {}); }
+    catch (cause) {
+      if (!(cause instanceof GeminiRequestError) || cause.status !== 409 || cause.code !== 'busy') throw cause;
+      value = await read('gemini/resume', {}, signal);
+    }
+    if (record(value) && typeof value.pending_id === 'string' && typeof value.account_label === 'string') {
+      return { attempt_id: value.pending_id, authorization_url: '', resumed: true };
+    }
+    if (!record(value) || typeof value.attempt_id !== 'string' || typeof value.authorization_url !== 'string') throw new GeminiRequestError(409, {code: 'busy'}, 'Google authorization start');
     return { attempt_id: value.attempt_id, authorization_url: value.authorization_url };
   },
-  async waitGemini(attemptId, signal, onPending) {
+  async waitGemini(attemptId, signal, onPending, resumed = false) {
     for (let i = 0; i < 360; i += 1) {
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      const value = await post('gemini/status', { attempt_id: attemptId }, signal);
+      signal.throwIfAborted();
+      const value = resumed ? await read('gemini/resume', {}, signal) : await read('gemini/status', { attempt_id: attemptId }, signal);
       if (!record(value)) throw new ProviderRequestError();
       if (value.status === 'authorizing') { await wait(signal); continue; }
-      if (value.status !== 'project_selection' || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new ProviderRequestError();
-      const pendingId = value.pending_id;
+      if ((!resumed && value.status !== 'project_selection') || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new GeminiRequestError(undefined, {code: value.error_code ?? 'confirmation_expired', diagnostic: value.diagnostic}, 'Google authorization callback');
+      const pendingId = value.pending_id, accountLabel = value.account_label;
+      if (resumed && pendingId !== attemptId) throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization recovery');
       onPending(pendingId);
-      const result = await post('gemini/projects', { pending_id: pendingId }, signal);
+      const result = await read('gemini/projects', { pending_id: pendingId }, signal);
       if (!record(result) || result.confirmation_required !== true || typeof result.manual_allowed !== 'boolean'
         || !['complete', 'unavailable', 'truncated'].includes(String(result.discovery_status))
         || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new ProviderRequestError();
       const projects = result.projects.map(p => ({ project_id: p.project_id as string, label: p.display_name as string }));
       const discoveryStatus: ProjectDiscovery['discovery_status'] = result.discovery_status === 'complete'
         ? (projects.length ? 'ready' : 'empty') : result.discovery_status === 'truncated' ? 'truncated' : 'discovery_denied';
-      return { pending_id: pendingId, account_label: value.account_label, projects, discovery_status: discoveryStatus, manual_allowed: result.manual_allowed };
+      return { pending_id: pendingId, account_label: accountLabel, projects, discovery_status: discoveryStatus, manual_allowed: result.manual_allowed };
     }
-    throw new ProviderRequestError();
+    throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization callback');
   },
   async confirmGemini(pendingId, projectId, signal) {
     // The selected account/project is committed only by this explicit action.

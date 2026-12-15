@@ -27,7 +27,7 @@ class BrowserParallelPilotTests(unittest.TestCase):
         raw = pilot.WORKFLOW.read_text(encoding="utf-8")
         fixtures = pilot.inventory(raw)
         self.assertEqual(len(fixtures), 16)
-        self.assertEqual(sum(len(row.scripts) for row in fixtures), 27)
+        self.assertEqual(sum(len(row.scripts) for row in fixtures), 28)
         self.assertIn(
             "provider_session_generation.py",
             next(row.scripts for row in fixtures if "model_availability.py" in row.scripts),
@@ -37,7 +37,7 @@ class BrowserParallelPilotTests(unittest.TestCase):
             pilot.inventory(raw.replace("python browser_checks/save_as_contract.py", "true"))
         with self.assertRaises(ValueError):
             pilot.inventory(raw.replace("matrix.group == '1'", "matrix.group == '2'", 1))
-        self.assertIn("trap 'kill", next(row.shell for row in fixtures if len(row.scripts) == 5))
+        self.assertIn("trap 'kill", next(row.shell for row in fixtures if len(row.scripts) == 6))
 
     def test_memory_and_cpu_constraints(self) -> None:
         with (

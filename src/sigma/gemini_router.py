@@ -38,6 +38,8 @@ class Selection(ProjectVerification):
 
 
 class TransactionalSelection(Selection):
+    model_id: str = Field(min_length=1, max_length=128)
+    thinking_id: str = Field(min_length=1, max_length=128)
     expected_revision: str = Field(min_length=1, max_length=128)
     slot: PMTSlot = "primary"
 
@@ -117,6 +119,23 @@ async def start(request: Request, response: Response):
         max_age=gemini._FLOW_SECONDS,
     )
     return {"authorization_url": result["authorization_url"], "attempt_id": state}
+
+
+@router.post(_PREFIX + "/resume")
+async def resume(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with _service(request) as service:
+        return service.resume(_browser(request))
+
+
+@router.post(_PREFIX + "/catalog")
+async def pending_catalog(request: Request, response: Response, body: ProjectVerification):
+    response.headers["Cache-Control"] = "no-store"
+    async with _service(request) as service:
+        models = await service.pending_catalog(
+            body.pending_id, _browser(request), body.project_id, body.location
+        )
+        return {"project_id": body.project_id, "location": body.location, "models": models}
 
 
 @router.get("/api/ai/auth/callback/gemini", response_class=HTMLResponse)
@@ -244,6 +263,8 @@ async def commit_selection(request: Request, response: Response, body: Transacti
             commit_fence=fence,
             selection_store=registration.store,
             slot=body.slot,
+            model_id=body.model_id,
+            thinking_id=body.thinking_id,
         )
     if receipt.get("error_code") == "stale_revision":
         response.status_code = 409
