@@ -816,9 +816,13 @@ with sync_playwright() as playwright:
     assert count("gemini/confirm") == 0
 
     state["scenario"] = "waiting"
+    # A blocked popup uses a manual fallback; otherwise Connect opens the
+    # chooser itself and must not present a redundant second control.
+    page.evaluate("window.__sigma_originalOpen = window.open; window.open = () => null")
     dialog = open_gemini()
     expect(dialog.get_by_text("Waiting for Google account authorization…")).to_be_visible()
     expect(dialog.get_by_role("link", name="Open Google account chooser")).to_be_visible()
+    page.evaluate("window.open = window.__sigma_originalOpen")
     dialog.get_by_role("button", name="Cancel", exact=True).click()
     expect(dialog).to_have_count(0)
     assert ("gemini/cancel", {"attempt_id": "attempt-3"}) in calls
@@ -902,22 +906,24 @@ with sync_playwright() as playwright:
     expect(model).to_contain_text("Personal model")
     pill.click()
     menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
-    nonselected = page.get_by_role("dialog", name="Disconnect Gemini?")
-    expect(nonselected).to_contain_text("manual-project")
-    nonselected.get_by_role("button", name="Cancel", exact=True).click()
-    expect(nonselected).to_have_count(0)
-    pill.click()
-    menu.get_by_role("option", name="Gemini · manual-project", exact=True).click()
+    expect(page.get_by_role("dialog", name="Disconnect Gemini?")).to_have_count(0)
+    expect(pill).to_be_visible()
+    assert count("gemini/disconnect") == 1
+    assert state["selected"] == personal["connection_id"]
+    # Connection can be established again with the same account/project flow.
+    state["scenario"] = "manual"
+    dialog = open_gemini()
+    dialog.get_by_role("checkbox", name="Enter project ID manually").check()
+    dialog.get_by_role("textbox", name="Google Cloud project ID").fill("manual-project")
+    dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(gemini_pill).to_be_visible()
     expect(model).to_contain_text("Fixture Gemini B")
     gemini_pill.click()
     menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
-    disconnect = page.get_by_role("dialog", name="Disconnect Gemini?")
-    expect(disconnect).to_be_visible()
-    disconnect.get_by_role("button", name="Disconnect", exact=True).click()
+    expect(page.get_by_role("dialog", name="Disconnect Gemini?")).to_have_count(0)
     expect(pill).to_be_visible()
     expect(model).to_contain_text("Personal model")
-    assert count("gemini/disconnect") == 1
+    assert count("gemini/disconnect") == 2
     pill.click()
     menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     sponsor_pill = page.get_by_role("combobox", name="Provider · ChatGPT Sponsored", exact=False)
@@ -1014,8 +1020,9 @@ with sync_playwright() as playwright:
     # immediate selection or two-write Gemini confirmation is permitted.
     state.update(explicit_selection=True, mode="explicit", selected=personal["connection_id"])
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    expect(pill).to_be_visible()
-    pill.click()
+    role_pill = page.get_by_role("combobox", name=re.compile(r"^Primary ·"))
+    expect(role_pill).to_be_visible()
+    role_pill.click(position={"x": 15, "y": 5})
     dialog = page.get_by_role("dialog", name="Model provider")
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
@@ -1038,9 +1045,8 @@ with sync_playwright() as playwright:
     assert count("providers/select") == before + 1
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    browse_pill = page.get_by_role("combobox", name="Provider · No model provider", exact=True)
-    expect(browse_pill).to_be_visible()
-    browse_pill.click()
+    expect(role_pill).to_contain_text("Model unavailable")
+    role_pill.click(position={"x": 15, "y": 5})
     expect(provider).to_have_attribute("data-value", "none")
     with page.expect_response(
         lambda response: (
@@ -1128,8 +1134,8 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    expect(sponsor_pill).to_be_visible()
-    sponsor_pill.click()
+    expect(role_pill).to_be_visible()
+    role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
@@ -1159,11 +1165,11 @@ with sync_playwright() as playwright:
     assert count("gemini/commit-selection") == 1
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    expect(gemini_pill).to_be_visible()
+    expect(role_pill).to_be_visible()
     expect(model).to_contain_text("Fixture Gemini")
     # Changing to an already authorized provider applies live. Changing
     # the account preserves the payer until the new grant commits.
-    gemini_pill.click()
+    role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt")
@@ -1176,7 +1182,7 @@ with sync_playwright() as playwright:
     state["personal_staging_available"] = True
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    pill.click()
+    role_pill.click(position={"x": 15, "y": 5})
     dialog.get_by_role("button", name="Change account", exact=True).click()
     expect(dialog.get_by_text("staged-chatgpt@example.invalid", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
@@ -1191,8 +1197,8 @@ with sync_playwright() as playwright:
     state["hosted"] = True
     before_selection = state["selected"]
     page.reload()
-    expect(pill).to_be_visible()
-    pill.click()
+    expect(role_pill).to_be_visible()
+    role_pill.click(position={"x": 15, "y": 5})
     expect(dialog).to_be_visible()
     provider.click()
     expect(options.get_by_role("option", name="Gemini", exact=True)).to_have_count(0)
