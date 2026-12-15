@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -523,7 +524,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
                 lambda route: route.fulfill(
                     status=409,
                     content_type="application/json",
-                    body=json.dumps({"error": "AI connection changed; review it before resuming."}),
+                    body=json.dumps({"error": "AI connection changed; review it before resuming.\n\n**Action required**\n\n- Check the selected connection."}),
                 ),
             )
             page.goto(target)
@@ -537,7 +538,16 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
                 "element => element.click()"
             )
             expect(page.get_by_role("alert")).to_be_visible(timeout=10000)
-            expect(page.get_by_role("alert")).to_contain_text("AI connection changed")
+            toast = page.locator(".request-toast-contextual").filter(has_text="AI connection changed")
+            expect(toast).to_contain_text("AI connection changed")
+            expect(toast.locator(".request-toast-markdown strong")).to_have_text("Action required")
+            expect(toast.locator(".request-toast-markdown li")).to_have_text("Check the selected connection.")
+            expect(page.locator(".request-toast").filter(has_text="AI connection changed")).to_have_count(1)
+            expect(row.locator(".stopped-session-guidance")).to_have_count(0)
+            toast.get_by_role("button", name=re.compile("Dismiss notices for Session")).click()
+            expect(toast).to_have_count(0)
+            page.locator('button[title="Resume this session"]').evaluate("element => element.click()")
+            expect(toast).to_be_visible(timeout=10000)
             expect(row.locator(".session-status")).to_have_text("stopped")
             assert page.evaluate("window.scrollY") == scroll_before_resume
             parked_target = f"{ui_url}/project?path={quote(str(parked_path), safe='')}"
