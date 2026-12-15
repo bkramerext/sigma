@@ -211,8 +211,13 @@ return {
   // Do not abort the start response: if the user closes before it arrives,
   // its opaque attempt ID is needed to cancel the server-side authorization.
   async beginGemini() {
-    const value = await post('gemini/start', {});
-    if (!record(value) || typeof value.attempt_id !== 'string' || typeof value.authorization_url !== 'string') throw new ProviderRequestError();
+    let value: unknown;
+    try { value = await post('gemini/start', {}); }
+    catch (cause) {
+      throw new GeminiConnectionStageError('authorization',
+        cause instanceof ProviderRequestError ? cause.status : undefined);
+    }
+    if (!record(value) || typeof value.attempt_id !== 'string' || typeof value.authorization_url !== 'string') throw new GeminiConnectionStageError('authorization');
     return { attempt_id: value.attempt_id, authorization_url: value.authorization_url };
   },
   async waitGemini(attemptId, signal, onPending) {
