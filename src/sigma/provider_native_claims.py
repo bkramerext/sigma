@@ -429,6 +429,36 @@ def reserve_native_auxiliary_attempt(
             )
             if marker is None or tuple(marker) != expected:
                 raise ProjectError("Original admitted paper job or budget changed.")
+            from sigma.provider_auxiliary_jobs import _check
+
+            _check(db, job, ("running",))
+            # Mirror the exact immutable admitted auxiliary cap for a future
+            # registered dispatch. This is a job cap, not a native wire bound.
+            cap = db.execute(
+                "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                (job.workspace_id, job.job_id),
+            ).fetchone()
+            original_cap = (
+                budget.cost_scope,
+                ledger._ceiling_units(budget.cost_limit),
+                budget.call_limit,
+                budget.token_limit,
+            )
+            if cap is None:
+                if db.execute(
+                    "SELECT 1 FROM calls WHERE session_id=?",
+                    (job.job_id,),
+                ).fetchone():
+                    raise ProjectError("Original paper provider cap requires reconciliation.")
+                db.execute(
+                    "INSERT INTO provider_job_caps_v1 "
+                    "(workspace_id,job_id,cost_scope,cost_limit_units,call_limit,token_limit) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (job.workspace_id, job.job_id, *original_cap),
+                )
+            elif tuple(cap) != original_cap:
+                raise ProjectError("Original paper provider cap changed.")
             prior = db.execute(
                 "SELECT COUNT(*),COALESCE(SUM(token_reservation),0) FROM calls "
                 "WHERE session_id=? AND workspace_id=?",
