@@ -85,6 +85,83 @@ class BrainstormMessagesTests(unittest.TestCase):
             [("ai_1", "0"), ("ai_2", "2")],
         )
 
+    def test_dispatch_context_keeps_targeted_guidance_and_saved_messages(self):
+        from sigma import session_supervisor
+
+        guidance = next(iter(session_supervisor.PROCESS_GUIDANCE.values()))
+        branch = {
+            "strategy_id": "s",
+            "strategy_title": "Idea",
+            "strategy_text": "Explore alternatives.",
+            "current_question": "What follows?",
+        }
+        record = {
+            bm.KEY: bm.VERSION,
+            "problem": "Compare constructions.",
+            "artifacts": [],
+            "session_settings": {"brainstorm_mode": True, "supervisor_mode": "medium"},
+            "steps": [
+                {
+                    bm.KEY: bm.VERSION,
+                    "id": "first",
+                    "cycle": 1,
+                    "strategy_id": "s",
+                    "status": "completed",
+                    "role": "investigator",
+                    "output": {"message": "An exact prior message."},
+                }
+            ],
+            "supervisor_reviews": [
+                {
+                    "id": "review",
+                    "strategy_id": "s",
+                    "cycle": 1,
+                    "status": "completed",
+                    "assessment": {
+                        "action": "nudge",
+                        "recipient": "ai_2",
+                        "guidance": guidance,
+                    },
+                }
+            ],
+            "interventions": [
+                {
+                    "id": "human",
+                    "kind": "guidance",
+                    "text": "Check the boundary.",
+                    "submitted_at": "2026-01-01T00:00:00Z",
+                    "deliveries": [
+                        {"strategy_id": "s", "role": "skeptic", "status": "queued"}
+                    ],
+                }
+            ],
+        }
+        original = deepcopy(record)
+        for role in ("investigator", "skeptic"):
+            with self.subTest(role=role):
+                context, *_ = rs._portfolio_dispatch_context(
+                    record, branch, role, 2, "s", None, []
+                )
+                self.assertEqual(
+                    [row["message"] for row in context["brainstorm_messages"]],
+                    ["An exact prior message."],
+                )
+                self.assertEqual(
+                    list(rs._role_wire_schema(role, context)["properties"]), ["message"]
+                )
+                self.assertNotIn("obligation_ledger", context)
+                if role == "skeptic":
+                    self.assertEqual(context["supervisor_guidance"], guidance)
+                    self.assertEqual(context["supervisor_guidance_id"], "review")
+                    self.assertEqual(
+                        [row["text"] for row in context["human_guidance"]],
+                        ["Check the boundary."],
+                    )
+                else:
+                    self.assertNotIn("supervisor_guidance", context)
+                    self.assertEqual(context["human_guidance"], [])
+        self.assertEqual(record, original)
+
     def test_accepted_messages_are_immutable(self):
         step = {
             "id": "one",
