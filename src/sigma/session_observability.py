@@ -457,9 +457,44 @@ def compiler_execution(stage: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compiler_terminal_observation(item: dict[str, Any]) -> bool:
+    observation = item.get("inference_observation")
+    usage = item.get("token_usage")
+    if (
+        not isinstance(observation, dict)
+        or not isinstance(usage, dict)
+        or item.get("usage_status") != "known"
+        or _identity(item) is None
+        or observation.get("attempt_id") != _identity(item)
+        or observation.get("receipt_state") != "terminal"
+        or any(
+            not isinstance(observation.get(key), str) or not observation[key]
+            for key in ("claim_id", "wire_sha256", "provider", "model", "reasoning_effort")
+        )
+    ):
+        return False
+    observed = observation.get("usage")
+    return (
+        isinstance(observed, dict)
+        and observed.get("invalid") is False
+        and all(
+            type(observed.get(key)) is int and observed[key] >= 0
+            for key in ("input_tokens", "output_tokens")
+        )
+        and usage == {
+            "input_tokens": observed.get("input_tokens"),
+            "output_tokens": observed.get("output_tokens"),
+            "cached_input_tokens": observed.get("cached_input_tokens"),
+            "reasoning_tokens": observed.get("reasoning_output_tokens"),
+        }
+    )
+
+
 def _compiler_row(item: dict[str, Any]) -> dict[str, Any]:
     status = item.get("status")
     usage_status = item.get("usage_status")
+    admitted = isinstance(item.get("inference_observation"), dict)
+    terminal = _compiler_terminal_observation(item)
     return {
         **item,
         "role": "reference_compiler",
@@ -474,6 +509,8 @@ def _compiler_row(item: dict[str, Any]) -> dict[str, Any]:
         "attempt_status": (
             "not_dispatched"
             if status == "not_dispatched" or usage_status == "not_dispatched"
+            else "settled"
+            if status == "interrupted" and terminal
             else "unknown"
             if status in ("unknown", "running", "interrupted")
             else "provider_rejected"
@@ -481,7 +518,9 @@ def _compiler_row(item: dict[str, Any]) -> dict[str, Any]:
             else None
         ),
         "failure_kind": ("provider_rejected" if status == "rejected" else item.get("failure_type")),
-        "token_usage_status": "reported" if usage_status == "known" else "unavailable",
+        "token_usage_status": (
+            "reported" if usage_status == "known" and (not admitted or terminal) else "unavailable"
+        ),
     }
 
 
@@ -1003,6 +1042,15 @@ def _ledger_attempt_consistent(row: dict[str, Any], item: dict[str, Any], purpos
     if expected is not None and status not in expected:
         return False
     if status == "settled":
+        if purpose == "reference_compiler" and row.get("status") == "interrupted":
+            if not _compiler_terminal_observation(row):
+                return False
+            observation = row["inference_observation"]
+            if any(
+                item.get(key) is not None and item[key] != observation.get(key)
+                for key in ("claim_id", "wire_sha256")
+            ):
+                return False
         usage = row.get("token_usage")
         return isinstance(usage, dict) and all(
             type(usage.get(key)) is int and usage[key] == item.get(key)
