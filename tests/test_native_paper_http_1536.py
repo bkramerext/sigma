@@ -23,6 +23,7 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    openai_connection,
     paper_inference,
     papers,
     project_transfer,
@@ -32,10 +33,11 @@ from sigma import paper_manuscript_revision as manuscript
 from sigma.inference_adapter import Limits
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_admission import _units
-from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
 from sigma.provider_native_claims import reserve_native_auxiliary_attempt
 from sigma.provider_pmt import PMTSlot
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_router import VerifiedSession, read_selection
 
 
 class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
@@ -51,21 +53,23 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
             path, project_id = fixture.view.path, fixture.view.project.id
             registration = fixture.registration
             vertex = fixture.connection
-            sponsor = opaque_connection_id(
-                fixture.owner,
-                "chatgpt_sponsored",
-                f"cloud_service_api_key:{workspace.subject_hash}",
-            )
+            os.environ["SIGMA_CLOUD_INFERENCE_PROVIDER"] = "chatgpt"
+            native_identity = f"cloud_sponsor:{workspace.subject_hash}:fixture-native"
+            sponsor = opaque_connection_id(fixture.owner, "chatgpt_sponsored", native_identity)
             verifier = registration._vertex_scope_verifier
             assert verifier is not None
             vertex_available = True
             native_context = {
                 "mode": "chatgpt",
-                "identity": "fixture-native-sponsor",
+                "identity": native_identity,
                 "token": "fixture-native-token",
                 "status": "connected",
             }
-            native_scope = None
+            native_available = True
+            api_key_cache = hashlib.sha256(
+                ("api_key" + os.environ["SIGMA_CLOUD_OPENAI_API_KEY"]).encode()
+            ).hexdigest()
+            native_cache = hashlib.sha256(b"chatgptfixture-native-token").hexdigest()
             run_id = uuid4().hex
             with cloud_research._transaction() as db:
                 db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
@@ -213,28 +217,34 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                 )
                 return manuscript.orient_review(review, is_b).model_dump_json()
 
-            async def managed_selection(browser, *, slot: PMTSlot = "primary", task=None):
-                nonlocal native_scope
-                selected = await registration._resolver(browser).selection(
-                    project_id, path, slot=slot, task=task
+            def managed_fence(browser):
+                return make_snapshot_fence(
+                    browser,
+                    registration.cache,
+                    vertex_scope_verifier=registration._vertex_scope_verifier,
+                    legacy_native_selection=True,
                 )
-                if phase == 1:
-                    return selected
-                native_scope = selected.scope
-                return replace(selected, transport_mode="chatgpt")
+
+            async def managed_selection(browser, *, slot: PMTSlot = "primary", task=None):
+                return await read_selection(
+                    registration.store,
+                    managed_fence(browser),
+                    VerifiedSession(browser.owner, browser.generation),
+                    slot=slot,
+                    task=task,
+                )
+
+            async def native_discovery(_subject_hash):
+                return (
+                    native_context
+                    if native_available
+                    else {**native_context, "status": "disconnected", "token": ""}
+                )
 
             @asynccontextmanager
             async def native_credential(_browser):
+                self.assertTrue(native_available)
                 yield native_context
-
-            async def native_configuration(**_kwargs):
-                self.assertIsNotNone(native_scope)
-                return {
-                    "available": True,
-                    "binding": native_context["identity"],
-                    "model": "gpt-6.1-sol",
-                    "reasoning_effort": "high",
-                }
 
             def native_transport(request):
                 self.assertNotEqual(phase, 1)
@@ -406,21 +416,22 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                         side_effect=AssertionError("Legacy API"),
                     ),
                     patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
-                    patch.object(papers, "configuration", side_effect=native_configuration),
                     patch.object(registration, "managed_local_candidate", True),
                     patch.object(
                         registration, "managed_launch_selection", side_effect=managed_selection
                     ),
-                    patch.object(
-                        registration, "_managed_snapshot_fence", registration.snapshot_fence
+                    patch.object(registration, "_managed_snapshot_fence", managed_fence),
+                    patch(
+                        "sigma.provider_inventory.sponsored_auth_context",
+                        side_effect=native_discovery,
+                    ),
+                    patch.dict(
+                        openai_connection._credential_states,
+                        {native_cache: openai_connection._credential_states[api_key_cache]},
                     ),
                     patch(
                         "sigma.provider_openai_authority.sponsored_plan_credential_fence",
                         side_effect=native_credential,
-                    ),
-                    patch(
-                        "sigma.provider_openai_authority.context_scope",
-                        side_effect=lambda *_: native_scope,
                     ),
                     patch.object(papers, "httpx", module_httpx),
                     patch.object(papers, "generate", side_effect=generate),
@@ -563,11 +574,11 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                     await assert_denied_continuations(first, checkpoint, original_attempt)
                     # Remove the historical sponsor credential from the actual
                     # account inventory; no old-payer lookup may be necessary.
-                    key = os.environ.pop("SIGMA_CLOUD_OPENAI_API_KEY")
+                    native_available = False
                     try:
                         await stop(vertex)
                     finally:
-                        os.environ["SIGMA_CLOUD_OPENAI_API_KEY"] = key
+                        native_available = True
                     middle = ledger()
                     assert_history(first, middle)
                     self.assertEqual(
