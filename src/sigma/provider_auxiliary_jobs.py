@@ -20,7 +20,9 @@ if TYPE_CHECKING:
 AuxiliaryFunding = Literal["sponsored", "personal", "google_project"]
 
 
-def _funding_quota(live: FencedRole, owner: str, funding: AuxiliaryFunding, scope: str):
+def _funding_quota(
+    live: FencedRole, owner: str, funding: AuxiliaryFunding, scope: str, *, paper: bool = False
+):
     """Job registration only; actual wire still requires exact credential and tariff."""
     if funding not in ("sponsored", "personal", "google_project"):
         raise projects.ProjectError("Auxiliary funding authorization unavailable.")
@@ -28,7 +30,8 @@ def _funding_quota(live: FencedRole, owner: str, funding: AuxiliaryFunding, scop
         raise projects.ProjectError("Subscription dollar liability is unknown.")
     if funding == "sponsored":
         eligible, _ = _live_policy(live)
-        if not eligible or cloud_sponsor.inference_provider() != "api_key":
+        allowed = ("api_key", "chatgpt") if paper else ("api_key",)
+        if not eligible or cloud_sponsor.inference_provider() not in allowed:
             raise projects.ProjectError("Auxiliary funding authorization unavailable.")
     return locked_job_quota(live, owner, funding)
 
@@ -228,7 +231,7 @@ def validate_paper_continuation_budget(
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
-        quota = _funding_quota(live, browser.owner, funding, budget_row[2])
+        quota = _funding_quota(live, browser.owner, funding, budget_row[2], paper=True)
         workspace_id = quota.workspace.workspace_id
         key = hashlib.sha256(repr((workspace_id, project_id, "paper", run_id)).encode()).hexdigest()
         with cloud_research._transaction() as db:
@@ -307,7 +310,7 @@ def start_auxiliary(
         raise projects.ProjectError("Auxiliary budget unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
-        quota = _funding_quota(live, browser.owner, funding, budget_row[2])
+        quota = _funding_quota(live, browser.owner, funding, budget_row[2], paper=kind == "paper")
         workspace_id = quota.workspace.workspace_id
         key = hashlib.sha256(
             repr((workspace_id, project_id, kind, operation_id)).encode()
