@@ -451,10 +451,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   // connection and slot. Never reuse a Primary preference for Secondary.
   useEffect(() => {
     setCatalogs({}); setCatalogError(''); setCostPending(null);
-    if (!dual || !signedIn || !master || stale || !currentRevision) return;
+    if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
     for (const [target, identifier] of [['primary', primaryId], ['secondary', secondaryId]] as const) {
-      if (!identifier) continue;
+      if (!identifier || (target === 'secondary' && !dual)) continue;
       void transport.catalog(identifier, controller.signal, target).then(next => {
         if (!controller.signal.aborted && next.connection_id === identifier) setCatalogs(old => ({ ...old, [target]: next }));
       }).catch(() => { if (!controller.signal.aborted) setCatalogError('Model catalog unavailable.'); });
@@ -762,7 +762,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => void disconnectGemini(existing)}>Disconnect Gemini</button></p>}
       </>}
       {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
-      {dual && enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && !changing && <div className="model-provider-project">
+      {enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && !changing && <div className="model-provider-project">
         <div className="model-provider-pair-row">
           <label className="model-provider-pair-field"><span>Model</span><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
             value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
@@ -776,10 +776,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>
         </div>}
       </div>}
-      {dual && enabled && master && !changing && !!savedConnectionId && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
-      {dual && enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
-      {dual && enabled && master && activeCatalog && !activeCatalog.models.some(model => model.id === activeCatalog.selected_model_id && model.availability === 'available' && model.efforts.some(e => e.id === activeCatalog.selected_thinking_id)) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Google sign-in alone is not a usable model connection.</p>}
-      {dual && catalogError && <p className="settings-hint" role="alert">{catalogError} <button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => setCatalogReload(value => value + 1)}>Retry</button></p>}
+      {enabled && master && !changing && !!savedConnectionId && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
+      {enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
+      {enabled && master && activeCatalog && !activeCatalog.models.some(model => model.id === activeCatalog.selected_model_id && model.availability === 'available' && model.efforts.some(e => e.id === activeCatalog.selected_thinking_id)) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Google sign-in alone is not a usable model connection.</p>}
+      {catalogError && <p className="settings-hint" role="alert">{catalogError} <button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => setCatalogReload(value => value + 1)}>Retry</button></p>}
       {dual && <button type="button" className="text-view-link" disabled={!master || !writable || switchBlocked || !swapReady}
         onClick={() => void swapSlots()}>{slot === 'primary' ? 'Swap with Secondary' : 'Swap with Primary'}</button>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
