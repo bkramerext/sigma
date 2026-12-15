@@ -40,7 +40,7 @@ def _request() -> AttemptRequest:
         "operation",
         3,
         1000,
-        Decimal("1"),
+        Decimal(1),
         "metered",
         attempt_id="attempt",
     )

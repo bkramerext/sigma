@@ -353,15 +353,11 @@ def test_pro_receipt_does_not_attest_an_unverified_attempt(failure: str) -> None
     async def run() -> None:
         transport = httpx.MockTransport(send)
         if failure == "duplicate":
-            await dispatch_openai(
-                prepared, limits=limits, authority=authority, transport=transport
-            )
+            await dispatch_openai(prepared, limits=limits, authority=authority, transport=transport)
             assert authority.receipts[0][1].observed_effective_mode == "pro"
         error = asyncio.CancelledError if failure == "cancelled" else ProjectError
         with pytest.raises(error):
-            await dispatch_openai(
-                prepared, limits=limits, authority=authority, transport=transport
-            )
+            await dispatch_openai(prepared, limits=limits, authority=authority, transport=transport)
 
     asyncio.run(run())
     assert len(sends) == len(authority.claims) == 1

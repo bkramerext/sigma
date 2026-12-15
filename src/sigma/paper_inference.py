@@ -428,7 +428,9 @@ class PaperAttempt:
             try:
                 assert_effective_reasoning_mode(binding.reasoning_mode, response)
             except ValueError as exc:
-                raise ProjectError("Paper Pro provenance requires confirmed reasoning mode.") from exc
+                raise ProjectError(
+                    "Paper Pro provenance requires confirmed reasoning mode."
+                ) from exc
             confirmed = "pro"
         return cls(
             binding.family,

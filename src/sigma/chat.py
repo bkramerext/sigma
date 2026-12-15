@@ -346,10 +346,9 @@ async def _respond_admitted_result(
     else:
         if route.capability is not None:
             raise ProjectError("Unexpected Vertex chat capability.")
-        if (
-            payload.get("model") != binding.model
-            or payload.get("reasoning") != {"effort": binding.effort}
-        ):
+        if payload.get("model") != binding.model or payload.get("reasoning") != {
+            "effort": binding.effort
+        }:
             raise ProjectError("Chat request model or thinking binding changed.")
         payload = {**payload, "reasoning": openai_reasoning_payload(binding)}
         if binding.effective_openai_mode() == "chatgpt":

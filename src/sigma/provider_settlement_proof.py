@@ -20,9 +20,9 @@ from sigma.provider_admission import (
     _binding_json,
     _digest,
     _read_frozen_input_policy,
+    _read_tariff,
     _receipt_digest,
     _receipt_from_row,
-    _read_tariff,
     _units,
 )
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
@@ -185,12 +185,8 @@ def _read(
         receipt = _receipt_from_row(receipt_row)
     except cloud_research.CloudResearchUnavailable:
         return None
-    if (
-        binding.reasoning_mode == "pro"
-        and receipt.observed_effective_mode != "pro"
-    ) or (
-        binding.reasoning_mode != "pro"
-        and receipt.observed_effective_mode is not None
+    if (binding.reasoning_mode == "pro" and receipt.observed_effective_mode != "pro") or (
+        binding.reasoning_mode != "pro" and receipt.observed_effective_mode is not None
     ):
         return None
     usage = receipt.usage

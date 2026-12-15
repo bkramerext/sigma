@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager, closing
-from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from sigma import cloud_research, cloud_workspaces
 from sigma.inference_adapter import InferenceBinding, InferenceObservation
 from sigma.projects import ProjectError
-from sigma.provider_admission import _binding_json, _digest, _units
+from sigma.provider_admission import _binding_json, _digest, _receipt_digest, _units
 from sigma.provider_auxiliary_jobs import finish_auxiliary, start_auxiliary
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_project_fence import (
@@ -120,9 +118,13 @@ async def conversion_lifecycle(
                 or type(usage.output_tokens) is not int
             ):
                 raise ProjectError("Registered text conversion usage unavailable.")
-            digest = hashlib.sha256(
-                json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-            ).hexdigest()
+            # An intended Pro request cannot substitute for physically
+            # observed, authenticated effective Mode in the settled receipt.
+            if (route.binding.reasoning_mode == "pro") != (
+                receipt.observed_effective_mode == "pro"
+            ):
+                raise ProjectError("Registered text conversion effective Mode evidence unavailable.")
+            digest = _receipt_digest(receipt)
             # The live project/creator reservation precedes the auth and ledger
             # fences; the proof is read-only and does not consult provider I/O.
             with project_admission_fence(browser, project_id, path, execution, locator):
@@ -160,7 +162,7 @@ async def conversion_lifecycle(
                             "p.family,p.funding,p.model,p.effort,p.wire_sha,p.wire_bytes,"
                             "p.state,p.conflict,p.receipt_digest,e.binding_json,"
                             "r.state,r.http_status,r.input_tokens,r.output_tokens,"
-                            "r.cached_input_tokens,r.reasoning_output_tokens,r.invalid,"
+                            "r.cached_input_tokens,r.reasoning_output_tokens,r.invalid,r.observed_effective_mode,"
                             "c.status,c.token_reservation,c.input_tokens,c.output_tokens "
                             "FROM provider_attempts_v1 p "
                             "JOIN provider_binding_evidence_v1 e ON e.attempt_id=p.attempt_id "
@@ -193,6 +195,7 @@ async def conversion_lifecycle(
                             usage.cached_input_tokens,
                             usage.reasoning_output_tokens,
                             0,
+                            receipt.observed_effective_mode,
                             "usage_estimated",
                             usage.input_tokens + usage.output_tokens,
                             usage.input_tokens,

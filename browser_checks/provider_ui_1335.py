@@ -108,12 +108,30 @@ def model_catalog(connection_id):
             modes = modes[:1]
         efforts = [{"id": "high", "label": "High"}, {"id": "medium", "label": "Medium"}]
         models = [
-            {"id": "top", "label": "Top", "relative_cost": "$$",
-             "availability": "available", "efforts": efforts, "modes": modes},
-            {"id": "middle", "label": "Middle", "relative_cost": "$",
-             "availability": "available", "efforts": efforts, "modes": modes[:1]},
-            {"id": "low", "label": "Low", "relative_cost": "$",
-             "availability": "available", "efforts": efforts, "modes": modes},
+            {
+                "id": "top",
+                "label": "Top",
+                "relative_cost": "$$",
+                "availability": "available",
+                "efforts": efforts,
+                "modes": modes,
+            },
+            {
+                "id": "middle",
+                "label": "Middle",
+                "relative_cost": "$",
+                "availability": "available",
+                "efforts": efforts,
+                "modes": modes[:1],
+            },
+            {
+                "id": "low",
+                "label": "Low",
+                "relative_cost": "$",
+                "availability": "available",
+                "efforts": efforts,
+                "modes": modes,
+            },
         ]
     elif connection_id == personal["connection_id"]:
         models = [
@@ -166,8 +184,11 @@ def model_catalog(connection_id):
         "models": models,
         "selected_model_id": selected[0],
         "selected_thinking_id": selected[1],
-        **({"selected_mode_id": mode_preferences.get(connection_id, "standard")}
-           if state["mode_fixture"] and connection_id == sponsored["connection_id"] else {}),
+        **(
+            {"selected_mode_id": mode_preferences.get(connection_id, "standard")}
+            if state["mode_fixture"] and connection_id == sponsored["connection_id"]
+            else {}
+        ),
     }
 
 
@@ -271,6 +292,10 @@ def provider_api(route):
             receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
             preferences[connection_id] = (body["model_id"], body["thinking_id"])
             catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
+            # The real backend also advances owner revision on fenced saves;
+            # otherwise the role pill would keep an obsolete Standard catalog.
+            if state["mode_fixture"] and body.get("expected_selection_revision") is not None:
+                state["revision"] += 1
             if state["catalog_failure_after_commit"]:
                 state["catalog_failure_after_commit"] = False
                 state["catalog_failure"] = True
@@ -280,7 +305,11 @@ def provider_api(route):
                 route.fulfill(status=503, json={"detail": "fixture catalog unavailable"})
                 return
         result = model_catalog(connection_id)
-        if action == "models" and state["mode_readback_pending"] and connection_id == sponsored["connection_id"]:
+        if (
+            action == "models"
+            and state["mode_readback_pending"]
+            and connection_id == sponsored["connection_id"]
+        ):
             state["mode_readback_pending"] = False
             result["selected_mode_id"] = "standard"
     elif path == "gemini/start":
@@ -309,8 +338,10 @@ def provider_api(route):
         }
     elif path == "gemini/resume":
         assert body == {}
-        result = {"pending_id": f"pending-{state['attempt']}",
-                  "account_label": "fixture-b@example.invalid"}
+        result = {
+            "pending_id": f"pending-{state['attempt']}",
+            "account_label": "fixture-b@example.invalid",
+        }
     elif path == "gemini/projects":
         assert body["pending_id"] == f"pending-{state['attempt']}"
         if state["gemini_projects_busy"]:
@@ -410,8 +441,12 @@ def provider_api(route):
         assert body["location"] == "global"
         assert body["project_id"] != "denied-project"
         models = model_catalog("gemini-fixture")["models"]
-        assert any(m["id"] == body["model_id"] and m["availability"] == "available"
-                   and body["thinking_id"] in {e["id"] for e in m["efforts"]} for m in models)
+        assert any(
+            m["id"] == body["model_id"]
+            and m["availability"] == "available"
+            and body["thinking_id"] in {e["id"] for e in m["efforts"]}
+            for m in models
+        )
         preferences["gemini-fixture"] = (body["model_id"], body["thinking_id"])
         connection = {
             "connection_id": "gemini-fixture",
@@ -1183,11 +1218,15 @@ with sync_playwright() as playwright:
     expect(mode_picker).to_have_attribute("data-value", "pro")
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High · Pro")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · High · Pro"
+    )
     original_width = primary_pill.bounding_box()["width"]
     original_writes = count(mode_path)
     primary_pill.press("ArrowDown")
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Low $ · High · Pro"
+    )
     assert count(mode_path) == original_writes + 1
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     assert abs(primary_pill.bounding_box()["width"] - original_width) <= 1
@@ -1196,30 +1235,42 @@ with sync_playwright() as playwright:
     expect(confirmation).to_be_visible()
     assert count(mode_path) == original_writes + 1
     confirmation.get_by_role("button", name="Cancel").click()
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Low $ · High · Pro"
+    )
     primary_pill.press("ArrowDown")
     confirmation.get_by_role("button", name="Confirm").click()
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High · Pro")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · High · Pro"
+    )
     primary_pill.click(position={"x": 15, "y": 5})
     dialog.get_by_role("button", name="Swap with Secondary").click()
-    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High · Pro")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · High · Pro"
+    )
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     secondary_width = secondary_pill.bounding_box()["width"]
     secondary_pill.press("ArrowDown")
-    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Low $ · High · Pro"
+    )
     secondary_write = [body for name, body in calls if name == mode_path][-1]
     assert secondary_write["slot"] == "secondary" and secondary_write["mode_id"] == "pro"
     assert abs(secondary_pill.bounding_box()["width"] - secondary_width) <= 1
     secondary_pill.press("ArrowDown")
     confirmation.get_by_role("button", name="Confirm").click()
-    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High · Pro")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · High · Pro"
+    )
     secondary_pill.click(position={"x": 15, "y": 5})
     expect(mode_picker).to_have_attribute("data-value", "pro")
     # A rejected mode change must preserve the actual saved Pro selection.
     state["mode_reject"] = True
     mode_picker.click()
-    page.get_by_role("listbox", name="Mode").get_by_role("option", name="Standard", exact=True).click()
+    page.get_by_role("listbox", name="Mode").get_by_role(
+        "option", name="Standard", exact=True
+    ).click()
     expect(dialog.get_by_role("alert")).to_contain_text("Selection was rejected")
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1230,17 +1281,25 @@ with sync_playwright() as playwright:
     state["mode_bad_readback"] = True
     mode_thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
     mode_thinking.click()
-    page.get_by_role("listbox", name="Thinking").get_by_role("option", name="Medium", exact=True).click()
-    expect(dialog.get_by_role("alert")).to_contain_text("Selection saved; current status could not be read")
+    page.get_by_role("listbox", name="Thinking").get_by_role(
+        "option", name="Medium", exact=True
+    ).click()
+    expect(dialog.get_by_role("alert")).to_contain_text(
+        "Selection saved; current status could not be read"
+    )
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
-    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · Medium · Pro")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · Medium · Pro"
+    )
     # Revoked availability must not fabricate a Mode choice or rotate Pro away.
     state["mode_revoked"] = True
     state["revision"] += 1
     page.reload()
-    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Model unavailable")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Model unavailable"
+    )
     revoked_writes = count(mode_path)
     secondary_pill.press("ArrowDown")
     expect(dialog).to_be_visible()
@@ -1427,9 +1486,11 @@ with sync_playwright() as playwright:
     assert count("gemini/confirm") == old_confirm
     assert count("gemini/commit-selection") == 1
     accepted_pair = [body for name, body in calls if name == "gemini/commit-selection"][-1]
-    assert (accepted_pair["project_id"], accepted_pair["model_id"], accepted_pair["thinking_id"]) == (
-        "manual-project", "fixture-gemini-a", "dynamic-a"
-    )
+    assert (
+        accepted_pair["project_id"],
+        accepted_pair["model_id"],
+        accepted_pair["thinking_id"],
+    ) == ("manual-project", "fixture-gemini-a", "dynamic-a")
     assert preferences["gemini-fixture"] == ("fixture-gemini-a", "dynamic-a")
     model_picker = dialog.get_by_role("combobox", name="Model", exact=True)
     thinking_picker = dialog.get_by_role("combobox", name="Thinking", exact=True)
