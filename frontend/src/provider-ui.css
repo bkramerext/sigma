@@ -140,3 +140,99 @@
   min-width: 0;
   max-width: min(330px, calc(100vw - 20px));
 }
+
+
+/* Role PMT header: pack both rows from the RIGHT instead of pinning
+   About/Settings to an obsolete left model column. The top row is
+   Admin · About · Settings · Google; the bottom row is
+   Primary · Secondary, with Secondary anchored under Google.
+   Home and Project use the same gaps and alignment. */
+@media (min-width: 1001px) {
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group) {
+    display: grid;
+    grid-template-areas: none;
+    grid-template-columns: max-content max-content;
+    grid-template-rows: var(--sigma-header-row-one, 34px) max-content;
+    column-gap: var(--identity-pill-gap, 12px);
+    row-gap: var(--sigma-project-pill-row-gap, 12px);
+    justify-content: end;
+    justify-items: end;
+    align-items: start;
+    width: max-content;
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-model-column {
+    grid-area: auto;
+    grid-column: 1;
+    grid-row: 1;
+    width: max-content;
+    min-width: 0;
+    max-width: none;
+    justify-self: end;
+    align-self: start;
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-model-column .sigma-header-secondary-row {
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--identity-pill-gap, 12px);
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-model-column .sigma-header-about-model-anchor {
+    align-items: flex-end;
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-model-column .sigma-header-first-row {
+    width: max-content;
+    justify-content: flex-end;
+    gap: var(--identity-pill-gap, 12px);
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-model-column .sigma-header-first-row
+      > :is(.home-settings-pill, .project-global-settings-pill) {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 47px;
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-account-column {
+    display: contents;
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-account-column > .project-google-signin {
+    grid-area: auto;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+  :is(.home-page .home-account-grid,
+      .workspace-page .project-art-header .header-controls):has(
+        > .sigma-header-account-column .provider-role-pill-group)
+      > .sigma-header-account-column > .provider-role-pill-group {
+    grid-area: auto;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    align-self: start;
+    margin: 0;
+    gap: var(--identity-pill-gap, 12px);
+    flex-wrap: nowrap;
+  }
+}
