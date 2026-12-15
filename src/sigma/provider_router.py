@@ -482,6 +482,71 @@ def make_provider_router(
         assert fence is not None
         return fence
 
+    async def promote_verified_secondary(
+        request_snapshot: SnapshotFence, session: VerifiedSession
+    ) -> None:
+        """Promote usable Secondary automatically before publishing UI state.
+
+        This is server-side reconciliation, not a UI-only role-label swap.
+        Avoid nesting independent authorization snapshot fences.
+        """
+        async with request_snapshot(session, None) as snapshot:
+            _check(session, snapshot)
+            primary = _inventory(store, session, snapshot)
+            secondary = _inventory(store, session, snapshot, slot="secondary")
+            if primary["revision"] != secondary["revision"]:
+                return
+            old_primary = primary["requested_connection_id"]
+            primary_id = primary["effective_connection_id"]
+            secondary_id = secondary["effective_connection_id"]
+            if not secondary_id or secondary["requested_connection_id"] != secondary_id:
+                return
+            revision = primary["revision"]
+
+        def usable(snapshot: ProviderSnapshot, connection_id: str, slot: PMTSlot) -> bool:
+            if connection_id not in _authorized(snapshot) or snapshot.scope is None:
+                return False
+            pref = store.preference(session.owner, connection_id, slot=slot)
+            catalog = catalog_dto(
+                scope=snapshot.scope,
+                revision=pref.revision,
+                models=snapshot.models,
+                selected_model_id=pref.model_id,
+                selected_thinking_id=pref.thinking_id,
+                require_streaming=False,
+            )
+            return any(
+                row["id"] == pref.model_id
+                and row["availability"] == "available"
+                and any(effort["id"] == pref.thinking_id for effort in row["efforts"])
+                for row in catalog["models"]
+            )
+
+        # A transient catalogue read failure is unknown, not proof that a
+        # working Primary failed. Never demote it based on an API timeout.
+        if primary_id:
+            async with request_snapshot(session, primary_id) as snapshot:
+                _check(session, snapshot)
+                if usable(snapshot, primary_id, "primary"):
+                    return
+        async with request_snapshot(session, secondary_id) as snapshot:
+            _check(session, snapshot, secondary_id)
+            if not usable(snapshot, secondary_id, "secondary"):
+                return
+            kind = _authorized(snapshot).get(secondary_id)
+            if kind is None:
+                return
+            pref = store.preference(session.owner, secondary_id, slot="secondary")
+            # This CAS is idempotent. A later manual change or role swap wins.
+            store.promote_secondary(
+                session.owner,
+                expected_revision=revision,
+                expected_primary_id=old_primary,
+                secondary_connection_id=secondary_id,
+                secondary_preference_revision=pref.revision,
+                verified_kind=kind,
+            )
+
     @router.get(_PREFIX)
     async def inventory(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
@@ -489,6 +554,7 @@ def make_provider_router(
         request_snapshot = for_request(request, session)
         if managed_sponsored_default:
             await initialize_verified_sponsored_default(store, request_snapshot, session)
+        await promote_verified_secondary(request_snapshot, session)
         async with request_snapshot(session, None) as snapshot:
             _check(session, snapshot)
             result = _inventory(store, session, snapshot)
