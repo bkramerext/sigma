@@ -293,11 +293,22 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                         "output_tokens_details": {"reasoning_tokens": 0},
                     },
                 }
-                event = {"type": "response.completed", "sequence_number": 0, "response": response}
+                created = {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": response["id"]},
+                }
+                completed = {
+                    "type": "response.completed",
+                    "sequence_number": 1,
+                    "response": response,
+                }
                 return httpx.Response(
                     200,
                     headers={"Content-Type": "text/event-stream"},
-                    content=("data: " + json.dumps(event) + "\n\n").encode(),
+                    content="".join(
+                        "data: " + json.dumps(event) + "\n\n" for event in (created, completed)
+                    ).encode(),
                 )
 
             module_httpx = SimpleNamespace(**vars(httpx))
@@ -501,8 +512,22 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                     async def stop(connection):
                         entered.clear()
                         task = asyncio.create_task(client.post(url, json=generation(connection)))
+                        checkpoint_ready = asyncio.create_task(entered.wait())
                         try:
-                            await asyncio.wait_for(entered.wait(), timeout=45)
+                            done, _ = await asyncio.wait(
+                                {task, checkpoint_ready},
+                                timeout=45,
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if task in done:
+                                early = task.result()
+                                self.fail(
+                                    f"Paper request ended before checkpoint: "
+                                    f"HTTP {early.status_code}: {early.text}"
+                                )
+                            self.assertIn(
+                                checkpoint_ready, done, f"Checkpoint timeout; sends={calls!r}"
+                            )
                             stopped = await client.post(
                                 url + "/cancel", json={**payload(connection), "run_id": run_id}
                             )
@@ -512,9 +537,10 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(result[-1]["type"], "error", result[-1])
                             self.assertIn("cancelled", result[-1]["error"])
                         finally:
+                            checkpoint_ready.cancel()
                             if not task.done():
                                 task.cancel()
-                                await asyncio.gather(task, return_exceptions=True)
+                            await asyncio.gather(task, checkpoint_ready, return_exceptions=True)
 
                     async def assert_denied_continuations(first, checkpoint, original_attempt):
                         nonlocal budget
