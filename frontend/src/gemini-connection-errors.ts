@@ -1,8 +1,17 @@
 /** Diagnostic information restricted to safe stages/codes, never Google payloads. */
 export class GeminiConnectionStageError extends Error {
-  constructor(readonly stage: 'authorization' | 'project discovery',
-    readonly status?: number, readonly code?: string, readonly diagnostic?: string) {
+  readonly stage: 'authorization' | 'project discovery';
+  readonly status?: number;
+  readonly code?: string;
+  readonly diagnostic?: string;
+
+  constructor(stage: 'authorization' | 'project discovery',
+    status?: number, code?: string, diagnostic?: string) {
     super('Gemini ' + stage + ' failed');
+    this.stage = stage;
+    this.status = status;
+    this.code = code;
+    this.diagnostic = diagnostic;
   }
 }
 
