@@ -18,6 +18,7 @@ from sigma.inference_adapter import (
     InferenceBinding,
     InferenceObservation,
     Limits,
+    openai_reasoning_payload,
     prepare_openai,
 )
 from sigma.inference_adapter import dispatch_openai as dispatch_agentic_openai
@@ -117,7 +118,7 @@ async def infer_agentic_step(
                 "model": binding.model,
                 "store": False,
                 "max_output_tokens": limits.output_tokens,
-                "reasoning": {"effort": binding.effort},
+                "reasoning": openai_reasoning_payload(binding),
                 "instructions": instructions,
                 "input": context,
                 "text": {
@@ -216,7 +217,7 @@ async def infer_proposal_text(
             "model": binding.model,
             "store": False,
             "max_output_tokens": limits.output_tokens,
-            "reasoning": {"effort": binding.effort},
+            "reasoning": openai_reasoning_payload(binding),
             "instructions": instructions,
             "input": context,
             "text": {
