@@ -319,3 +319,7 @@ Operator reports ALL 6 idle (last: G idle); campaign #1550 was MERGED to main as
 GREEN — your PATCH /85 at f12881cfafbd1a5e25794f9947e04958a15000e7 was consumed and **integrated** into #1543 head ab2da7c1 by coordinator, exactly five changed paths with nonforce update; no repeat. Finish bounded independent acceptance review of combined Mode-v7 promotion source in current #1543 and describe 2–3 necessary regression assertions; if safe, G FINAL REVIEW /87 PASS on promotion lane and PARK. If a concrete conflict with main's now-merged #1545 is verified, provide path/line and exact minimal correction on isolated branch; no speculative refactors and do not edit C/R attestation or M UI. No direct PR/main writes.
 
 POKE | G | NOW
+
+## DIRECTIVE 2026-12-15/88 — ONE PR #1543 FINISH, NO CONTENTION
+Only PR #1543 remains open; head ab2da7c1c223196a0edcc21f5df1f221ccf01db4, main 9c018ee1085b088564e6328404177ce59ec05949. Coordinator exclusively integrates and merges. All changes isolated, no new features or paid inference, no force push or shared PR ref edits. Worker scopes do NOT overlap. /88 G: READ-ONLY focused final source review of Mode-v7 secondary promotion currently integrated in #1543. Validate current main #1545 guarantees are preserved, verified exact mode/model/effort/owner/project/payer and atomic CAS, strict no Pro→Standard fallback or unverified catalog. Report G REVIEW PASS/FAIL with exact source lines and 2-3 negative assertions. No edits or PR/main write.
+POKE | G | NOW
