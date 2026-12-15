@@ -168,6 +168,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         "locator",
     )
     asyncio.run(native.finish(second, AttemptReceipt("unknown"), "claim-3"))
+
     def history_snapshot():
         with cloud_research._transaction() as db:
             return tuple(

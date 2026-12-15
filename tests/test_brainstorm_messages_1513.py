@@ -99,7 +99,11 @@ class BrainstormMessagesTests(unittest.TestCase):
             bm.KEY: bm.VERSION,
             "problem": "Compare constructions.",
             "artifacts": [],
-            "session_settings": {"brainstorm_mode": True, "supervisor_mode": "medium"},
+            "session_settings": {
+                "brainstorm_mode": True,
+                "supervisor_mode": "medium",
+                session_supervisor.STEERING_KEY: session_supervisor.STEERING_V2,
+            },
             "steps": [
                 {
                     bm.KEY: bm.VERSION,
@@ -130,18 +134,14 @@ class BrainstormMessagesTests(unittest.TestCase):
                     "kind": "guidance",
                     "text": "Check the boundary.",
                     "submitted_at": "2026-01-01T00:00:00Z",
-                    "deliveries": [
-                        {"strategy_id": "s", "role": "skeptic", "status": "queued"}
-                    ],
+                    "deliveries": [{"strategy_id": "s", "role": "skeptic", "status": "queued"}],
                 }
             ],
         }
         original = deepcopy(record)
         for role in ("investigator", "skeptic"):
             with self.subTest(role=role):
-                context, *_ = rs._portfolio_dispatch_context(
-                    record, branch, role, 2, "s", None, []
-                )
+                context, *_ = rs._portfolio_dispatch_context(record, branch, role, 2, "s", None, [])
                 self.assertEqual(
                     [row["message"] for row in context["brainstorm_messages"]],
                     ["An exact prior message."],
