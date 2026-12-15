@@ -581,6 +581,60 @@ class ProviderSettings:
             )
             return self._public_receipt(operation_id, row)
 
+    def promote_secondary(
+        self,
+        owner: str,
+        *,
+        expected_revision: str,
+        expected_primary_id: str | None,
+        secondary_connection_id: str,
+        secondary_preference_revision: str,
+        verified_kind: Kind,
+    ) -> bool:
+        """Atomically move a verified Secondary PMT into an unusable Primary.
+
+        The caller verifies the old Primary is unusable and independently
+        attests the exact Secondary model/Thinking and connection authorization.
+        CAS prevents overwriting concurrent owner changes or model rotations.
+        """
+        for value in (
+            owner, expected_revision, secondary_connection_id, secondary_preference_revision
+        ):
+            _identifier(value)
+        if expected_primary_id is not None:
+            _identifier(expected_primary_id)
+        if verified_kind not in ("chatgpt", "chatgpt_sponsored", "gemini"):
+            raise ValueError("Invalid verified provider kind.")
+        with self._write() as db:
+            primary = self._selection(db, owner, "primary")
+            secondary = self._selection(db, owner, "secondary")
+            if (
+                primary.revision != expected_revision
+                or primary.requested != expected_primary_id
+                or secondary.requested != secondary_connection_id
+                or secondary.revision != expected_revision
+            ):
+                return False
+            pair = self._preference(db, owner, secondary_connection_id, "secondary")
+            if (
+                pair.revision != secondary_preference_revision
+                or pair.model_id is None
+                or pair.thinking_id is None
+            ):
+                return False
+            self._save_preference(
+                db, owner, secondary_connection_id, pair.model_id, pair.thinking_id, "primary"
+            )
+            last = dict(primary.last_selected)
+            last[verified_kind] = secondary_connection_id
+            db.execute(
+                "UPDATE provider_selection SET revision=revision+1,requested=?,"
+                "unresolved_legacy=NULL,last_selected=?,secondary_requested=NULL,"
+                "secondary_last_selected='{}',model_selection_enabled=1 WHERE owner=?",
+                (secondary_connection_id, json.dumps(last, sort_keys=True), owner),
+            )
+            return True
+
     def swap(
         self,
         owner: str,
