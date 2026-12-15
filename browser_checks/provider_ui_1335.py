@@ -48,6 +48,7 @@ state = {
     "personal_staging_available": False,
     "model_selection_enabled": True,
     "signed_out": False,
+    "secondary": None,
 }
 calls = []
 preferences = {}
@@ -76,6 +77,12 @@ def inventory():
             if state["explicit_selection"]
             else {}
         ),
+        **({"secondary": {
+            "configured": True,
+            "requested_connection_id": state["secondary"],
+            "effective_connection_id": state["secondary"],
+            "unavailable_reason": None,
+        }} if state["explicit_selection"] and state.get("secondary") else {}),
     }
 
 
@@ -170,6 +177,22 @@ def provider_api(route):
                 selected=body["connection_id"], mode="explicit", model_selection_enabled=True
             )
         state["revision"] += 1
+        result = inventory()
+    elif path == "providers/swap":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["expected_revision"] == str(state["revision"])
+        assert body["primary_connection_id"] == state["selected"]
+        assert body["secondary_connection_id"] == state["secondary"]
+        assert body["primary_preference_revision"] == str(
+            catalog_revisions.get(state["selected"], 0)
+        )
+        assert body["secondary_preference_revision"] == str(
+            catalog_revisions.get(state["secondary"], 0)
+        )
+        state["selected"], state["secondary"] = state["secondary"], state["selected"]
+        state["revision"] += 1
+        receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
         result = inventory()
     elif path.startswith("providers/"):
         _, connection_id, action = path.split("/")
@@ -1028,6 +1051,36 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     provider = dialog.get_by_role("combobox", name="Provider", exact=True)
     expect(dialog.get_by_role("checkbox", name="Enable model selection")).to_have_count(0)
+    expect(provider).to_have_attribute("data-value", "chatgpt")
+    # Dual PMT roles each have a full two-line pill; the rightmost anchor
+    # is reserved for Secondary while Primary moves to its left.
+    dialog.get_by_role("button", name="Close model provider").click()
+    state["secondary"] = sponsored["connection_id"]
+    state["revision"] += 1
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    primary_pill = page.get_by_role("combobox", name=re.compile(r"^Primary ·"))
+    secondary_pill = page.get_by_role("combobox", name=re.compile(r"^Secondary ·"))
+    expect(primary_pill).to_contain_text("Primary · ChatGPT")
+    expect(secondary_pill).to_contain_text("Secondary · ChatGPT Sponsored")
+    expect(primary_pill).to_contain_text("Personal model · High")
+    bounds = [item.bounding_box() for item in (primary_pill, secondary_pill)]
+    assert all(bounds) and bounds[0]["x"] < bounds[1]["x"], bounds
+    secondary_pill.click(position={"x": 15, "y": 5})
+    expect(dialog.get_by_role("tab", name="Secondary")).to_have_attribute("aria-selected", "true")
+    expect(dialog.get_by_role("combobox", name="Model")).to_be_visible()
+    expect(dialog.get_by_role("combobox", name="Thinking")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_enabled()
+    before_swap = count("providers/swap")
+    dialog.get_by_role("button", name="Swap with Primary").click()
+    assert count("providers/swap") == before_swap + 1
+    expect(primary_pill).to_contain_text("ChatGPT Sponsored")
+    expect(secondary_pill).to_contain_text("ChatGPT")
+    dialog.get_by_role("button", name="Close model provider").click()
+    state.update(secondary=None, selected=personal["connection_id"])
+    state["revision"] += 1
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(secondary_pill).to_have_count(0)
+    role_pill.click(position={"x": 15, "y": 5})
     expect(provider).to_have_attribute("data-value", "chatgpt")
     before = count("providers/select")
     with page.expect_response(
