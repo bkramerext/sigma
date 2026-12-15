@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
@@ -387,45 +387,49 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                     if line.startswith("data: ")
                 ]
 
-            with (
-                patch.object(api, "_PROVIDER_RELEASE_READY", True),
-                patch.object(cloud_auth, "current_principal", fixture.real_principal),
-                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
-                patch.object(
-                    registration,
-                    "_vertex_scope_verifier",
-                    side_effect=lambda *args, **kwargs: (
-                        vertex_available and verifier(*args, **kwargs)
+            with ExitStack() as stack:
+                for context in (
+                    patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                    patch.object(cloud_auth, "current_principal", fixture.real_principal),
+                    patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                    patch.object(
+                        registration,
+                        "_vertex_scope_verifier",
+                        side_effect=lambda *args, **kwargs: (
+                            vertex_available and verifier(*args, **kwargs)
+                        ),
                     ),
-                ),
-                patch.object(
-                    api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
-                ),
-                patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
-                patch.object(papers, "configuration", side_effect=native_configuration),
-                patch.object(registration, "managed_local_candidate", True),
-                patch.object(registration, "managed_launch_selection", side_effect=managed_selection),
-                patch.object(registration, "_managed_snapshot_fence", registration.snapshot_fence),
-                patch(
-                    "sigma.provider_openai_authority.sponsored_plan_credential_fence",
-                    side_effect=native_credential,
-                ),
-                patch(
-                    "sigma.provider_openai_authority.context_scope",
-                    side_effect=lambda *_: native_scope,
-                ),
-                patch.object(papers, "httpx", module_httpx),
-                patch.object(papers, "generate", side_effect=generate),
-                patch.object(
-                    paper_inference, "dispatch_openai", side_effect=AssertionError("Not native")
-                ),
-                patch.object(paper_inference, "dispatch_vertex", side_effect=vertex_adapter),
-                patch.object(
-                    papers.paper_writing_sources,
-                    "select",
-                    new=AsyncMock(return_value=([], "unavailable")),
-                ),
-            ):
+                    patch.object(
+                        api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
+                    ),
+                    patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
+                    patch.object(papers, "configuration", side_effect=native_configuration),
+                    patch.object(registration, "managed_local_candidate", True),
+                    patch.object(
+                        registration, "managed_launch_selection", side_effect=managed_selection
+                    ),
+                    patch.object(registration, "_managed_snapshot_fence", registration.snapshot_fence),
+                    patch(
+                        "sigma.provider_openai_authority.sponsored_plan_credential_fence",
+                        side_effect=native_credential,
+                    ),
+                    patch(
+                        "sigma.provider_openai_authority.context_scope",
+                        side_effect=lambda *_: native_scope,
+                    ),
+                    patch.object(papers, "httpx", module_httpx),
+                    patch.object(papers, "generate", side_effect=generate),
+                    patch.object(
+                        paper_inference, "dispatch_openai", side_effect=AssertionError("Not native")
+                    ),
+                    patch.object(paper_inference, "dispatch_vertex", side_effect=vertex_adapter),
+                    patch.object(
+                        papers.paper_writing_sources,
+                        "select",
+                        new=AsyncMock(return_value=([], "unavailable")),
+                    ),
+                ):
+                    stack.enter_context(context)
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
                     base_url="http://localhost:9999",
@@ -496,6 +500,47 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                                 task.cancel()
                                 await asyncio.gather(task, return_exceptions=True)
 
+                    async def assert_denied_continuations(first, checkpoint, original_attempt):
+                        nonlocal budget
+                        # Denied continuations cannot alter accepted work or send again.
+                        with self.subTest(case="changed cap"):
+                            budget = replace(original_budget, call_limit=13)
+                            denied = await client.post(url, json=generation(vertex))
+                            self.assertEqual(denied.status_code, 409, denied.text)
+                            budget = original_budget
+                            self.assertEqual(ledger(), first)
+                            self.assertEqual(saved_work(), checkpoint)
+                        for state in ("unknown", "conflict"):
+                            with self.subTest(case=state):
+                                attempt_id = original_attempt["attempt_id"]
+                                with cloud_research._transaction() as db:
+                                    db.execute(
+                                        "UPDATE native_auxiliary_claims_v1 SET state=? WHERE call_id=?",
+                                        (state, attempt_id),
+                                    )
+                                    db.execute(
+                                        "UPDATE calls SET status='unknown' WHERE call_id=?",
+                                        (attempt_id,),
+                                    )
+                                held = ledger()
+                                denied = await client.post(url, json=generation(vertex))
+                                self.assertEqual(denied.status_code, 409, denied.text)
+                                self.assertEqual(ledger(), held)
+                                self.assertEqual(saved_work(), checkpoint)
+                                self.assertEqual(len(calls), 1)
+                                # Restore the synthetic fixture for the next case.
+                                with cloud_research._transaction() as db:
+                                    db.execute(
+                                        "UPDATE native_auxiliary_claims_v1 SET state='settled' "
+                                        "WHERE call_id=?",
+                                        (attempt_id,),
+                                    )
+                                    db.execute(
+                                        "UPDATE calls SET status='usage_estimated' WHERE call_id=?",
+                                        (attempt_id,),
+                                    )
+                        self.assertEqual(ledger(), first)
+
                     await select(sponsor, "gpt-6.1-sol")
                     await stop(sponsor)
                     first = ledger()
@@ -510,44 +555,7 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                     phase = 1
                     await select(vertex, "gemini-3.5-flash")
 
-                    # Denied continuations cannot alter accepted work or send again.
-                    with self.subTest(case="changed cap"):
-                        budget = replace(original_budget, call_limit=13)
-                        denied = await client.post(url, json=generation(vertex))
-                        self.assertEqual(denied.status_code, 409, denied.text)
-                        budget = original_budget
-                        self.assertEqual(ledger(), first)
-                        self.assertEqual(saved_work(), checkpoint)
-                    for state in ("unknown", "conflict"):
-                        with self.subTest(case=state):
-                            attempt_id = original_attempt["attempt_id"]
-                            with cloud_research._transaction() as db:
-                                db.execute(
-                                    "UPDATE native_auxiliary_claims_v1 SET state=? WHERE call_id=?",
-                                    (state, attempt_id),
-                                )
-                                db.execute(
-                                    "UPDATE calls SET status='unknown' WHERE call_id=?",
-                                    (attempt_id,),
-                                )
-                            held = ledger()
-                            denied = await client.post(url, json=generation(vertex))
-                            self.assertEqual(denied.status_code, 409, denied.text)
-                            self.assertEqual(ledger(), held)
-                            self.assertEqual(saved_work(), checkpoint)
-                            self.assertEqual(len(calls), 1)
-                            # Restore the synthetic fixture for the next case.
-                            with cloud_research._transaction() as db:
-                                db.execute(
-                                    "UPDATE native_auxiliary_claims_v1 SET state='settled' "
-                                    "WHERE call_id=?",
-                                    (attempt_id,),
-                                )
-                                db.execute(
-                                    "UPDATE calls SET status='usage_estimated' WHERE call_id=?",
-                                    (attempt_id,),
-                                )
-                    self.assertEqual(ledger(), first)
+                    await assert_denied_continuations(first, checkpoint, original_attempt)
                     # Remove the historical sponsor credential from the actual
                     # account inventory; no old-payer lookup may be necessary.
                     key = os.environ.pop("SIGMA_CLOUD_OPENAI_API_KEY")
