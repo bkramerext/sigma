@@ -39,31 +39,20 @@ with sync_playwright() as playwright:
 
         phase("dialog-escape")
         open_provider()
-        open_disconnect()
-        phase("escape-confirmation")
-        page.keyboard.press("Escape")
-        phase("dialog-stale")
-        open_disconnect()
-        phase("close-stale")
-        confirmation = page.get_by_role("dialog", name="Disconnect Gemini?")
-        expect(confirmation.get_by_role("button", name="Disconnect", exact=True)).to_be_disabled()
-        page.keyboard.press("Escape")
-        expect(confirmation).to_have_count(0)
+        phase("escape-closed")
         page.keyboard.press("Escape")
 
+        # One click performs only the scoped disconnect; there is no
+        # secondary confirmation modal. The parent remains open for Reconnect.
         phase("dialog-disconnect")
         open_provider()
         open_disconnect()
-        page.get_by_role("dialog", name="Disconnect Gemini?").get_by_role(
-            "button", name="Disconnect", exact=True
-        ).click()
+        expect(page.get_by_role("dialog", name="Disconnect Gemini?")).to_have_count(0)
 
         phase("dialog-reconnect")
-        open_provider()
         provider = page.get_by_role("dialog", name="Model provider")
-        provider.get_by_role("combobox", name="Provider").click()
-        provider.get_by_role("option", name="Gemini", exact=True).click()
-        provider.get_by_role("button", name="Connect", exact=True).click()
+        expect(provider).to_be_visible()
+        provider.get_by_role("button", name="Reconnect", exact=True).click()
 
         phase("model-minimal")
         page.get_by_role("button", name="Model Fixture A · $, Thinking · High").press("ArrowDown")

@@ -269,23 +269,18 @@ async function run() {
 
   render(d, 'dialog');
   const parent = () => document.querySelector<HTMLDialogElement>('dialog.model-provider-dialog[open]');
-  const confirmation = () => document.querySelector<HTMLDialogElement>('dialog.google-account-dialog[open]');
   result.dataset.phase = 'dialog-escape';
-  await until(() => !!confirmation(), 'Confirmation did not open');
-  result.dataset.phase = 'escape-confirmation';
-  await until(() => !confirmation(), 'Escape did not close confirmation');
-  assert(parent(), 'Escape also closed parent dialog');
-  await until(() => document.activeElement?.textContent === 'Disconnect Gemini', 'Focus not restored');
-  result.dataset.phase = 'dialog-stale';
-  await until(() => !!confirmation(), 'Second confirmation did not open');
+  await until(() => !!parent(), 'Model provider dialog did not open');
+  result.dataset.phase = 'escape-closed';
+  await until(() => !parent(), 'Escape did not close the model provider dialog');
+
+  // A refreshed durable revision must be used for the next one-click
+  // disconnect. Stale mutation rejection was already asserted above.
   const newer = { ...reconnected, revision: 'inventory-r3' };
   const competing = context().refresh();
   (await next('/api/ai/providers')).respond(newer);
   await competing;
-  await until(() => !!confirmation()?.querySelector('button:disabled'), 'Stale confirmation not disabled');
-  assert(requests.length === 0, 'Stale confirmation wrote without approval');
-  result.dataset.phase = 'close-stale';
-  await until(() => !parent(), 'Stale parent did not close');
+  assert(requests.length === 0, 'Refresh caused an unintended provider write');
 
   result.dataset.phase = 'dialog-disconnect';
   const clicked = await next('/api/ai/gemini/disconnect', 'POST');
@@ -296,7 +291,7 @@ async function run() {
   (await next('/api/ai/gemini/operations/' + clickedId)).respond({ operation_id: clickedId, status: 'applied', connection_id: 'same-connection' });
   (await next('/api/ai/providers')).respond(removed);
   (await next('/api/ai/providers')).respond(removed);
-  await until(() => !parent() && !context().busy && context().inventory?.effective_connection_id === null, 'Disconnect dialog did not finish');
+  await until(() => !!parent() && !context().busy && context().inventory?.effective_connection_id === null, 'One-click disconnect did not settle in the still-open dialog');
   assert(context().inventory?.requested_connection_id === 'same-connection', 'Dialog disconnect changed selection');
 
   result.dataset.phase = 'dialog-reconnect';
