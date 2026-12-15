@@ -1205,6 +1205,15 @@ with sync_playwright() as playwright:
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High · Pro")
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
+    secondary_width = secondary_pill.bounding_box()["width"]
+    secondary_pill.press("ArrowDown")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
+    secondary_write = [body for name, body in calls if name == mode_path][-1]
+    assert secondary_write["slot"] == "secondary" and secondary_write["mode_id"] == "pro"
+    assert abs(secondary_pill.bounding_box()["width"] - secondary_width) <= 1
+    secondary_pill.press("ArrowDown")
+    confirmation.get_by_role("button", name="Confirm").click()
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High · Pro")
     secondary_pill.click(position={"x": 15, "y": 5})
     expect(mode_picker).to_have_attribute("data-value", "pro")
     # A rejected mode change must preserve the actual saved Pro selection.
