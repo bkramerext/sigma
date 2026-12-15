@@ -114,7 +114,7 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
       }}>
       <span className="provider-role-pill-top">
         <span className={`connection-dot connection-${usable ? 'connected' : 'disconnected'}`} aria-hidden="true"/>
-        <span>{role} · {provider}</span>
+        <span>{provider}</span>
       </span>
       <span className="provider-role-pill-bottom" aria-live="polite">{line}
         {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
