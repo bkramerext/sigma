@@ -2224,7 +2224,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             registered_config = await papers.configuration(view=view, context=credential)
         if not registered_config["available"]:
             raise ProjectError(registered_config["message"])
-        registered = None
+        registered_selection = native.selected
+        registered_funding = native.registration.funding_for(native.selected)
     elif registered is None:
         verified_view = await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
@@ -2329,12 +2330,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
         continue_funded_paper = resume_stopped
-        if native is not None and existing is not None:
-            # A bounded registered run cannot be reopened as an unbounded
-            # subscription run. Existing artifacts remain readable.
-            from sigma.provider_managed_legacy import require_unfunded_native_paper
-
-            await run_in_threadpool(require_unfunded_native_paper, native, run_id)
+        if native is not None and existing is not None and not resume_stopped:
+            raise ProjectError("Native paper continuation requires a stopped original job.")
         if registered is not None and existing is not None and resume_stopped:
             from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
             from sigma.provider_project_fence import execution_locator
@@ -2399,9 +2396,6 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     )
 
     async def generate_registered(*args, **kwargs):
-        if native is not None:
-            with use_native_selection(native):
-                return await papers.generate(*args, **kwargs)
         if registered is None:
             return await papers.generate(*args, **kwargs)
         registration, browser = registered
@@ -2416,6 +2410,14 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             continue_paper=continue_funded_paper,
             require_new_paper=fresh_rewind,
         ) as resolver:
+            if native is not None:
+                scoped = replace(
+                    native,
+                    auxiliary_job=getattr(resolver, "auxiliary_job"),
+                    execution_budget=getattr(resolver, "execution_budget"),
+                )
+                with use_native_selection(scoped):
+                    return await papers.generate(*args, **kwargs)
             with (
                 paper_inference.use_selection(registration.paper_selection(browser)),
                 paper_inference.use_route(resolver),
