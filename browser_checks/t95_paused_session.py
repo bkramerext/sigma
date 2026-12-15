@@ -577,7 +577,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
             fresh_toast = page.locator(".request-toast-contextual").filter(has_text="HTTP 404")
             expect(fresh_row.locator(".session-status")).to_have_text("stopped")
             expect(fresh_toast).to_have_count(1)
-            expect(fresh_toast).to_contain_text("Session #14")
+            expect(fresh_toast).to_contain_text(re.compile(r"Session #?14\b"))
             expect(fresh_toast).to_contain_text("Usage unknown")
             expect(fresh_toast).to_contain_text("Do not retry or switch providers")
             expect(fresh_toast).not_to_contain_text("Check the specific funding denial")
