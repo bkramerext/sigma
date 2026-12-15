@@ -38,7 +38,7 @@ jobs:
           ./sigma setup
           uv run --with playwright python -m playwright install chromium
       - name: Provider contract tests
-        run: node --experimental-strip-types --test frontend/tests/provider-ui-contract.test.mjs frontend/tests/model-cycle.test.mjs frontend/tests/gemini-connection-errors.test.mjs
+        run: node --experimental-strip-types --test frontend/tests/provider-ui-contract.test.mjs frontend/tests/model-cycle.test.mjs frontend/tests/gemini-connection-errors.test.mjs frontend/tests/model-pill-label.test.mjs
       - name: Mock-only Chromium provider UI acceptance
         shell: bash
         run: |

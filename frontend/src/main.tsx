@@ -11030,6 +11030,8 @@ function ConnectedModelPill({ enabled }: { enabled: boolean }) {
     && ai.info?.status === 'connected';
   const visible = sponsoredPillVisible || (!sponsoredSelected && personalConnected);
   if (providerUI && !providerUI.legacy) {
+     // Role-based model selection replaces the old standalone model pill.
+     if (providerUI.inventory?.explicit_selection) return null;
     const connection = providerUI.stale || !providerUI.inventory ? undefined : effectiveConnection(providerUI.inventory);
     return enabled && !googleRequired && connection
       ? <ConnectionModelSelector key={connection.connection_id + ':' + providerUI.inventory?.revision} connection={connection} transport={providerUI.transport} runMutation={providerUI.mutate} blocked={providerUI.busy} selectionRevision={providerUI.inventory?.secondary && providerUI.inventory.explicit_selection ? providerUI.inventory.revision : undefined}/> : null;

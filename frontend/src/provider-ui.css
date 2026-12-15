@@ -103,3 +103,40 @@
   .provider-role-pill-group.api-connection { gap: 5px; }
   .provider-role-pill details > summary { font-size: 10px; padding: 4px 9px; max-width: min(180px, calc(100vw - 20px)); }
 }
+
+/* The width reserve participates in intrinsic width without adding height.
+   Visible Model/Thinking text can change without moving neighboring pills. */
+.provider-role-pill details > summary {
+  display: grid;
+  grid-template-columns: max-content;
+  grid-template-rows: auto auto;
+  justify-items: center;
+  max-width: min(330px, calc(100vw - 20px));
+}
+.provider-role-pill-top,
+.provider-role-pill-bottom { grid-column: 1; }
+.provider-role-pill-top { grid-row: 1; }
+.provider-role-pill-bottom { grid-row: 2; }
+.provider-role-pill-width-reserve {
+  display: grid;
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.provider-role-pill-width-reserve > span { grid-area: 1 / 1; }
+.provider-role-pill-group.api-connection {
+  max-width: min(690px, calc(100vw - 20px));
+}
+/* The Google sign-in control matches the rightmost model pill's stable width. */
+:is(.home-page .home-account-grid, .workspace-page .project-art-header)
+.sigma-header-account-column:has(.provider-role-pill-group) > .project-google-signin {
+  box-sizing: border-box;
+  width: var(--sigma-right-role-pill-width, auto);
+  justify-self: end;
+  min-width: 0;
+  max-width: min(330px, calc(100vw - 20px));
+}

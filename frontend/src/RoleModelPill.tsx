@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
 import { compatibleEffort, eligibleModels, isHigherCost, providerLabels,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
 import { nextLowerCostModel } from './model-cycle';
+import { shortModelPillLine, pillWidthCandidates } from './model-pill-label';
 
 export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen, disabled, stale,
   sponsorAllowance, onTrigger }: {
@@ -48,8 +49,26 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const next = usable && current ? nextLowerCostModel(eligibleModels(current), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
-  const line = usable ? model!.label + ' · ' + effort!.label : available && !current && !error
+  const mode = (current as (Catalog & { selected_mode_id?: string }) | null)?.selected_mode_id;
+  const line = usable ? shortModelPillLine(model!, effort!.label, mode) : available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
+  const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro') : [];
+  // A role pill's intrinsic width remains fixed across every eligible model.
+  // The Google sign-in pill follows the rightmost role pill's measured width.
+  useLayoutEffect(() => {
+    const element = trigger.current;
+    const column = element?.closest<HTMLElement>('.sigma-header-account-column');
+    if (!element || !column || (slot === 'primary' && inventory.secondary?.configured)) return;
+    const sync = () => column.style.setProperty(
+      '--sigma-right-role-pill-width', Math.ceil(element.getBoundingClientRect().width) + 'px');
+    const observer = new ResizeObserver(sync);
+    observer.observe(element);
+    sync();
+    return () => {
+      observer.disconnect();
+      column.style.removeProperty('--sigma-right-role-pill-width');
+    };
+  }, [slot, inventory.secondary?.configured]);
   const allowance = connection?.provider === 'chatgpt_sponsored' && sponsorAllowance
     && sponsorAllowance !== 'Allowance unavailable' ? '; Allowance: ' + sponsorAllowance : '';
   const tooltip = role + ' · ' + provider + '; ' + (usable
@@ -99,6 +118,10 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
       </span>
       <span className="provider-role-pill-bottom" aria-live="polite">{line}
         {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
+      </span>
+      <span className="provider-role-pill-width-reserve" aria-hidden="true">
+        {widthCandidates.map((candidate, index) =>
+          <span key={index}>{candidate}{next ? ' ↻' : ''}</span>)}
       </span>
     </summary></details>
     {pending && <div className="project-model-confirm-popover provider-role-pill-confirm" role="group" aria-label="Confirm higher model cost">
