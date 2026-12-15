@@ -196,6 +196,169 @@ class NativeClaimsTests(unittest.TestCase):
                 if isinstance(error, ProjectError):
                     self.assertIs(raised.exception, error)
 
+    def test_native_paper_cap_counts_google_charge_with_zero_local_projection(self):
+        from decimal import Decimal
+
+        from sigma.inference_adapter import (
+            AttemptReceipt,
+            InferenceBinding,
+            Limits,
+            UsageObservation,
+            admit_wire,
+        )
+        from sigma.provider_accounting import Tariff
+        from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
+        from sigma.provider_auxiliary_jobs import AuxiliaryJob, _budget_schema, _schema
+        from sigma.provider_native_claims import (
+            reserve_native_auxiliary_attempt,
+            settle_native_auxiliary_attempt,
+        )
+        from sigma.provider_registration import ExecutionBudget
+
+        key = hashlib.sha256(repr(("workspace", "project", "paper", "run")).encode()).hexdigest()
+        job = AuxiliaryJob(
+            "paper-job",
+            "owner",
+            "workspace",
+            "project",
+            "paper.json",
+            "run",
+            "paper",
+            "owner",
+            key,
+            "lifetime",
+        )
+        limits = Limits(60, 1000, 1000, 50)
+        budget = ExecutionBudget(8, 1000, Decimal("0.20"), "all_provider", limits)
+        proof = ProjectAdmission(
+            job.owner,
+            job.workspace_id,
+            job.project_id,
+            "/paper.json",
+            job.locator,
+            ExecutionIdentity("paper", job.operation_id),
+            (1, 1),
+        )
+        payload = {
+            **self.payload,
+            "reasoning": {"effort": "high"},
+            "store": False,
+            "stream": True,
+        }
+        with cloud_research._transaction() as db:
+            _schema(db)
+            _budget_schema(db)
+            db.execute(
+                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,"
+                "created_at,updated_at,project_relpath,process_epoch,session_slot,job_kind) "
+                "VALUES(?,?,?,?,'running',?,?,?,?,0,'auxiliary')",
+                (
+                    job.job_id,
+                    job.workspace_id,
+                    job.project_id,
+                    job.key,
+                    "now",
+                    "now",
+                    job.locator,
+                    cloud_research._PROCESS_EPOCH,
+                ),
+            )
+            db.execute(
+                "INSERT INTO admitted_auxiliary_jobs_v1 VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    job.job_id,
+                    job.owner,
+                    job.workspace_id,
+                    job.project_id,
+                    job.locator,
+                    job.operation_id,
+                    job.kind,
+                    job.reservation_owner,
+                ),
+            )
+            db.execute(
+                "INSERT INTO admitted_auxiliary_budget_v1 VALUES(?,?,?,?,?,?)",
+                (
+                    job.job_id,
+                    budget.call_limit,
+                    budget.token_limit,
+                    budget.cost_scope,
+                    cloud_research._ceiling_units(Decimal("0.20")),
+                    job.lifetime,
+                ),
+            )
+        with (
+            patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=self.quota),
+            patch.object(cloud_research, "_ledger_workspace", return_value=self.quota.workspace),
+        ):
+            first = reserve_native_auxiliary_attempt(
+                self.live, self.selected, job, budget, payload, 50
+            )
+            first.dispatched = True
+            settle_native_auxiliary_attempt(
+                first, input_tokens=10, output_tokens=10, estimated_cost_usd=0.02
+            )
+            binding = InferenceBinding(
+                job.owner,
+                job.project_id,
+                job.operation_id,
+                "google-attempt",
+                "google-connection",
+                "vertex",
+                "gemini",
+                "google_project",
+                "google-principal",
+                "billing-project",
+                "global",
+                "generation",
+                "gemini-fixture",
+                "high",
+            )
+            tariff = Tariff("fixture", *([Decimal(1000)] * 4))
+            policy = AdmissionPolicy(
+                job.job_id,
+                job.workspace_id,
+                50,
+                50,
+                budget.call_limit,
+                budget.token_limit,
+                budget.cost_limit,
+                tariff,
+                True,
+                cost_scope=budget.cost_scope,
+                session_generation="generation",
+                project_relpath=job.locator,
+                job_kind="auxiliary",
+                auxiliary_job=job,
+            )
+            reserve_intent(admit_wire(binding, b"{}", limits), "claim", policy, quota=self.quota)
+            finish_intent(
+                binding,
+                AttemptReceipt("terminal", UsageObservation(50, 50, 0, 0), 200),
+                "claim",
+            )
+            with cloud_research._transaction() as db:
+                google = db.execute(
+                    "SELECT c.amount_usd,p.charged_units,p.state FROM calls c "
+                    "JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
+                    "WHERE c.call_id=?",
+                    (binding.attempt_id,),
+                ).fetchone()
+                self.assertEqual(
+                    tuple(google),
+                    (0.0, cloud_research._ceiling_units(Decimal("0.10")), "settled"),
+                )
+            before = self.calls()
+            self.assertEqual(len(before), 2)
+            # $0.02 native + $0.10 Google + $0.10 new native > original $0.20.
+            # The local sponsor projection alone would incorrectly admit it.
+            with self.assertRaisesRegex(ProjectError, "Original paper all-provider cost ceiling"):
+                reserve_native_auxiliary_attempt(
+                    self.live, self.selected, job, budget, payload, 50
+                )
+            self.assertEqual(self.calls(), before)
+
     def test_sponsored_unknown_hold_dedupe_and_exact_settlement(self):
         first_id = str(uuid4())
         first = self.claim(first_id)
