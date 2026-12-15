@@ -90,6 +90,8 @@ def _binding_json(binding: InferenceBinding) -> str:
     # Preserve existing durable evidence/digests for pre-mode bindings.
     if binding.openai_mode is None:
         snapshot.pop("openai_mode")
+    if binding.reasoning_mode == "standard":
+        snapshot.pop("reasoning_mode")
     return json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
 
 

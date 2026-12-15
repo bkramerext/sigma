@@ -95,6 +95,14 @@ def binding_for(
         or scope.family != selected.family
     ):
         raise projects.ProjectError("Selected provider scope changed.")
+    if selected.reasoning_mode != "standard" and (
+        selected.reasoning_mode != "pro"
+        or selected.kind != "chatgpt_sponsored"
+        or selected.transport_mode != "api_key"
+        or selected.catalog_current is None
+        or not selected.catalog_current()
+    ):
+        raise projects.ProjectError("Pro reasoning requires verified Sponsored API-key selection.")
     if selected.kind == "gemini":
         if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
             raise projects.ProjectError("Selected provider transport changed.")
@@ -113,6 +121,7 @@ def binding_for(
             scope.authorization_generation,
             selected.model,
             selected.effort,
+            reasoning_mode=selected.reasoning_mode,
         )
     if selected.kind == "chatgpt":
         if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt"):
@@ -132,6 +141,7 @@ def binding_for(
             scope.authorization_generation,
             selected.model,
             selected.effort,
+            reasoning_mode=selected.reasoning_mode,
         )
     if (
         selected.kind != "chatgpt_sponsored"
@@ -154,9 +164,10 @@ def binding_for(
         scope.authorization_generation,
         selected.model,
         selected.effort,
-        # The absent mode is retained only for detached legacy bindings.
-        # A verified native Sponsored choice must never become an API route.
-        openai_mode="chatgpt" if selected.transport_mode == "chatgpt" else "api_key",
+        # The absent transport is retained only for detached legacy bindings.
+        # Never infer an explicit API-key transport from Sponsored funding.
+        openai_mode=selected.transport_mode,
+        reasoning_mode=selected.reasoning_mode,
     )
 
 
