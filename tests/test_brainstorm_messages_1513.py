@@ -259,6 +259,82 @@ class BrainstormMessagesTests(unittest.TestCase):
         self.assertEqual(record["artifacts"], [])
 
 
+    def test_transcript_retains_historical_message_pmt_and_sponsor_after_change(self):
+        """Saved Brainstorm turns must not be relabeled using current PMT choices."""
+        from sigma import session_log
+
+        first = "First idea: test the boundary."
+        second = "Second idea: use a different construction."
+        session = {
+            "number": 7,
+            "status": "ended",
+            "session_settings": {"brainstorm_mode": True},
+            "steps": [
+                {
+                    "id": "first",
+                    "strategy_id": "s",
+                    "cycle": 1,
+                    "role": "investigator",
+                    "status": "completed",
+                    bm.KEY: bm.VERSION,
+                    "finished_at": "2026-12-14T01:00:00Z",
+                    "output": {"message": first},
+                    "pmt": {
+                        "provider": "openai",
+                        "model": "gpt-6.1-sol",
+                        "thinking": "high",
+                        "sponsored": False,
+                    },
+                },
+                {
+                    "id": "second",
+                    "strategy_id": "s",
+                    "cycle": 1,
+                    "role": "skeptic",
+                    "status": "completed",
+                    bm.KEY: bm.VERSION,
+                    "finished_at": "2026-12-14T01:01:00Z",
+                    "output": {"message": second},
+                    "pmt": {
+                        "provider": "vertex",
+                        "model": "gemini-4-neon",
+                        "thinking": "low",
+                        "sponsored": True,
+                    },
+                },
+            ],
+        }
+        saved = deepcopy(session)
+        before = session_log.transcript_saved_steps(session)
+        # A later active choice must not rewrite either accepted physical PMT.
+        session["selected_pmt"] = {
+            "provider": "openai",
+            "model": "gpt-6-astra",
+            "thinking": "xhigh",
+            "sponsored": False,
+        }
+        after = session_log.transcript_saved_steps(session)
+        self.assertEqual(before, after)
+        self.assertEqual([row["text"] for row in after], [first, second])
+        self.assertEqual(
+            [row["pmt_label"] for row in after],
+            ["ChatGPT:Sol:High", "Gemini:Neon:Low"],
+        )
+        self.assertFalse(saved["steps"][0]["pmt"]["sponsored"])
+        self.assertTrue(saved["steps"][1]["pmt"]["sponsored"])
+        markdown = session_log.transcript_markdown_export(
+            [], [], session, "Brainstorm", after
+        )
+        self.assertIn("### AI #1 · ChatGPT:Sol:High", markdown)
+        self.assertIn("### AI #2 · Gemini:Neon:Low", markdown)
+        self.assertIn(first, markdown)
+        self.assertIn(second, markdown)
+        self.assertNotIn("Astra", markdown)
+        # A sponsored physical attempt must remain distinguishable in export,
+        # not just inside an inaccessible raw session record.
+        self.assertIn("Sponsored", markdown)
+
+
 class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_worker_stop_resume_preserves_first_message(self):
         from research_sessions_part1 import setup, wait_for
