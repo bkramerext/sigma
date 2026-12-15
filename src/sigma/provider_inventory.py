@@ -90,6 +90,7 @@ def opaque_connection_id(owner: str, kind: Kind, identity: str) -> str:
 class DiscoveredConnection:
     option: ConnectionOption
     scope: CatalogScope | None
+    verification_pending: bool = False
 
 
 def openai_scope(owner: str, option: ConnectionOption, context: AuthContext) -> CatalogScope | None:
@@ -160,12 +161,16 @@ def _gemini_rows_locked(
             account["generation"],
             _VERTEX_REVISION,
         )
-        rows.append(DiscoveredConnection(option, scope))
+        rows.append(
+            DiscoveredConnection(option, scope, bool(account.get("verification_pending")))
+        )
     return tuple(rows)
 
 
 async def discover_inventory(
     authority: BrowserAuthority,
+    *,
+    on_incomplete: Callable[[], None] | None = None,
 ) -> tuple[tuple[DiscoveredConnection, ...], bool, bool, Kind | None]:
     """Collect actual independent owner-bound connection status.
 
@@ -208,6 +213,12 @@ async def discover_inventory(
                 raise ValueError("Invalid legacy provider selection.")
     options: list[DiscoveredConnection] = []
     personal = await cloud_personal.auth_context(workspace.subject_hash)
+    if (
+        on_incomplete is not None
+        and personal["status"] not in ("connected", "disconnected", "unconfigured")
+        and personal["identity"] not in ("local_access_revoked", "cloud_invalid")
+    ):
+        on_incomplete()
     if personal["mode"] == "chatgpt":
         option = ConnectionOption(
             authority.owner,
@@ -222,6 +233,12 @@ async def discover_inventory(
         )
     if eligible:
         sponsor = await sponsored_auth_context(workspace.subject_hash)
+        if (
+            on_incomplete is not None
+            and sponsor["status"] not in ("connected", "disconnected", "unconfigured")
+            and sponsor["identity"] not in ("cloud_sponsor_disabled", "cloud_invalid")
+        ):
+            on_incomplete()
         option = ConnectionOption(
             authority.owner,
             opaque_connection_id(authority.owner, "chatgpt_sponsored", sponsor["identity"]),
@@ -239,8 +256,9 @@ async def discover_inventory(
     except gemini_connection.GeminiConnectionError as exc:
         if exc.code not in ("not_configured", "storage_unavailable", "temporary", "busy"):
             raise
-        # Never substitute another provider after a dispatch. This is inventory
-        # only; missing Gemini rows cannot satisfy a saved explicit selection.
+        # Missing rows during transient discovery are not proof of a disconnect.
+        if on_incomplete is not None and exc.code != "not_configured":
+            on_incomplete()
     if cloud_auth.verified_provider_session_generation(authority.proof) != authority.generation:
         raise ValueError("Provider session changed.")
     return tuple(options), eligible, forced, legacy
@@ -594,7 +612,15 @@ def make_snapshot_fence(
     async def fence(session: VerifiedSession, connection_id: str | None):
         if (session.owner, session.generation) != (browser.owner, browser.generation):
             raise ValueError("Provider session changed.")
-        discovered, eligible, forced, legacy = await discover_inventory(browser)
+        complete = True
+
+        def mark_incomplete() -> None:
+            nonlocal complete
+            complete = False
+
+        discovered, eligible, forced, legacy = await discover_inventory(
+            browser, on_incomplete=mark_incomplete
+        )
         selected = next(
             (row for row in discovered if row.option.connection_id == connection_id), None
         )
@@ -732,6 +758,12 @@ def make_snapshot_fence(
                 verified_catalog,
                 transport_mode if current is not None and current.scope is not None else None,
                 catalog_current=catalog_current if catalog_scope is not None else None,
+                inventory_complete=complete and not any(
+                    row.verification_pending for row in discovered
+                ),
+                connection_scopes=tuple(
+                    row.scope for row in discovered if row.scope is not None
+                ),
             )
 
         if selected is None:

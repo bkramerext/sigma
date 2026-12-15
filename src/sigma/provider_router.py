@@ -27,7 +27,7 @@ from sigma.provider_routing import (
     catalog_dto,
     inventory_dto,
 )
-from sigma.provider_settings import ProviderSettings, SecondaryUnconfiguredError
+from sigma.provider_settings import ProviderSettings, SavedPreference, SecondaryUnconfiguredError
 
 _PREFIX = "/api/ai/providers"
 
@@ -89,6 +89,8 @@ class ProviderSnapshot:
     models: CatalogRows = ()
     transport_mode: SelectedTransportMode | None = None
     catalog_current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
+    inventory_complete: bool = True
+    connection_scopes: tuple[CatalogScope, ...] = ()
 
 
 SnapshotFence = Callable[
@@ -485,67 +487,158 @@ def make_provider_router(
     async def promote_verified_secondary(
         request_snapshot: SnapshotFence, session: VerifiedSession
     ) -> None:
-        """Promote usable Secondary automatically before publishing UI state.
+        """Promote only on a definitive Primary loss and an exact verified Secondary.
 
-        This is server-side reconciliation, not a UI-only role-label swap.
-        Avoid nesting independent authorization snapshot fences.
+        Inventory is intent reconciliation, not authority to dispatch a provider
+        attempt. Never infer loss from an incomplete inventory or catalog.
         """
-        async with request_snapshot(session, None) as snapshot:
-            _check(session, snapshot)
-            primary = _inventory(store, session, snapshot)
-            secondary = _inventory(store, session, snapshot, slot="secondary")
-            if primary["revision"] != secondary["revision"]:
-                return
-            old_primary = primary["requested_connection_id"]
-            primary_preference_revision = (
-                store.preference(session.owner, old_primary).revision if old_primary else "0"
-            )
-            primary_id = primary["effective_connection_id"]
-            secondary_id = secondary["effective_connection_id"]
-            if not secondary_id or secondary["requested_connection_id"] != secondary_id:
-                return
-            revision = primary["revision"]
 
-        def usable(snapshot: ProviderSnapshot, connection_id: str, slot: PMTSlot) -> bool:
-            if connection_id not in _authorized(snapshot) or snapshot.scope is None:
-                return False
-            pref = store.preference(session.owner, connection_id, slot=slot)
+        def connection_state(snapshot: ProviderSnapshot, connection_id: str | None):
+            return (
+                next(
+                    (row for row in snapshot.options if row.connection_id == connection_id),
+                    None,
+                ),
+                next(
+                    (row for row in snapshot.connection_scopes if row.connection_id == connection_id),
+                    None,
+                ),
+            )
+
+        def pair_state(
+            snapshot: ProviderSnapshot, connection_id: str, pref: SavedPreference
+        ) -> Literal["usable", "unusable", "unknown"]:
+            option, _ = connection_state(snapshot, connection_id)
+            scope = snapshot.scope
+            kind = _authorized(snapshot).get(connection_id)
+            if (
+                not snapshot.inventory_complete
+                or option is None
+                or kind is None
+                or scope is None
+                or scope.owner != session.owner
+                or scope.connection_id != connection_id
+                or snapshot.catalog_current is None
+                or not snapshot.catalog_current()
+            ):
+                return "unknown"
+            if kind == "gemini":
+                if (
+                    scope.family != "vertex"
+                    or snapshot.transport_mode != "gemini"
+                    or scope.billing_project != option.project_id
+                ):
+                    return "unknown"
+            elif scope.family != "openai" or snapshot.transport_mode not in (
+                ("chatgpt",) if kind == "chatgpt" else ("chatgpt", "api_key")
+            ):
+                return "unknown"
+            if pref.model_id is None or pref.thinking_id is None:
+                return "unusable"
             catalog = catalog_dto(
-                scope=snapshot.scope,
+                scope=scope,
                 revision=pref.revision,
                 models=snapshot.models,
                 selected_model_id=pref.model_id,
                 selected_thinking_id=pref.thinking_id,
-                require_streaming=False,
+                require_streaming=True,
             )
-            return any(
-                row["id"] == pref.model_id
-                and row["availability"] == "available"
-                and any(effort["id"] == pref.thinking_id for effort in row["efforts"])
-                for row in catalog["models"]
+            rows = catalog["models"]
+            if not rows or any(row["availability"] == "temporarily_throttled" for row in rows):
+                return "unknown"
+            for row in rows:
+                if row["id"] == pref.model_id:
+                    if row["availability"] == "advertised":
+                        return "unknown"
+                    if row["availability"] == "available":
+                        return (
+                            "usable"
+                            if any(effort["id"] == pref.thinking_id for effort in row["efforts"])
+                            else "unusable"
+                        )
+                    # Absence of verified access alone is not proof of loss.
+                    evidence = next(
+                        evidence
+                        for capability, evidence in snapshot.models
+                        if capability.model_id == pref.model_id
+                    )
+                    return "unusable" if evidence.health == "unavailable" else "unknown"
+            # An empty or wholly unverified discovery is not a negative result.
+            return (
+                "unusable"
+                if any(row["availability"] == "available" for row in rows)
+                else "unknown"
             )
 
-        # A transient catalogue read failure is unknown, not proof that a
-        # working Primary failed. Never demote it based on an API timeout.
+        async with request_snapshot(session, None) as snapshot:
+            _check(session, snapshot)
+            primary = _inventory(store, session, snapshot)
+            secondary = _inventory(store, session, snapshot, slot="secondary")
+            if (
+                not snapshot.inventory_complete
+                or not primary["model_selection_enabled"]
+                or primary["revision"] != secondary["revision"]
+            ):
+                return
+            saved = store.selection(session.owner)
+            old_primary = saved.requested
+            if saved.revision != primary["revision"] or saved.unresolved_legacy is not None:
+                return
+            primary_id = primary["effective_connection_id"]
+            secondary_id = secondary["effective_connection_id"]
+            if (
+                not secondary_id
+                or secondary["requested_connection_id"] != secondary_id
+                or (primary_id is not None and primary_id != old_primary)
+            ):
+                return
+            revision = primary["revision"]
+            primary_pref = store.preference(session.owner, old_primary) if old_primary else None
+            primary_state = connection_state(snapshot, old_primary)
+            if primary_state[0] is not None and primary_state[0].health == "temporarily_throttled":
+                return
+
+        primary_catalog_current = None
         if primary_id:
             async with request_snapshot(session, primary_id) as snapshot:
-                _check(session, snapshot)
-                if usable(snapshot, primary_id, "primary"):
+                _check(session, snapshot, primary_id)
+                if (
+                    connection_state(snapshot, old_primary) != primary_state
+                    or primary_pref is None
+                    or pair_state(snapshot, primary_id, primary_pref) != "unusable"
+                ):
                     return
+                primary_catalog_current = snapshot.catalog_current
+
         async with request_snapshot(session, secondary_id) as snapshot:
             _check(session, snapshot, secondary_id)
-            if not usable(snapshot, secondary_id, "secondary"):
+            if (
+                not snapshot.inventory_complete
+                or connection_state(snapshot, old_primary) != primary_state
+                or (primary_catalog_current is not None and not primary_catalog_current())
+            ):
                 return
-            kind = _authorized(snapshot).get(secondary_id)
-            if kind is None:
+            current_primary = _inventory(store, session, snapshot)
+            current_secondary = _inventory(store, session, snapshot, slot="secondary")
+            if (
+                not current_primary["model_selection_enabled"]
+                or current_primary["revision"] != revision
+                or current_secondary["revision"] != revision
+                or current_primary["effective_connection_id"] != primary_id
+                or current_secondary["effective_connection_id"] != secondary_id
+            ):
                 return
+            # Read once, validate that exact revision and pair, and CAS it.
+            # Never read a newer, unverified preference after validation.
             pref = store.preference(session.owner, secondary_id, slot="secondary")
-            # This CAS is idempotent. A later manual change or role swap wins.
+            kind = _authorized(snapshot).get(secondary_id)
+            if kind is None or pair_state(snapshot, secondary_id, pref) != "usable":
+                return
             store.promote_secondary(
                 session.owner,
                 expected_revision=revision,
                 expected_primary_id=old_primary,
-                primary_preference_revision=primary_preference_revision,
+                primary_preference_revision=primary_pref.revision if primary_pref else "0",
                 secondary_connection_id=secondary_id,
                 secondary_preference_revision=pref.revision,
                 verified_kind=kind,
@@ -558,7 +651,15 @@ def make_provider_router(
         request_snapshot = for_request(request, session)
         if managed_sponsored_default:
             await initialize_verified_sponsored_default(store, request_snapshot, session)
-        await promote_verified_secondary(request_snapshot, session)
+        try:
+            await promote_verified_secondary(request_snapshot, session)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+        except (ValueError, RuntimeError, TimeoutError):
+            # Discovery can change or become busy between fences. Optional
+            # reconciliation must never turn uncertain evidence into a write.
+            pass
         async with request_snapshot(session, None) as snapshot:
             _check(session, snapshot)
             result = _inventory(store, session, snapshot)

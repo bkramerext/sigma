@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from sigma.provider_routing import Kind
 from sigma.provider_settings import ProviderSettings
 
 
@@ -31,17 +32,25 @@ def store(tmp_path: Path) -> ProviderSettings:
     return settings
 
 
-def promote(store: ProviderSettings, **overrides) -> bool:
-    kwargs = {
-        "expected_revision": "1",
-        "expected_primary_id": "broken-primary",
-        "primary_preference_revision": "1",
-        "secondary_connection_id": "usable-secondary",
-        "secondary_preference_revision": "3",
-        "verified_kind": "gemini",
-    }
-    kwargs.update(overrides)
-    return store.promote_secondary("owner", **kwargs)
+def promote(
+    store: ProviderSettings,
+    *,
+    expected_revision: str = "1",
+    expected_primary_id: str | None = "broken-primary",
+    primary_preference_revision: str = "1",
+    secondary_connection_id: str = "usable-secondary",
+    secondary_preference_revision: str = "3",
+    verified_kind: Kind = "gemini",
+) -> bool:
+    return store.promote_secondary(
+        "owner",
+        expected_revision=expected_revision,
+        expected_primary_id=expected_primary_id,
+        primary_preference_revision=primary_preference_revision,
+        secondary_connection_id=secondary_connection_id,
+        secondary_preference_revision=secondary_preference_revision,
+        verified_kind=verified_kind,
+    )
 
 
 def test_primary_gets_secondary_complete_pmt_and_secondary_is_cleared(store):
@@ -106,14 +115,17 @@ def test_same_connection_promotes_secondary_thinking(tmp_path: Path):
     assert settings.selection("owner", slot="secondary").requested is None
 
 
-def test_promotion_recovers_disabled_model_selection(store):
+def test_promotion_preserves_deliberately_disabled_model_selection(store):
     with store._write() as db:
         db.execute(
             "UPDATE provider_selection SET model_selection_enabled=0 WHERE owner=?",
             ("owner",),
         )
-    assert promote(store)
-    assert store.selection("owner").model_selection_enabled
+    assert not promote(store)
+    assert not store.selection("owner").model_selection_enabled
+    assert store.selection("owner").requested == "broken-primary"
+    assert store.selection("owner", slot="secondary").requested == "usable-secondary"
+    assert store.selection("owner").revision == "1"
 
 
 def test_missing_secondary_pair_does_not_promote(store):

@@ -619,7 +619,9 @@ class ProviderSettings:
                 else "0"
             )
             if (
-                current_primary_pref != primary_preference_revision
+                not primary.model_selection_enabled
+                or primary.unresolved_legacy is not None
+                or current_primary_pref != primary_preference_revision
                 or primary.revision != expected_revision
                 or primary.requested != expected_primary_id
                 or secondary.requested != secondary_connection_id
@@ -641,7 +643,7 @@ class ProviderSettings:
             db.execute(
                 "UPDATE provider_selection SET revision=revision+1,requested=?,"
                 "unresolved_legacy=NULL,last_selected=?,secondary_requested=NULL,"
-                "secondary_last_selected='{}',model_selection_enabled=1 WHERE owner=?",
+                "secondary_last_selected='{}' WHERE owner=?",
                 (secondary_connection_id, json.dumps(last, sort_keys=True), owner),
             )
             return True
