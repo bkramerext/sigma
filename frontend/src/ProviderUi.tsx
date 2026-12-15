@@ -539,6 +539,15 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       finally { cancelling.current = false; setBusy(false); }
       return;
     }
+    // Reflect the chosen Provider synchronously before the transient lock
+    // disables its dropdown. This is a draft only: no payer/PMT mutation
+    // is implied until the server confirms the selection.
+    const previousKind = kind;
+    const previousEnabled = enabled;
+    const restoreDraft = () => {
+      if (mounted.current) { setKind(previousKind); setEnabled(previousEnabled); }
+    };
+    setKind(next); setEnabled(active);
     cancelling.current = true; setBusy(true);
     try {
       await discard();
@@ -550,17 +559,23 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       // previous effective connection until a verified replacement succeeds.
       // Only an explicit None choice disables model access.
       if (!active) {
-        if (!await applySelection((rev, signal) => transport.select(null, rev, signal, slot === 'secondary', slot))) return;
+        if (!await applySelection((rev, signal) => transport.select(null, rev, signal, slot === 'secondary', slot))) {
+          restoreDraft();
+          return;
+        }
       } else if (chosen) {
-        if (!await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true, slot))) return;
+        if (!await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true, slot))) {
+          restoreDraft();
+          return;
+        }
       }
       if (!mounted.current) return;
       automaticAttempt.current = '';
       completed.current = false;
-      setKind(next); setEnabled(active); setDiscovery(null); setPersonal(null); setChanging(false);
+      setDiscovery(null); setPersonal(null); setChanging(false);
       setManual(false); setProject(''); setVerified(''); setChecking(false);
       setAuthorizing(false); setHandoff(''); setError('');
-    } catch { setError('Provider selection could not be updated.'); }
+    } catch { restoreDraft(); setError('Provider selection could not be updated.'); }
     finally { cancelling.current = false; setBusy(false); }
   }
   async function beginAccount() {
