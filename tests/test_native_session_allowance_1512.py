@@ -17,6 +17,7 @@ from sigma.inference_adapter import (
     admit_wire,
     prepare_openai,
 )
+from sigma.projects import ProjectError
 from sigma.provider_accounting import Tariff
 from sigma.provider_admission import (
     AdmissionPolicy,
@@ -121,6 +122,13 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         _freeze_input_cap(db, "workspace", "run", None, creating=True)
 
     wire = prepare_openai(binding, payload, limits, native_allowance=True).admission
+    # The original job has ample headroom, but another job may have consumed
+    # the user's live allowance. Recheck this before the first physical claim.
+    exhausted = replace(quota, unlimited_admin=False, user_token_budget=1)
+    with pytest.raises(ProjectError, match="Native Personal user token allowance exhausted"):
+        native._reserve(wire, "claim-denied", exhausted, "locator")
+    with cloud_research._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 0
     native._reserve(wire, "claim-1", quota, "locator")
     receipt = AttemptReceipt("terminal", UsageObservation(20, 10, 0, 0), 200)
     asyncio.run(native.finish(binding, receipt, "claim-1"))
