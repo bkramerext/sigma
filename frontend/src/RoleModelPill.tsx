@@ -27,7 +27,10 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const trigger = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setCatalog(null); setError(''); setPending(null);
+    // Preserve the last confirmed model/Thinking display on routine refresh.
+    // A disconnect or changed effective connection still clears stale data.
+    setCatalog(previous => available && previous?.connection_id === effectiveId ? previous : null);
+    setError(''); setPending(null);
     if (available && effectiveId) {
       void transport.catalog(effectiveId, controller.signal, slot).then(result => {
         if (!controller.signal.aborted && result.connection_id === effectiveId) setCatalog(result);
@@ -40,7 +43,7 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const current = catalog?.connection_id === effectiveId ? catalog : null;
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
-  const usable = available && model?.availability === 'available' && !!effort;
+  const usable = available && !error && model?.availability === 'available' && !!effort;
   // Move down in cost; only the lowest-to-highest wrap needs confirmation.
   const next = usable && current ? nextLowerCostModel(eligibleModels(current), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;

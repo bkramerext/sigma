@@ -450,7 +450,15 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   // A background catalog response belongs only to this inventory revision,
   // connection and slot. Never reuse a Primary preference for Secondary.
   useEffect(() => {
-    setCatalogs({}); setCatalogError(''); setCostPending(null);
+    // Keep existing dropdowns mounted while the SAME connection refreshes.
+    // Clear only slots whose effective connection identity actually changed.
+    setCatalogs(old => {
+      const primary = old.primary?.connection_id === primaryId ? old.primary : undefined;
+      const secondary = old.secondary?.connection_id === secondaryId ? old.secondary : undefined;
+      if (primary === old.primary && secondary === old.secondary) return old;
+      return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
+    });
+    setCatalogError(''); setCostPending(null);
     if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
     for (const [target, identifier] of [['primary', primaryId], ['secondary', secondaryId]] as const) {
@@ -684,16 +692,23 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (changed) { setCatalogReload(value => value + 1); showSlot(slot); }
   }
   async function savePair(model: Model, thinking: string) {
-    if (!writable || locked || changing || authorizing || !activeCatalog || !savedConnectionId
+    if (!writable || locked || changing || authorizing || !!catalogError || !activeCatalog || !savedConnectionId
       || !modelChoices.includes(model) || !model.efforts.some(e => e.id === thinking)) return;
     if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking) return;
     setCostPending(null);
-    await applySelection(async (revision, signal) => {
+    let committedCatalog: Catalog | null = null;
+    const saved = await applySelection(async (revision, signal) => {
       const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot, revision);
       if (next.connection_id !== savedConnectionId) throw new Error('Unexpected catalog connection');
+      committedCatalog = next;
       return transport.inventory(signal);
     });
-    setCatalogReload(value => value + 1);
+    if (saved && committedCatalog) {
+      // Patch the existing controls in place, then revalidate in the background.
+      const next = committedCatalog as Catalog;
+      setCatalogs(old => ({ ...old, [slot]: next }));
+      setCatalogReload(value => value + 1);
+    }
   }
   function chooseModel(id: string) {
     const next = modelChoices.find(model => model.id === id);
@@ -762,14 +777,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => void disconnectGemini(existing)}>Disconnect Gemini</button></p>}
       </>}
       {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
-      {enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && !changing && <div className="model-provider-project">
+      {enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && <div className="model-provider-project">
         <div className="model-provider-pair-row">
           <label className="model-provider-pair-field"><span>Model</span><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
             value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
-            disabled={!writable || locked || !!costPending} onChange={chooseModel}/></label>
+            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending} onChange={chooseModel}/></label>
           <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Choose Thinking', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
-            disabled={!writable || locked || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) void savePair(currentModel, value); }}/></label>
+            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) void savePair(currentModel, value); }}/></label>
         </div>
         {costPending && <div role="group" aria-label="Confirm higher model cost">
           <p>Switch to {costPending.model.label} at the higher API cost tier ({costPending.model.relative_cost} vs. {currentModel?.relative_cost ?? 'unknown'})?</p>
