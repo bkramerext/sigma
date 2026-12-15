@@ -18158,6 +18158,8 @@ async def _portfolio_role_call_scoped(
     semaphore: asyncio.Semaphore,
     state_lock: asyncio.Lock,
 ) -> bool | Literal["retry", "funding_wait"]:
+    from sigma import brainstorm_messages
+
     initial_record = _read(path, session_id)
     if "inference_admission_version" in initial_record:
         from sigma.research_role_scheduler import admitted_role_call
@@ -18780,7 +18782,11 @@ async def _portfolio_role_call_scoped(
                 ),
                 "peer_strategy_artifact_ids": list(
                     dict.fromkeys(
-                        [item["artifact_id"] for item in context["other_strategy_evidence"]]
+                        (
+                            []
+                            if brainstorm_messages.enabled(context)
+                            else [item["artifact_id"] for item in context["other_strategy_evidence"]]
+                        )
                         + [
                             identifier
                             for item in context.get("peer_handoffs", [])
