@@ -34,6 +34,7 @@ from sigma.inference_adapter import (
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex
 from sigma.projects import ProjectError
+from sigma.reasoning_modes import assert_effective_reasoning_mode
 
 
 @dataclass(frozen=True)
@@ -367,6 +368,8 @@ class _ObserveReceipt:
     def __init__(self, authority: AttemptAuthority) -> None:
         self.authority = authority
         self.receipt: AttemptReceipt | None = None
+        self.claim: tuple[InferenceBinding, str] | None = None
+        self.settled_claim: tuple[InferenceBinding, str] | None = None
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         return await self.authority.resolve(binding)
@@ -378,12 +381,14 @@ class _ObserveReceipt:
         if boundary is not None:
             boundary.entered = True
         await self.authority.before_dispatch(wire, lease, claim_id)
+        self.claim = (wire.binding, claim_id)
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
     ) -> None:
         await self.authority.finish(binding, receipt, claim_id)
         self.receipt = receipt
+        self.settled_claim = (binding, claim_id)
 
 
 @dataclass(frozen=True)
@@ -397,11 +402,34 @@ class PaperAttempt:
     funding: str | None = None
     connection_id: str | None = None
     usage: UsageObservation | None = None
+    # Only an authenticated, settled Pro response adds this historical field.
+    reasoning_mode: Literal["pro"] | None = None
 
     @classmethod
     def from_binding(
-        cls, binding: InferenceBinding, usage: UsageObservation | None = None
+        cls,
+        binding: InferenceBinding,
+        usage: UsageObservation | None = None,
+        *,
+        receipt: AttemptReceipt | None = None,
+        response: Mapping[str, Any] | None = None,
     ) -> PaperAttempt:
+        confirmed: Literal["pro"] | None = None
+        if binding.reasoning_mode == "pro":
+            if (
+                receipt is None
+                or receipt.state != "terminal"
+                or receipt.usage != usage
+                or response is None
+                or response.get("status") != "completed"
+                or response.get("model") != binding.model
+            ):
+                raise ProjectError("Paper Pro provenance requires a settled completed response.")
+            try:
+                assert_effective_reasoning_mode(binding.reasoning_mode, response)
+            except ValueError as exc:
+                raise ProjectError("Paper Pro provenance requires confirmed reasoning mode.") from exc
+            confirmed = "pro"
         return cls(
             binding.family,
             binding.model,
@@ -410,11 +438,14 @@ class PaperAttempt:
             binding.funding,
             binding.connection_id,
             usage,
+            confirmed,
         )
 
     def metadata(self) -> dict[str, Any]:
         # Preserve the legacy shape when historical attribution was never recorded.
         result = asdict(self)
+        if self.reasoning_mode is None:
+            result.pop("reasoning_mode")
         if self.funding is None and self.connection_id is None and self.usage is None:
             for key in ("funding", "connection_id", "usage"):
                 result.pop(key)
@@ -455,9 +486,10 @@ def record_accepted_attempt(attempt: PaperAttempt | None) -> None:
 def valid_attempt_metadata(value: Any) -> bool:
     """Validate descriptive history, never a routing or funding authorization."""
     legacy = {"provider", "model", "effort", "attempt_id"}
+    attributed = legacy | {"funding", "connection_id", "usage"}
     if (
         not isinstance(value, dict)
-        or set(value) not in (legacy, legacy | {"funding", "connection_id", "usage"})
+        or set(value) not in (legacy, attributed, attributed | {"reasoning_mode"})
         or not all(isinstance(value[key], str) and 0 < len(value[key]) <= 256 for key in legacy)
         or value["provider"] not in {"openai", "vertex"}
     ):
@@ -473,6 +505,12 @@ def valid_attempt_metadata(value: Any) -> bool:
         or funding not in allowed
         or not isinstance(value["connection_id"], str)
         or not 0 < len(value["connection_id"]) <= 256
+    ):
+        return False
+    if "reasoning_mode" in value and (
+        value["reasoning_mode"] != "pro"
+        or value["provider"] != "openai"
+        or funding not in {"sponsored", "api_key"}
     ):
         return False
     usage = value["usage"]
@@ -549,6 +587,7 @@ async def dispatch(
     limits = _effective_limits(route, payload, timeout_seconds, max_response_bytes)
     observer = _ObserveReceipt(route.authority)
     activity = asyncio.Event()
+    authenticated_response: dict[str, Any] | None = None
 
     def delta(text: str) -> None:
         if on_text_delta is not None:
@@ -556,6 +595,7 @@ async def dispatch(
         activity.set()
 
     async def invoke() -> BaseModel:
+        nonlocal authenticated_response
         if binding.family == "openai":
             wire = deepcopy(payload)
             if "mode" in wire["reasoning"] and wire["reasoning"]["mode"] != binding.reasoning_mode:
@@ -575,6 +615,7 @@ async def dispatch(
                 transport=route.openai_transport,
                 on_text_delta=delta,
             )
+            authenticated_response = raw
             texts = [
                 part["text"]
                 for item in raw["output"]
@@ -662,9 +703,19 @@ async def dispatch(
                 )
         # B4 owns provider-specific tariff/accounting. Do not estimate a
         # Vertex charge using historical OpenAI prices, or invent zero usage.
-    return PaperResult(
-        result, usage, PaperAttempt.from_binding(binding, receipt.usage if receipt else None)
+    if binding.reasoning_mode == "pro" and (
+        observer.claim is None
+        or observer.claim[0] != binding
+        or observer.claim != observer.settled_claim
+    ):
+        raise ProjectError("Paper Pro provenance requires the original settled claim.")
+    attempt = PaperAttempt.from_binding(
+        binding,
+        receipt.usage if receipt else None,
+        receipt=receipt,
+        response=authenticated_response,
     )
+    return PaperResult(result, usage, attempt)
 
 
 def replace_usage(sink: dict[str, Any], observation: Mapping[str, Any]) -> None:
