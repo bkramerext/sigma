@@ -34,6 +34,7 @@ from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_admission import _units
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_native_claims import reserve_native_auxiliary_attempt
+from sigma.provider_pmt import PMTSlot
 from sigma.provider_registration import ExecutionBudget
 
 
@@ -212,7 +213,7 @@ class NativePaperHTTP(unittest.IsolatedAsyncioTestCase):
                 )
                 return manuscript.orient_review(review, is_b).model_dump_json()
 
-            async def managed_selection(browser, *, slot="primary", task=None):
+            async def managed_selection(browser, *, slot: PMTSlot = "primary", task=None):
                 nonlocal native_scope
                 selected = await registration._resolver(browser).selection(
                     project_id, path, slot=slot, task=task
