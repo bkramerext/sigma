@@ -363,7 +363,9 @@ def test_native_paper_rejects_unverified_selection_without_reservation(
         with (
             patch.object(cloud_research, "_database", return_value=database),
             patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
-            patch("sigma.provider_native_claims.locked_job_quota", return_value=quota) as quota_read,
+            patch(
+                "sigma.provider_native_claims.locked_job_quota", return_value=quota
+            ) as quota_read,
             patch.object(cloud_research, "standalone_call_reservation") as reserve,
         ):
             before = snapshot()
