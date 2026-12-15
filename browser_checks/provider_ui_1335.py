@@ -101,19 +101,21 @@ def model_catalog(connection_id):
             {"id": "dynamic-a", "label": "Dynamic A"},
             {"id": "dynamic-b", "label": "Dynamic B"},
         ]
+        # Deliberately returned out of cost order; the Model dropdown must
+        # sort by reviewed relative cost rather than backend catalog order.
         models = [
             {
-                "id": "fixture-gemini-a",
-                "label": "Fixture Gemini A",
+                "id": "fixture-gemini-b",
+                "label": "Fixture Gemini B",
                 "availability": "available",
                 "relative_cost": "$",
                 "efforts": efforts,
             },
             {
-                "id": "fixture-gemini-b",
-                "label": "Fixture Gemini B",
+                "id": "fixture-gemini-a",
+                "label": "Fixture Gemini A",
                 "availability": "available",
-                "relative_cost": "$$",
+                "relative_cost": "$",
                 "efforts": efforts,
             },
             {
@@ -123,7 +125,10 @@ def model_catalog(connection_id):
                 "efforts": efforts,
             },
         ]
-    selected = preferences.get(connection_id, (models[0]["id"], models[0]["efforts"][0]["id"]))
+    selected = preferences.get(connection_id, (
+        "personal-model" if connection_id == personal["connection_id"] else "fixture-gemini-a",
+        models[0]["efforts"][0]["id"],
+    ))
     return {
         "connection_id": connection_id,
         "revision": str(catalog_revisions.get(connection_id, 0)),
@@ -1216,6 +1221,18 @@ with sync_playwright() as playwright:
     assert count("providers/select") == before
     assert count("gemini/confirm") == old_confirm
     assert count("gemini/commit-selection") == 1
+    model_picker = dialog.get_by_role("combobox", name="Model", exact=True)
+    thinking_picker = dialog.get_by_role("combobox", name="Thinking", exact=True)
+    expect(model_picker).to_be_visible()
+    expect(thinking_picker).to_be_visible()
+    positions = [item.bounding_box() for item in (model_picker, thinking_picker)]
+    assert all(positions) and positions[0]["y"] == positions[1]["y"], positions
+    model_picker.click()
+    model_list = page.get_by_role("listbox", name="Model", exact=True)
+    model_labels = model_list.get_by_role("option").all_text_contents()
+    assert "Fixture Gemini A" in model_labels[1], model_labels
+    assert "Fixture Gemini B" in model_labels[2], model_labels
+    page.keyboard.press("Escape")
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     expect(role_pill).to_be_visible()
