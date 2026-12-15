@@ -465,11 +465,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const activeCatalog = catalog?.connection_id === savedConnectionId ? catalog : undefined;
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const modelChoices = activeCatalog ? eligibleModels(activeCatalog) : [];
-  const selectedPair = (target: PMTSlot, id: string | null) => {
-    const value = catalogs[target];
-    return !!id && value?.connection_id === id && eligibleModels(value).some(model =>
-      model.id === value.selected_model_id && model.efforts.some(effort => effort.id === value.selected_thinking_id));
-  };
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
   async function discard() {
     flow.current?.abort(); verification.current?.abort(); closeChooser();
@@ -665,14 +660,27 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (switchBlocked || next === slot || (next === 'secondary' && !master)) return;
     showSlot(next);
   }
+  const swapReady = !!primaryId && !!secondaryId
+    && inventory.connections.some(connection => connection.connection_id === primaryId && connection.availability === 'available')
+    && inventory.connections.some(connection => connection.connection_id === secondaryId && connection.availability === 'available');
   async function swapSlots() {
-    if (!writable || switchBlocked || !transport.swap || !primaryId || !secondaryId
-      || !selectedPair('primary', primaryId) || !selectedPair('secondary', secondaryId)) return;
-    const first = catalogs.primary!, second = catalogs.secondary!;
-    if (await applySelection((revision, signal) => transport.swap!({
-      expected_revision: revision, primary_connection_id: primaryId, secondary_connection_id: secondaryId,
-      primary_preference_revision: first.revision, secondary_preference_revision: second.revision,
-    }, signal))) showSlot(slot);
+    if (!writable || switchBlocked || !transport.swap || !primaryId || !secondaryId || !swapReady) return;
+    const changed = await applySelection(async (revision, signal) => {
+      // Fetch current slot-specific preference revisions. A slow catalog read
+      // must never leave an otherwise valid Swap control permanently disabled.
+      const [first, second] = await Promise.all([
+        transport.catalog(primaryId, signal, 'primary'),
+        transport.catalog(secondaryId, signal, 'secondary'),
+      ]);
+      const valid = (value: Catalog) => eligibleModels(value).some(model =>
+        model.id === value.selected_model_id && model.efforts.some(effort => effort.id === value.selected_thinking_id));
+      if (!valid(first) || !valid(second)) throw new Error('Both slots need an available Model and Thinking.');
+      return transport.swap!({
+        expected_revision: revision, primary_connection_id: primaryId, secondary_connection_id: secondaryId,
+        primary_preference_revision: first.revision, secondary_preference_revision: second.revision,
+      }, signal);
+    });
+    if (changed) { setCatalogReload(value => value + 1); showSlot(slot); }
   }
   async function savePair(model: Model, thinking: string) {
     if (!writable || locked || changing || authorizing || !activeCatalog || !savedConnectionId
@@ -754,19 +762,24 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       </>}
       {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
       {dual && enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && !changing && <div className="model-provider-project">
-        <div className="model-provider-inline"><span>Model</span><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
-          value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...activeCatalog.models.map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
-          disabled={!writable || locked || !!costPending} onChange={chooseModel}/></div>
-        <div className="model-provider-inline"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact"
-          value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Choose Thinking', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
-          disabled={!writable || locked || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) void savePair(currentModel, value); }}/></div>
+        <div className="model-provider-pair-row">
+          <label className="model-provider-pair-field"><span>Model</span><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
+            value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
+            disabled={!writable || locked || !!costPending} onChange={chooseModel}/></label>
+          <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact"
+            value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Choose Thinking', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
+            disabled={!writable || locked || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) void savePair(currentModel, value); }}/></label>
+        </div>
         {costPending && <div role="group" aria-label="Confirm higher model cost">
           <p>Switch to {costPending.model.label} at the higher API cost tier ({costPending.model.relative_cost} vs. {currentModel?.relative_cost ?? 'unknown'})?</p>
           <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>
         </div>}
       </div>}
+      {dual && enabled && master && !changing && !!savedConnectionId && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
+      {dual && enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
+      {dual && enabled && master && activeCatalog && !activeCatalog.models.some(model => model.id === activeCatalog.selected_model_id && model.availability === 'available' && model.efforts.some(e => e.id === activeCatalog.selected_thinking_id)) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Google sign-in alone is not a usable model connection.</p>}
       {dual && catalogError && <p className="settings-hint" role="alert">{catalogError} <button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => setCatalogReload(value => value + 1)}>Retry</button></p>}
-      {dual && <button type="button" className="text-view-link" disabled={!master || !writable || switchBlocked || !selectedPair('primary', primaryId) || !selectedPair('secondary', secondaryId)}
+      {dual && <button type="button" className="text-view-link" disabled={!master || !writable || switchBlocked || !swapReady}
         onClick={() => void swapSlots()}>{slot === 'primary' ? 'Swap with Secondary' : 'Swap with Primary'}</button>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
