@@ -1,5 +1,6 @@
 """Paper native claims use the exact registered auxiliary job and budget."""
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -264,3 +265,49 @@ def test_personal_native_paper_rejects_all_provider_dollar_cap(tmp_path: Path) -
             100,
         )
     auth.close()
+
+
+@pytest.mark.parametrize(
+    ("tamper", "diagnostic"),
+    [
+        ("project", "Verified native paper auxiliary claim changed"),
+        ("budget", "Original admitted paper job or budget changed"),
+    ],
+)
+def test_native_paper_rejects_foreign_project_or_budget_drift_without_new_call(
+    tmp_path: Path, tamper: str, diagnostic: str
+) -> None:
+    _attempt, payload, selected, job, budget, quota, _live, database = _fixture(
+        tmp_path, "personal", "metered"
+    )
+    proof = ProjectAdmission(
+        "owner",
+        "workspace",
+        "project",
+        "/private/project",
+        job.locator,
+        ExecutionIdentity("paper", job.operation_id),
+        (1, 1),
+    )
+    auth = __import__("sqlite3").connect(":memory:")
+    auth.execute("BEGIN IMMEDIATE")
+    live = FencedRole(cloud_auth.Principal("owner", "owner@example.invalid", "member"), auth)
+    scoped_job = replace(job, project_id="foreign-project") if tamper == "project" else job
+    scoped_budget = replace(budget, call_limit=budget.call_limit - 1) if tamper == "budget" else budget
+    try:
+        with (
+            patch.object(cloud_research, "_database", return_value=database),
+            patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=quota),
+        ):
+            with cloud_research._transaction() as db:
+                before = db.execute("SELECT COUNT(*) FROM calls WHERE session_id=?", (job.job_id,)).fetchone()[0]
+            with pytest.raises(ProjectError, match=diagnostic):
+                reserve_native_auxiliary_attempt(
+                    live, selected, scoped_job, scoped_budget, payload, 12_000
+                )
+            with cloud_research._transaction() as db:
+                after = db.execute("SELECT COUNT(*) FROM calls WHERE session_id=?", (job.job_id,)).fetchone()[0]
+            assert before == after == 1
+    finally:
+        auth.close()
