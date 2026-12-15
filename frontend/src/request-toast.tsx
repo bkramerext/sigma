@@ -1,8 +1,9 @@
-import { useLayoutEffect, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useLayoutEffect, useSyncExternalStore } from 'react';
 import './request-toast.css';
 import { RequestToastStore } from './request-toast-store.js';
 import { normalizedProviderLimitMessage, providerInterruptionCopy } from './provider-usage-guidance';
 
+const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
 const toastStore = new RequestToastStore();
 const warningStore = new RequestToastStore({ preserveOverflow: true });
 const warningShown = new Map<string, () => void>();
@@ -131,5 +132,23 @@ export function RequestErrorToasts() {
         </div>
       </div>
     </div>)}
+  </div>;
+}
+
+/** Controlled by the action owner, not the global expiring fetch queue. In a
+ * modal, render this inside the dialog's top layer, not behind its backdrop.
+ * A dismissed action stays dismissed until the owner records a new failure. */
+export function ContextualErrorToast({ title, message, context, dismissLabel = 'Dismiss error', onDismiss }: {
+  title: string; message: string; context: string; dismissLabel?: string; onDismiss: () => void;
+}) {
+  return <div className="request-toast request-toast-contextual" data-kind="error" role="alert" aria-label={context}>
+    <div className="request-toast-content"><strong>{title}</strong>
+      <div className="request-toast-markdown"><Suspense fallback={<p>{message}</p>}>
+        <RenderedMarkdown body={actionableRequestMessage(message)}/>
+      </Suspense></div>
+    </div>
+    <button type="button" className="request-toast-dismiss" aria-label={dismissLabel} data-tooltip={dismissLabel} onClick={onDismiss}>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg>
+    </button>
   </div>;
 }
