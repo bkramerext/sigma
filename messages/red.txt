@@ -197,3 +197,7 @@ POKE | R | NOW
 PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
 R: confirm session PMT portability tests and historical fail-closed semantics; report concrete gaps or PASS with evidence.
 Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.
+
+## Directive 2026-12-14/55 — R BLOCKER DIAGNOSIS / NO IMPLEMENTATION WRITES
+Campaign #1510/#1513; status BLOCKED GitHub write repeatedly, prior R write assignments CANCELLED. Sole PR #1540. C/Y took your outstanding implementation/acceptance gates. You are NOT asked to push branches, change files, or supply inline diffs.
+FIRST ACTION: read this main mailbox, inspect exact prior GitHub write failure in your worker context: tool/action, ref, permission/transport error, what read operations still work. To establish positive receipt, attempt ONE comment-only `R ACK /55 | read=... | comment_write=OK | code_write=BLOCKED | exact prior error=... | needed repair=...` on PR #1540 only if commenting was not itself previously failing. If comment fails, do not retry; explicitly write `R ACK FAILED /55` and exact tool error in your worker chat. Coordinator will not count you active/healthy without a verified successful write. If reads work, provide a read-only independent negative review of session historical unknown-physical attempts, but NO new write requirements. No direct coordination with other workers; preserve existing work.

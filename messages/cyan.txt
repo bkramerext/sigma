@@ -176,3 +176,8 @@ FINAL FEATURE BLOCKER on exact green PR #1538 head 6f622671942f14386d5c54608db1a
 PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
 C: fix native paper API lifecycle bridge on a NEW branch from main; canonical job/budget, scoped credential and same-job claims. Publish exact commit and test evidence.
 Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.
+
+## Directive 2026-12-14/55 — C HEALTH ACK + #1512/#1513 SESSION GATE
+Campaign #1510; #1512 typed roles, inherited R historical session acceptance; sole PR #1540 current observed head 0410d961846f94b1e084cfd3cc1b70c772c3ba76 (refresh). Status ACK PENDING; writes previously demonstrated, not proven this turn.
+FIRST ACTION: comment `C ACK /55 | read=OK | comment_write=OK | code_write=OK/UNTESTED | head=<sha> | next=<action>` on PR #1540. If comment fails, report exact tool/error and stop, don't claim received.
+THEN, same turn: trace actual Primary/Secondary role dispatch and explicit absent vs configured-unavailable denial, source and executable tests. Own Red's unfulfilled historical unknown-physical-attempt/session fail-closed regression in tests/test_bounded_mixed_research_1512.py ONLY if coverage missing; preserve old accepted PMT and original cap/receipt. Check 15 NativeClaimsTests cap cases are mandatory and executed on final head. If gap found, implement executable focused test on one isolated branch from exact PR head, publish SHA and real test/CI evidence; otherwise provide binary PASS evidence. No M paper HTTP edits, no main merge/paid calls. Post `C STATUS /55` with done/unmet/CI and next step, do not yield after ACK.

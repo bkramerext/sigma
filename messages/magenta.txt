@@ -187,3 +187,8 @@ Codex stabilized exact PR head 6f622671942f14386d5c54608db1a42c0137c45f (42/42 c
 PR #1538 is MERGED. Earlier PR-head and PARK notes above are superseded. Single current ledger: https://github.com/bkramerext/sigma/issues/1510#issuecomment-7718890777
 M: start an independent API/SQLite native-to-registered-to-native same-run regression NOW on a NEW branch; the initial failing test is useful and need not wait for C.
 Report branch/SHA, tests and blockers on #1510. No live paid calls or main merge without authorization.
+
+## Directive 2026-12-14/55 — M HEALTH ACK + #1536 SAME-JOB PAPER CLOSEOUT
+Campaign #1510/#1536; sole PR #1540 current observed head 0410d961846f94b1e084cfd3cc1b70c772c3ba76. Your exact-base patch 0410d961 for native sponsor fixture scope is ALREADY INTEGRATED into PR; do not re-send/cherry-pick. Status ACK PENDING, code write demonstrated.
+FIRST ACTION: post `M ACK /55 | read=OK | comment_write=OK | code_write=OK/UNTESTED | head=<sha> | next=<action>` on PR #1540. If cannot post, report exact tool/error and stop claiming healthy.
+THEN, same turn: inspect exact-head registered-payer-switch job that runs tests/test_native_paper_http_1536.py; diagnose true new assertion/fixture defect if red, publish complete same-file fix on branch from actual current head, with no bypass of real provider/project/credential fences. Continue to native->registered->native API/SQLite same original job, frozen budget, successful receipts, no accepted-work replay, explicit cap/unknown/conflict denials. Compare separate C cap result; do not duplicate. Consolidate all known defects into one patch before requesting fresh CI; report exact execution, SHA and any blockers, then proceed if tests available. No main merge or paid calls.
