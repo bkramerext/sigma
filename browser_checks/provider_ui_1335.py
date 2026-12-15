@@ -1188,6 +1188,21 @@ with sync_playwright() as playwright:
     expect(primary_pill).to_have_accessible_name(re.compile(r"^Primary · ChatGPT;"))
     expect(secondary_pill).to_have_accessible_name(re.compile(r"^Secondary · ChatGPT Sponsored;"))
     expect(primary_pill).to_contain_text("Personal model · High")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).not_to_have_text(
+        "Checking models…"
+    )
+    for item in (primary_pill, secondary_pill):
+        alignment = item.evaluate(
+            """pill => {
+                const provider = pill.querySelector(".provider-role-pill-top > span:last-child");
+                const model = pill.querySelector(".provider-role-pill-bottom");
+                const range = document.createRange();
+                range.selectNodeContents(model.firstChild);
+                return Math.abs(provider.getBoundingClientRect().left
+                    - range.getBoundingClientRect().left);
+            }"""
+        )
+        assert alignment <= 2, f"Model line must align with provider text: {alignment}px"
     bounds = [item.bounding_box() for item in (primary_pill, secondary_pill)]
     assert all(bounds) and bounds[0]["x"] < bounds[1]["x"], bounds
     secondary_pill.click(position={"x": 15, "y": 5})
