@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import unittest
+from contextlib import nullcontext
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -47,8 +48,17 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
     async def test_fresh_vertex_compiler_rate_limit_unknown_stops(self):
         await self._exercise_compiler(compiler_failure="provider_rate_limited")
 
-    async def _exercise_compiler(self, *, compiler_failure=None):
+    async def test_bounded_36_compiler_once_then_successful_resume(self):
+        await self._exercise_compiler(bounded=True)
+
+    async def test_bounded_36_compiler_not_found_preserves_original_hold(self):
+        await self._exercise_compiler(bounded=True, compiler_failure="provider_rejected")
+
+    async def _exercise_compiler(self, *, compiler_failure=None, bounded=False):
         fixture = make_gemini_fixture()
+        if bounded:
+            fixture.bounded_first_call = True
+            fixture.selected_model = "gemini-3.6-flash"
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.google.tmp.cleanup)
@@ -122,10 +132,11 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         original = registration.research_resolver
         resumed = False
         vertex_verifier = registration._vertex_scope_verifier
-        assert vertex_verifier is not None
+        if not bounded:
+            assert vertex_verifier is not None
 
         def vertex_available(*args, **kwargs):
-            return not resumed and vertex_verifier(*args, **kwargs)
+            return not resumed and vertex_verifier is not None and vertex_verifier(*args, **kwargs)
 
         def resolver(browser, trusted_budget):
             resolve = original(browser, trusted_budget)
@@ -148,7 +159,27 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 self.assertEqual(binding.family, "vertex")
-                self.assertEqual(binding.model, "gemini-3.5-flash")
+                self.assertEqual(binding.model, fixture.selected_model)
+                self.assertEqual(binding.effort, "high")
+                self.assertEqual(binding.project, project_id)
+                self.assertEqual(binding.owner, fixture.owner)
+                self.assertEqual(binding.connection_id, vertex)
+                self.assertEqual(binding.billing_project, fixture.access.project_id)
+                self.assertEqual(binding.location, fixture.access.location)
+                self.assertEqual(binding.inference_principal, fixture.access.account_subject)
+                self.assertEqual(
+                    binding.authorization_generation, fixture.access.credential_generation
+                )
+                self.assertTrue(
+                    request.headers["authorization"] == "Bearer " + fixture.access.access_token
+                )
+                quota_project = request.headers.get("x-goog-user-project")
+                self.assertIn(quota_project, (None, binding.billing_project))
+                suffix = (
+                    f"/projects/{binding.billing_project}/locations/global/publishers/google/"
+                    f"models/{binding.model}:generateContent"
+                )
+                self.assertIn(request.url.path, ("/v1" + suffix, "/v1beta1" + suffix))
                 identity = roles.get(binding.attempt_id)
                 role = identity.role if identity is not None else None
                 name = "research_reference_compilation" if role is None else "research_" + role
@@ -167,6 +198,12 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stage["status"], "running")
                     self.assertEqual(saved["steps"], [])
                     self.assertIn(excerpt, input_text)
+                    if compiler_failure == "provider_rejected":
+                        sends.append((binding.attempt_id, name, wire_sha))
+                        return httpx2.Response(
+                            404,
+                            json={"error": {"code": 404, "status": "NOT_FOUND"}},
+                        )
                     if compiler_failure == "provider_rate_limited":
                         sends.append((binding.attempt_id, name, wire_sha))
                         return httpx2.Response(
@@ -383,7 +420,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(registration, "research_resolver", side_effect=resolver),
-            patch.object(registration, "_vertex_scope_verifier", side_effect=vertex_available),
+            (
+                nullcontext()
+                if bounded
+                else patch.object(
+                    registration, "_vertex_scope_verifier", side_effect=vertex_available
+                )
+            ),
             patch.object(research_role_ingress, "dispatch_openai", side_effect=openai_adapter),
             patch.object(chat, "dispatch_openai", side_effect=openai_adapter),
             patch.object(rs, "select_method_sources", return_value=catalog),
@@ -420,7 +463,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     json={
                         "operation_id": str(uuid4()),
                         "expected_revision": models.json()["revision"],
-                        "model_id": "gemini-3.5-flash",
+                        "model_id": fixture.selected_model,
                         "thinking_id": "high",
                     },
                 )
@@ -494,7 +537,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             state["message"],
                         )
                         if not known:
-                            self.assertEqual(entry["provider_http_status"], 429)
+                            self.assertEqual(
+                                entry["provider_http_status"],
+                                404 if compiler_failure == "provider_rejected" else 429,
+                            )
+                            self.assertEqual(
+                                entry["inference_observation"]["receipt_state"], "unknown"
+                            )
                         original_cap = cap(run_id)
                         self.assertEqual(original_cap[2:], (budget.call_limit, budget.token_limit))
                         self.assertEqual(rows[0]["status"], "interrupted")
@@ -507,6 +556,15 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                 (entry["attempt_id"],),
                             ).fetchone()
                         assert physical is not None
+                        self.assertEqual(
+                            physical["claim_id"], entry["inference_observation"]["claim_id"]
+                        )
+                        self.assertEqual(physical["funding"], "google_project")
+                        self.assertEqual(physical["model"], fixture.selected_model)
+                        self.assertEqual(physical["effort"], "high")
+                        if not known:
+                            self.assertIsNone(physical["charged_units"])
+                            self.assertGreater(physical["held_units"], 0)
                         item = {
                             "call_id": entry["attempt_id"],
                             "purpose": "reference_compiler",
@@ -700,7 +758,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             )
                         self.assertIn(final["status"], ("ended", "completed"))
                         self.assertEqual(observation["provider"], "vertex")
-                        self.assertEqual(observation["model"], "gemini-3.5-flash")
+                        self.assertEqual(observation["model"], fixture.selected_model)
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     # A terminal receipt belongs to the original authored Start,

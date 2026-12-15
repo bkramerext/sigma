@@ -663,6 +663,13 @@ async def _dispatch_vertex_text(
         # CancelledError is not caught; settlement runs in the finally below.
         if capture.admitted and capture.status == 429:
             raise ProviderRateLimitError(binding.kind, capture.retry_after_seconds) from None
+        if capture.admitted and capture.status == 404:
+            # SDK exceptions can embed provider response bodies. Keep only
+            # the observed status and reviewed binding, not raw error details.
+            raise ProjectError(
+                "Vertex generation endpoint returned HTTP 404 for the selected model and project. "
+                "Verify model availability and project access; original settlement is unverified."
+            ) from None
         raise
     finally:
         receipt, reason, actual_model = capture.observed()
