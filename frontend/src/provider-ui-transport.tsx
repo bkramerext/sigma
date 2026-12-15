@@ -239,7 +239,7 @@ return {
     for (let i = 0; i < 360; i += 1) {
       signal.throwIfAborted();
       const value = resumed ? await read('gemini/resume', {}, signal) : await read('gemini/status', { attempt_id: attemptId }, signal);
-      if (!record(value)) throw new ProviderRequestError();
+      if (!record(value)) throw new GeminiRequestError(undefined, {code: 'response_invalid'}, 'Google authorization callback');
       if (value.status === 'authorizing') { await wait(signal); continue; }
       if ((!resumed && value.status !== 'project_selection') || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new GeminiRequestError(undefined, {code: value.error_code ?? 'confirmation_expired', diagnostic: value.diagnostic}, 'Google authorization callback');
       const pendingId = value.pending_id, accountLabel = value.account_label;
@@ -248,7 +248,7 @@ return {
       const result = await read('gemini/projects', { pending_id: pendingId }, signal);
       if (!record(result) || result.confirmation_required !== true || typeof result.manual_allowed !== 'boolean'
         || !['complete', 'unavailable', 'truncated'].includes(String(result.discovery_status))
-        || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new ProviderRequestError();
+        || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new GeminiRequestError(undefined, {code: 'response_invalid'}, 'Google project discovery');
       const projects = result.projects.map(p => ({ project_id: p.project_id as string, label: p.display_name as string }));
       const discoveryStatus: ProjectDiscovery['discovery_status'] = result.discovery_status === 'complete'
         ? (projects.length ? 'ready' : 'empty') : result.discovery_status === 'truncated' ? 'truncated' : 'discovery_denied';
