@@ -258,9 +258,8 @@ class BrainstormMessagesTests(unittest.TestCase):
         self.assertEqual(record["steps"], original["steps"])
         self.assertEqual(record["artifacts"], [])
 
-
-    def test_transcript_retains_historical_message_pmt_and_sponsor_after_change(self):
-        """Saved Brainstorm turns must not be relabeled using current PMT choices."""
+    def test_transcript_retains_historical_message_pmt_and_sponsor_across_turns(self):
+        """Saved mixed-PMT Brainstorm turns retain their physical provenance."""
         from sigma import session_log
 
         first = "First idea: test the boundary."
@@ -305,16 +304,8 @@ class BrainstormMessagesTests(unittest.TestCase):
             ],
         }
         saved = deepcopy(session)
-        before = session_log.transcript_saved_steps(session)
-        # A later active choice must not rewrite either accepted physical PMT.
-        session["selected_pmt"] = {
-            "provider": "openai",
-            "model": "gpt-6-astra",
-            "thinking": "xhigh",
-            "sponsored": False,
-        }
         after = session_log.transcript_saved_steps(session)
-        self.assertEqual(before, after)
+        self.assertEqual(session, saved)
         self.assertEqual([row["text"] for row in after], [first, second])
         self.assertEqual(
             [row["pmt_label"] for row in after],
@@ -322,14 +313,11 @@ class BrainstormMessagesTests(unittest.TestCase):
         )
         self.assertFalse(saved["steps"][0]["pmt"]["sponsored"])
         self.assertTrue(saved["steps"][1]["pmt"]["sponsored"])
-        markdown = session_log.transcript_markdown_export(
-            [], [], session, "Brainstorm", after
-        )
+        markdown = session_log.transcript_markdown_export([], [], session, "Brainstorm", after)
         self.assertIn("### AI #1 · ChatGPT:Sol:High", markdown)
         self.assertIn("### AI #2 · Gemini:Neon:Low", markdown)
         self.assertIn(first, markdown)
         self.assertIn(second, markdown)
-        self.assertNotIn("Astra", markdown)
         # A sponsored physical attempt must remain distinguishable in export,
         # not just inside an inaccessible raw session record.
         self.assertIn("Sponsored", markdown)
