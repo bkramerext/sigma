@@ -7,6 +7,8 @@ binding. Only a verified server-side owner may supply inventory rows.
 from dataclasses import dataclass
 from typing import Literal
 
+from sigma.reasoning_modes import ReasoningMode, available_reasoning_modes
+
 Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored"]
 Health = Literal["available", "unavailable", "temporarily_throttled"]
 Availability = Literal["available", "advertised", "unavailable", "temporarily_throttled"]
@@ -219,6 +221,31 @@ def model_availability(
     return "advertised" if evidence.advertised else "unavailable"
 
 
+def verified_model_modes(
+    capability: ReviewedCapability,
+    evidence: ModelEvidence,
+    *,
+    scope: CatalogScope,
+    require_streaming: bool,
+    transport_mode: str | None,
+) -> tuple[ReasoningMode, ...]:
+    """Authorize the control from the current reviewed, verified catalog row."""
+    if (
+        transport_mode not in ("chatgpt", "api_key")
+        or model_availability(
+            capability, evidence, scope=scope, require_streaming=require_streaming
+        )
+        != "available"
+    ):
+        return ()
+    return available_reasoning_modes(
+        family=scope.family,
+        model=capability.model_id,
+        transport_mode=transport_mode,
+        model_access_verified=evidence.access_verified,
+    )
+
+
 def validate_choice(
     capability: ReviewedCapability,
     evidence: ModelEvidence,
@@ -227,6 +254,8 @@ def validate_choice(
     *,
     scope: CatalogScope,
     require_streaming: bool,
+    mode_id: ReasoningMode = "standard",
+    transport_mode: str | None = None,
 ) -> None:
     if (
         model_id != capability.model_id
@@ -237,6 +266,14 @@ def validate_choice(
         != "available"
     ):
         raise ValueError("Selected model or Thinking level is not verified available")
+    if mode_id != "standard" and mode_id not in verified_model_modes(
+        capability,
+        evidence,
+        scope=scope,
+        require_streaming=require_streaming,
+        transport_mode=transport_mode,
+    ):
+        raise ValueError("Selected reasoning Mode is not verified available")
 
 
 def catalog_dto(
@@ -247,6 +284,8 @@ def catalog_dto(
     selected_model_id: str | None,
     selected_thinking_id: str | None,
     require_streaming: bool,
+    selected_mode_id: ReasoningMode | None = None,
+    transport_mode: str | None = None,
 ) -> dict:
     """Project reviewed metadata, preserving unavailable historical preferences."""
     if (
@@ -278,16 +317,32 @@ def catalog_dto(
                 capability, evidence, scope=scope, require_streaming=require_streaming
             ),
         }
+        modes = verified_model_modes(
+            capability,
+            evidence,
+            scope=scope,
+            require_streaming=require_streaming,
+            transport_mode=transport_mode,
+        )
+        if modes:
+            row["modes"] = [{"id": mode, "label": mode.capitalize()} for mode in modes]
         if evidence.admission_eligible:
             row["admission_eligible"] = True
             row["generation_verified"] = evidence.access_verified
         if capability.relative_cost in ("$", "$$", "$$$"):
             row["relative_cost"] = capability.relative_cost
         rows.append(row)
-    return {
+    result = {
         "connection_id": scope.connection_id,
         "revision": revision,
         "models": rows,
         "selected_model_id": selected_model_id,
         "selected_thinking_id": selected_thinking_id,
     }
+    if selected_model_id is not None and selected_mode_id is not None and any(
+        row["id"] == selected_model_id and row.get("modes") for row in rows
+    ):
+        # Keep an unavailable saved Pro visible on a verified Standard-only
+        # connection; the UI must require an explicit compatible choice.
+        result["selected_mode_id"] = selected_mode_id
+    return result
