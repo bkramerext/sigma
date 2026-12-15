@@ -20,7 +20,9 @@ if TYPE_CHECKING:
 AuxiliaryFunding = Literal["sponsored", "personal", "google_project"]
 
 
-def _funding_quota(live: FencedRole, owner: str, funding: AuxiliaryFunding, scope: str):
+def _funding_quota(
+    live: FencedRole, owner: str, funding: AuxiliaryFunding, scope: str, *, paper: bool = False
+):
     """Job registration only; actual wire still requires exact credential and tariff."""
     if funding not in ("sponsored", "personal", "google_project"):
         raise projects.ProjectError("Auxiliary funding authorization unavailable.")
@@ -28,7 +30,8 @@ def _funding_quota(live: FencedRole, owner: str, funding: AuxiliaryFunding, scop
         raise projects.ProjectError("Subscription dollar liability is unknown.")
     if funding == "sponsored":
         eligible, _ = _live_policy(live)
-        if not eligible or cloud_sponsor.inference_provider() != "api_key":
+        allowed = ("api_key", "chatgpt") if paper else ("api_key",)
+        if not eligible or cloud_sponsor.inference_provider() not in allowed:
             raise projects.ProjectError("Auxiliary funding authorization unavailable.")
     return locked_job_quota(live, owner, funding)
 
@@ -97,42 +100,120 @@ def _budget_values(
 
 
 def _precheck_paper_history(db, job_id: str) -> None:
-    """Read-only mirror of the claim-time history fence; no legacy adoption."""
+    """Prove every prior physical attempt belongs to the original paper job."""
     has_calls = db.execute("SELECT 1 FROM calls WHERE session_id=?", (job_id,)).fetchone()
     tables = {
         row[0]
         for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
             "('provider_attempts_v1','provider_binding_evidence_v1',"
-            "'provider_receipt_evidence_v1')"
+            "'provider_receipt_evidence_v1','native_auxiliary_claims_v1')"
         )
+    }
+    registered_tables = {
+        "provider_attempts_v1",
+        "provider_binding_evidence_v1",
+        "provider_receipt_evidence_v1",
     }
     if not tables and not has_calls:
         return
-    if (
-        len(tables) != 3
-        or db.execute(
-            "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
-            "ON p.attempt_id=c.call_id AND p.workspace_id=c.workspace_id "
-            "AND p.job_id=c.session_id "
-            "LEFT JOIN provider_binding_evidence_v1 b ON p.attempt_id=b.attempt_id "
-            "LEFT JOIN provider_receipt_evidence_v1 r "
-            "ON p.attempt_id=r.attempt_id AND p.receipt_digest=r.digest "
-            "WHERE p.job_id=? AND (c.call_id IS NULL OR b.attempt_id IS NULL "
-            "OR p.state!='settled' OR p.conflict=1 OR r.attempt_id IS NULL)",
-            (job_id,),
-        ).fetchone()
-    ):
+    if tables & registered_tables != registered_tables:
         raise projects.ProjectError("Auxiliary history requires reconciliation.")
     if db.execute(
-        "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
-        "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
-        "AND c.session_id=p.job_id "
-        "WHERE c.session_id=? AND (p.attempt_id IS NULL "
-        "OR p.state!='settled' OR p.conflict=1 OR c.status!='usage_estimated')",
+        "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
+        "ON p.attempt_id=c.call_id AND p.workspace_id=c.workspace_id "
+        "AND p.job_id=c.session_id "
+        "LEFT JOIN provider_binding_evidence_v1 b ON p.attempt_id=b.attempt_id "
+        "LEFT JOIN provider_receipt_evidence_v1 r "
+        "ON p.attempt_id=r.attempt_id AND p.receipt_digest=r.digest "
+        "WHERE p.job_id=? AND (c.call_id IS NULL OR b.attempt_id IS NULL "
+        "OR p.state!='settled' OR p.conflict=1 OR r.attempt_id IS NULL "
+        "OR c.status!='usage_estimated')",
         (job_id,),
     ).fetchone():
-        raise projects.ProjectError("Paper continuation requires reconciliation.")
+        raise projects.ProjectError("Auxiliary history requires reconciliation.")
+    native_ids: set[str] = set()
+    if "native_auxiliary_claims_v1" in tables:
+        import json
+
+        marker = db.execute(
+            "SELECT a.owner,a.workspace_id,a.project_id,a.locator,a.operation_id,a.kind,"
+            "b.cost_scope FROM admitted_auxiliary_jobs_v1 a "
+            "JOIN admitted_auxiliary_budget_v1 b ON a.job_id=b.job_id WHERE a.job_id=?",
+            (job_id,),
+        ).fetchone()
+        for row in db.execute(
+            "SELECT n.*,c.status AS call_status,c.workspace_id AS call_workspace,"
+            "c.session_id AS call_job,c.input_tokens AS call_input,"
+            "c.output_tokens AS call_output,c.token_reservation AS call_tokens,"
+            "c.amount_usd AS call_amount,c.maximum_liability_usd AS call_liability "
+            "FROM native_auxiliary_claims_v1 n LEFT JOIN calls c ON c.call_id=n.call_id "
+            "WHERE n.job_id=?",
+            (job_id,),
+        ):
+            try:
+                usage = json.loads(row["usage_json"])
+                valid = (
+                    isinstance(usage, dict)
+                    and type(usage.get("input_tokens")) is int
+                    and type(usage.get("output_tokens")) is int
+                    and usage["input_tokens"] >= 0
+                    and usage["output_tokens"] >= 0
+                    and hashlib.sha256(json.dumps(usage, sort_keys=True).encode()).hexdigest()
+                    == row["receipt_sha"]
+                    and (usage["input_tokens"], usage["output_tokens"])
+                    == (row["call_input"], row["call_output"])
+                    and usage["input_tokens"] + usage["output_tokens"] == row["call_tokens"]
+                )
+            except (TypeError, ValueError, KeyError):
+                valid = False
+            if (
+                marker is None
+                or tuple(
+                    row[k]
+                    for k in (
+                        "owner",
+                        "workspace_id",
+                        "project_id",
+                        "locator",
+                        "operation_id",
+                        "kind",
+                    )
+                )
+                != tuple(marker)[:6]
+                or row["state"] != "settled"
+                or row["call_status"] != "usage_estimated"
+                or row["call_workspace"] != row["workspace_id"]
+                or row["call_job"] != job_id
+                or not valid
+                or (
+                    row["funding"] == "personal"
+                    and (
+                        marker["cost_scope"] != "metered"
+                        or row["call_amount"] != 0
+                        or row["call_liability"] != 0
+                    )
+                )
+                or (
+                    row["funding"] == "sponsored"
+                    and (
+                        row["reserved_units"] is None
+                        or row["call_liability"] is None
+                        or cloud_research._usd_units(row["call_liability"]) != row["reserved_units"]
+                    )
+                )
+                or row["funding"] not in ("personal", "sponsored")
+            ):
+                raise projects.ProjectError("Native paper continuation requires reconciliation.")
+            native_ids.add(row["call_id"])
+    for row in db.execute(
+        "SELECT c.call_id,p.attempt_id FROM calls c LEFT JOIN provider_attempts_v1 p "
+        "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
+        "AND c.session_id=p.job_id WHERE c.session_id=?",
+        (job_id,),
+    ):
+        if (row["attempt_id"] is not None) == (row["call_id"] in native_ids):
+            raise projects.ProjectError("Paper continuation requires reconciliation.")
 
 
 def validate_paper_continuation_budget(
@@ -156,7 +237,7 @@ def validate_paper_continuation_budget(
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
-        quota = _funding_quota(live, browser.owner, funding, budget_row[2])
+        quota = _funding_quota(live, browser.owner, funding, budget_row[2], paper=True)
         workspace_id = quota.workspace.workspace_id
         key = hashlib.sha256(repr((workspace_id, project_id, "paper", run_id)).encode()).hexdigest()
         with cloud_research._transaction() as db:
@@ -235,7 +316,7 @@ def start_auxiliary(
         raise projects.ProjectError("Auxiliary budget unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
-        quota = _funding_quota(live, browser.owner, funding, budget_row[2])
+        quota = _funding_quota(live, browser.owner, funding, budget_row[2], paper=kind == "paper")
         workspace_id = quota.workspace.workspace_id
         key = hashlib.sha256(
             repr((workspace_id, project_id, kind, operation_id)).encode()
@@ -327,20 +408,9 @@ def start_auxiliary(
                             "AND status IN ('reserved','unknown')",
                             (previous_id,),
                         ).fetchone()
-                        or (
-                            has_calls
-                            and db.execute(
-                                "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
-                                "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
-                                "AND c.session_id=p.job_id "
-                                "WHERE c.session_id=? AND (p.attempt_id IS NULL "
-                                "OR p.state!='settled' OR p.conflict=1 "
-                                "OR c.status!='usage_estimated')",
-                                (previous_id,),
-                            ).fetchone()
-                        )
                     ):
                         raise projects.ProjectError("Paper continuation requires reconciliation.")
+                    _precheck_paper_history(db, previous_id)
                     job = replace(job, job_id=previous_id)
                     resume = True
                 elif has_calls or kind == "agentic":

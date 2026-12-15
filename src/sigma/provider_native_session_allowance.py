@@ -240,6 +240,10 @@ class NativeSessionAllowanceAuthority:
                 from sigma.provider_native_claims import _reserve_allowance
 
                 _reserve_allowance(db, quota, liability, tokens)
+            elif not quota.unlimited_admin and (
+                ledger._user_call_tokens(db, owner) + tokens > quota.user_token_budget
+            ):
+                raise ProjectError("Native Personal user token allowance exhausted.")
             now = ledger._now()
             db.execute(
                 "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,status,"

@@ -1,10 +1,11 @@
 """Exercise mixed physical claims against the real offline SQLite ledger."""
 
 import asyncio
+import json
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -17,6 +18,7 @@ from sigma.inference_adapter import (
     admit_wire,
     prepare_openai,
 )
+from sigma.projects import ProjectError
 from sigma.provider_accounting import Tariff
 from sigma.provider_admission import (
     AdmissionPolicy,
@@ -29,10 +31,12 @@ from sigma.provider_admission import (
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
-from sigma.provider_registration import ExecutionBudget
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, binding_for
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
 from sigma.provider_settings import ProviderSettings
+from sigma.research_role_scheduler import RoleIdentity
 
 
 def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
@@ -52,7 +56,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         "personal",
         "chatgpt",
         "openai",
-        "gpt-test",
+        "gpt-6.1-sol",
         "high",
         CatalogScope("owner", "personal", "openai", "principal", None, None, "g", "v"),
         transport_mode="chatgpt",
@@ -121,6 +125,13 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         _freeze_input_cap(db, "workspace", "run", None, creating=True)
 
     wire = prepare_openai(binding, payload, limits, native_allowance=True).admission
+    # The original job has ample headroom, but another job may have consumed
+    # the user's live allowance. Recheck this before the first physical claim.
+    exhausted = replace(quota, unlimited_admin=False, user_token_budget=1)
+    with pytest.raises(ProjectError, match="Native Personal user token allowance exhausted"):
+        native._reserve(wire, "claim-denied", exhausted, "locator")
+    with cloud_research._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 0
     native._reserve(wire, "claim-1", quota, "locator")
     receipt = AttemptReceipt("terminal", UsageObservation(20, 10, 0, 0), 200)
     asyncio.run(native.finish(binding, receipt, "claim-1"))
@@ -152,22 +163,116 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     )
     reserve_intent(admit_wire(vertex, b"{}", limits), "claim-2", policy, quota=quota)
     finish_intent(vertex, receipt, "claim-2")
-    second = replace(binding, attempt_id="native-2")
+    # Change the entire role pair after settling the original physical attempts.
+    # Resolve the next role through the production registration boundary.
+    registration = ProviderRegistration(
+        tmp_path, bounded_vertex_admission=True, managed_local_candidate=True
+    )
+    selections = {
+        "primary": SelectedProvider(
+            vertex.connection_id,
+            "gemini",
+            "vertex",
+            vertex.model,
+            "medium",
+            CatalogScope("owner", "vertex", "vertex", "google", "billing", "global", "g", "v"),
+            transport_mode="gemini",
+        ),
+        "secondary": replace(selected, effort="medium", slot="secondary"),
+    }
+
+    async def selection(*_args, slot="primary"):
+        return selections[slot]
+
+    async def registered_route(request: AttemptRequest, **_kwargs):
+        return AdmittedRoute(binding_for(browser, selections[request.slot], request), Mock())
+
+    resolver = Mock(spec=RouteResolver)
+    resolver.route = AsyncMock(side_effect=registered_route)
+    monkeypatch.setattr(registration, "research_selection", AsyncMock(side_effect=selection))
+    monkeypatch.setattr(registration, "_resolver", lambda _browser: resolver)
+    monkeypatch.setattr(registration, "_capability", lambda _route: None)
+    resolve = registration.research_resolver(browser, budget)
+
+    async def resolve_coroutine(role: RoleIdentity):
+        return await resolve(role)
+
+    next_native = asyncio.run(
+        resolve_coroutine(RoleIdentity("path", "project", "run", "s", "skeptic", 2, "native-2"))
+    )
+    assert next_native.native_allowance
+    assert isinstance(next_native.authority, NativeSessionAllowanceAuthority)
+    second = next_native.binding
+    assert (second.family, second.model, second.effort, second.funding) == (
+        "openai",
+        binding.model,
+        "medium",
+        "personal",
+    )
+    assert second.operation_id == binding.operation_id == "run"
+    next_payload = {**payload, "reasoning": {"effort": second.effort}}
+    native = next_native.authority
     native._reserve(
-        prepare_openai(second, payload, limits, native_allowance=True).admission,
+        prepare_openai(second, next_payload, limits, native_allowance=True).admission,
         "claim-3",
         quota,
         "locator",
     )
     asyncio.run(native.finish(second, AttemptReceipt("unknown"), "claim-3"))
+
+    def history_snapshot():
+        with cloud_research._transaction() as db:
+            return tuple(
+                [tuple(row) for row in db.execute(query)]
+                for query in (
+                    "SELECT * FROM calls ORDER BY call_id",
+                    "SELECT * FROM native_session_attempts_v1 ORDER BY attempt_id",
+                    "SELECT * FROM provider_attempts_v1 ORDER BY attempt_id",
+                    "SELECT * FROM provider_job_caps_v1 ORDER BY job_id",
+                    "SELECT * FROM jobs ORDER BY session_id",
+                )
+            )
+
+    frozen = history_snapshot()
+    # A historical unknown attempt must fence even a newly selected native
+    # attempt. No accepted binding, original cap, or held tokens can change.
+    third = replace(second, attempt_id="native-3")
+    with pytest.raises(ProjectError, match="Prior Session attempt requires reconciliation"):
+        native._reserve(
+            prepare_openai(third, next_payload, limits, native_allowance=True).admission,
+            "claim-denied",
+            quota,
+            "locator",
+        )
+    assert history_snapshot() == frozen
+    next_registered = asyncio.run(
+        resolve_coroutine(
+            RoleIdentity("path", "project", "run", "s", "investigator", 3, "vertex-2")
+        )
+    )
+    assert not next_registered.native_allowance
+    assert next_registered.binding.operation_id == "run"
+    assert (next_registered.binding.family, next_registered.binding.effort) == ("vertex", "medium")
     with pytest.raises(cloud_research.CloudResearchUnavailable, match="requires reconciliation"):
         reserve_intent(
-            admit_wire(replace(vertex, attempt_id="vertex-2"), b"{}", limits),
+            admit_wire(next_registered.binding, b"{}", limits),
             "claim-4",
             policy,
             quota=quota,
         )
+    assert history_snapshot() == frozen
     with cloud_research._transaction() as db:
+        historical = db.execute(
+            "SELECT binding_json FROM native_session_attempts_v1 WHERE attempt_id='native-1'"
+        ).fetchone()[0]
+        original = json.loads(historical)
+        assert (original["family"], original["model"], original["effort"]) == (
+            "openai",
+            binding.model,
+            "high",
+        )
+        assert original["funding"] == "personal"
+        assert original["operation_id"] == "run"
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM provider_attempts_v1").fetchone()[0] == 1
         rows = db.execute(

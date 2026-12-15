@@ -47,6 +47,8 @@ class NativeLegacySelection:
     claim_port: NativeProjectClaim | None = None
     session_reservation_port: NativeSessionReservation | None = None
     auxiliary_claim_port: NativeAuxiliaryClaim | None = None
+    auxiliary_job: AuxiliaryJob | None = None
+    execution_budget: ExecutionBudget | None = None
 
     async def refresh_for_attempt(
         self, *, slot: PMTSlot = "primary", task: str | None = None
@@ -276,6 +278,8 @@ class NativeLegacySelection:
                         attempt = self.auxiliary_claim_port(
                             live, selected, job, budget, payload, output_tokens
                         )
+                except projects.ProjectError:
+                    raise
                 except ValueError as exc:
                     raise projects.ProjectError(
                         "Paper auxiliary provider selection changed."

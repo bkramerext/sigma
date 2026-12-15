@@ -12546,6 +12546,34 @@ def _record_structured_usage(raw: Any, model: str, usage_sink: dict[str, Any] | 
                 usage_sink["estimated_cost_usd"] = _estimate_cost(model, measured)
 
 
+async def _claim_native_structured_paper_attempt(
+    native: NativeLegacySelection,
+    binding: Mapping[str, Any],
+    project_id: str | None,
+    project_path_value: str | None,
+    payload: dict[str, Any],
+    max_output_tokens: int,
+) -> cloud_research.ProviderAttempt | None:
+    """Keep bounded paper stages on their original job and immutable budget."""
+    job = getattr(native, "auxiliary_job", None)
+    budget = getattr(native, "execution_budget", None)
+    if job is not None or budget is not None:
+        if job is None or budget is None:
+            raise ProjectError("Managed native paper auxiliary authority is incomplete.")
+        from sigma.paper_native_attempt import claim_native_paper_attempt
+
+        return await claim_native_paper_attempt(
+            native, binding, job, budget, payload, max_output_tokens
+        )
+    if native.execution is not None and native.execution.kind == "paper":
+        from sigma.provider_managed_legacy import require_unfunded_native_paper
+
+        require_unfunded_native_paper(native, native.execution.run_id)
+    return await native.claim_project_attempt(
+        binding, project_id, project_path_value, payload, max_output_tokens
+    )
+
+
 async def _provider_structured(
     input_value: Any,
     binding: Mapping[str, Any],
@@ -12793,8 +12821,8 @@ async def _provider_structured(
                 headers["Accept"] = "text/event-stream"
             transport_phase("Admitting scoring request")
             if native is not None:
-                attempt = await native.claim_project_attempt(
-                    binding, project_id, project_path_value, payload, max_output_tokens
+                attempt = await _claim_native_structured_paper_attempt(
+                    native, binding, project_id, project_path_value, payload, max_output_tokens
                 )
                 native_attempt_id = attempt.call_id if attempt is not None else uuid4().hex
             elif cloud_workspaces.enabled():

@@ -25,6 +25,7 @@ on:
       - 'src/sigma/inference_vertex.py'
       - 'tests/test_registered_gemini_paper_http_1341.py'
       - 'tests/test_registered_paper_payer_switch_1341.py'
+      - 'tests/test_native_paper_http_1536.py'
       - 'src/sigma/paper_editorial_revision.py'
       - 'src/sigma/paper_manuscript_revision.py'
       - '.github/workflows/registered-paper-payer-switch.yml'
@@ -76,3 +77,6 @@ jobs:
       - name: Signed-in paper payer switch and editorial publication offline
         run: |
           sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" SIGMA_TECTONIC=/tmp/sigma-tectonic SIGMA_STATE_DIR="$RUNNER_TEMP/registered-payer-switch-pdf" "$PWD/.venv/bin/python" tests/test_registered_paper_payer_switch_1341.py
+      - name: Native registered native same-paper continuation offline
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" SIGMA_TECTONIC=/tmp/sigma-tectonic SIGMA_STATE_DIR="$RUNNER_TEMP/registered-payer-switch-pdf" "$PWD/.venv/bin/python" tests/test_native_paper_http_1536.py

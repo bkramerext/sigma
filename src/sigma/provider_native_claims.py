@@ -429,24 +429,76 @@ def reserve_native_auxiliary_attempt(
             )
             if marker is None or tuple(marker) != expected:
                 raise ProjectError("Original admitted paper job or budget changed.")
+            from sigma.provider_auxiliary_jobs import _check
+
+            _check(db, job, ("running",))
+            # Mirror the exact immutable admitted auxiliary cap for a future
+            # registered dispatch. This is a job cap, not a native wire bound.
+            cap = db.execute(
+                "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                (job.workspace_id, job.job_id),
+            ).fetchone()
+            original_cap = (
+                budget.cost_scope,
+                ledger._ceiling_units(budget.cost_limit),
+                budget.call_limit,
+                budget.token_limit,
+            )
+            if cap is None:
+                if db.execute(
+                    "SELECT 1 FROM calls WHERE session_id=?",
+                    (job.job_id,),
+                ).fetchone():
+                    raise ProjectError("Original paper provider cap requires reconciliation.")
+                db.execute(
+                    "INSERT INTO provider_job_caps_v1 "
+                    "(workspace_id,job_id,cost_scope,cost_limit_units,call_limit,token_limit) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (job.workspace_id, job.job_id, *original_cap),
+                )
+            elif tuple(cap) != original_cap:
+                raise ProjectError("Original paper provider cap changed.")
             prior = db.execute(
                 "SELECT COUNT(*),COALESCE(SUM(token_reservation),0) FROM calls "
                 "WHERE session_id=? AND workspace_id=?",
                 (job.job_id, job.workspace_id),
             ).fetchone()
+            # The registered payer's charged units can differ from the
+            # local calls projection (e.g. Google project billing). Count
+            # each physical attempt exactly once against the original cap.
             used_rows = db.execute(
-                "SELECT status,amount_usd,maximum_liability_usd FROM calls "
-                "WHERE session_id=? AND workspace_id=?",
+                "SELECT c.status,c.amount_usd,c.maximum_liability_usd,"
+                "p.attempt_id,p.funding,p.held_units,p.charged_units "
+                "FROM calls c LEFT JOIN provider_attempts_v1 p "
+                "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
+                "AND c.session_id=p.job_id WHERE c.session_id=? AND c.workspace_id=?",
                 (job.job_id, job.workspace_id),
             ).fetchall()
-            used_units = sum(
-                ledger._usd_units(
-                    row["maximum_liability_usd"]
-                    if row["status"] in ("reserved", "unknown")
-                    else row["amount_usd"]
-                )
-                for row in used_rows
-            )
+            used_units = 0
+            for row in used_rows:
+                if row["attempt_id"] is not None:
+                    if row["funding"] == "personal":
+                        if (
+                            budget.cost_scope != "metered"
+                            or row["held_units"] is not None
+                            or row["charged_units"] is not None
+                        ):
+                            raise ProjectError("Original paper subscription liability changed.")
+                    elif (
+                        type(row["charged_units"]) is not int
+                        or type(row["held_units"]) is not int
+                        or not 0 <= row["charged_units"] <= row["held_units"]
+                    ):
+                        raise ProjectError("Original paper registered liability changed.")
+                    else:
+                        used_units += row["charged_units"]
+                else:
+                    used_units += ledger._usd_units(
+                        max(row["amount_usd"], row["maximum_liability_usd"])
+                        if row["status"] in ("reserved", "unknown")
+                        else row["amount_usd"]
+                    )
             registered_bad = (
                 db.execute(
                     "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
