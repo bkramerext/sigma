@@ -11,8 +11,8 @@ from unittest.mock import Mock, patch
 import pytest
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces
-from sigma.openai_connection import AuthContext
 from sigma.inference_adapter import Limits
+from sigma.openai_connection import AuthContext
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_auxiliary_jobs import AuxiliaryJob, _budget_schema, _schema
