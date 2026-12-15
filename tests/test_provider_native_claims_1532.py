@@ -108,6 +108,94 @@ class NativeClaimsTests(unittest.TestCase):
                 )
             ]
 
+    def test_native_paper_claim_preserves_admission_diagnostic(self):
+        import asyncio
+        from contextlib import asynccontextmanager
+
+        from sigma.provider_auxiliary_jobs import AuxiliaryJob
+        from sigma.provider_managed_legacy import NativeLegacySelection
+
+        browser = BrowserAuthority("owner", "generation", "fixture")
+        registration = Mock()
+        registration.funding_for.return_value = "sponsored"
+        job = AuxiliaryJob(
+            "job",
+            "owner",
+            "workspace",
+            "project",
+            "paper.json",
+            "run",
+            "paper",
+            "owner",
+            "key",
+            "lifetime",
+        )
+        budget = Mock()
+        payload = {
+            **self.payload,
+            "reasoning": {"effort": "high"},
+            "stream": True,
+        }
+        credential = {
+            "token": "fixture",
+            "identity": "connection",
+            "mode": "chatgpt",
+            "status": "connected",
+        }
+
+        @asynccontextmanager
+        async def credential_writer(_browser):
+            yield credential
+
+        for error, diagnostic in (
+            (
+                ProjectError("Original paper attempt allowance exhausted."),
+                "Original paper attempt allowance exhausted",
+            ),
+            (ValueError("stale selection"), "Paper auxiliary provider selection changed"),
+        ):
+            with self.subTest(error=error):
+                claim = Mock(side_effect=error)
+                authority = NativeLegacySelection(
+                    registration,
+                    browser,
+                    self.selected,
+                    "project",
+                    "/paper.json",
+                    ExecutionIdentity("paper", "run"),
+                    auxiliary_claim_port=claim,
+                )
+                with (
+                    patch.object(NativeLegacySelection, "verify_context", return_value=credential),
+                    patch.object(SelectedProvider, "dispatch_fence", return_value=nullcontext()),
+                    patch(
+                        "sigma.provider_openai_authority.sponsored_plan_credential_fence",
+                        side_effect=credential_writer,
+                    ),
+                    patch(
+                        "sigma.provider_openai_authority.context_scope",
+                        return_value=self.selected.scope,
+                    ),
+                    patch(
+                        "sigma.provider_project_fence.execution_locator", return_value="paper.json"
+                    ),
+                    patch(
+                        "sigma.provider_project_fence.project_admission_fence",
+                        return_value=nullcontext(),
+                    ),
+                    patch(
+                        "sigma.provider_lifecycle.role_fence", return_value=nullcontext(self.live)
+                    ),
+                    patch("sigma.provider_lifecycle.locked_job_quota", return_value=self.quota),
+                    self.assertRaisesRegex(ProjectError, diagnostic) as raised,
+                ):
+                    asyncio.run(
+                        authority.claim_auxiliary_attempt(credential, job, budget, payload, 50)
+                    )
+                claim.assert_called_once_with(self.live, self.selected, job, budget, payload, 50)
+                if isinstance(error, ProjectError):
+                    self.assertIs(raised.exception, error)
+
     def test_sponsored_unknown_hold_dedupe_and_exact_settlement(self):
         first_id = str(uuid4())
         first = self.claim(first_id)
