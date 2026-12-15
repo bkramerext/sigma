@@ -23,6 +23,7 @@ from sigma.inference_adapter import (
     InferenceObservation,
     Limits,
     dispatch_openai,
+    openai_reasoning_payload,
     prepare_openai,
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex
@@ -345,6 +346,12 @@ async def _respond_admitted_result(
     else:
         if route.capability is not None:
             raise ProjectError("Unexpected Vertex chat capability.")
+        if (
+            payload.get("model") != binding.model
+            or payload.get("reasoning") != {"effort": binding.effort}
+        ):
+            raise ProjectError("Chat request model or thinking binding changed.")
+        payload = {**payload, "reasoning": openai_reasoning_payload(binding)}
         if binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
         if route.native_allowance:
