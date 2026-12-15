@@ -467,6 +467,9 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const savedMode = activeCatalog?.selected_mode_id;
   const modeChoices = availableModes(currentModel);
+  // Standard-only native/API models need no selector. The server must offer
+  // both verified choices before the UI exposes an explicit Pro choice.
+  const showMode = modeChoices.some(mode => mode.id === 'pro') && modeChoices.some(mode => mode.id === 'standard');
   const modelChoices = activeCatalog ? eligibleModels(activeCatalog).filter(model => modeCompatible(model, savedMode)) : [];
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
   async function discard() {
@@ -774,12 +777,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Choose Thinking', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
             disabled={!writable || locked || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) void savePair(currentModel, value); }}/></label>
-          {modeChoices.length > 0 && <label className="model-provider-pair-field"><span>Mode</span><SigmaSelect ariaLabel="Mode" className="sigma-select-compact"
+          {showMode && <label className="model-provider-pair-field"><span>Mode</span><SigmaSelect ariaLabel="Mode" className="sigma-select-compact"
             value={savedMode ?? ''} options={[{value: '', label: 'Choose Mode', disabled: true}, ...modeChoices.map(mode => ({value: mode.id, label: mode.label}))]}
             disabled={!writable || locked || !!costPending || !currentModel || !activeCatalog.selected_thinking_id}
             onChange={value => { if (currentModel && activeCatalog.selected_thinking_id && modeChoices.some(mode => mode.id === value)) void savePair(currentModel, activeCatalog.selected_thinking_id, value as ReasoningMode); }}/></label>}
         </div>
-        {savedMode === 'pro' && <p className="settings-hint">Pro stays selected when changing Model or Thinking. Select Standard explicitly before choosing a model that does not support Pro.</p>}
+        {savedMode === 'pro' && <p className="settings-hint">{showMode ? 'Pro stays selected when changing Model or Thinking. Select Standard explicitly before choosing a model that does not support Pro.' : 'The saved Pro mode is no longer verified for this model. Restore a verified connection before changing the selection.'}</p>}
         {costPending && <div role="group" aria-label="Confirm higher model cost">
           <p>Switch to {costPending.model.label} at the higher API cost tier ({costPending.model.relative_cost} vs. {currentModel?.relative_cost ?? 'unknown'})?</p>
           <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>

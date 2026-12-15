@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -179,4 +179,30 @@ test('legacy Gemini setup preserves diagnostics but fences delayed start and sta
     globalThis.fetch = original;
     fence.deactivate();
   }
+});
+
+
+test('mode options come exclusively from a verified available model catalog', () => {
+  const model = { id: 'gpt-6.1-sol', label: 'Sol', availability: 'available', efforts: [{id: 'high', label: 'High'}] };
+  const standard = {id: 'standard', label: 'Standard'};
+  const pro = {id: 'pro', label: 'Pro'};
+  assert.deepEqual(availableModes(model), []);
+  assert.deepEqual(availableModes({...model, modes: [standard]}), [standard]);
+  assert.deepEqual(availableModes({...model, modes: [standard, pro]}), [standard, pro]);
+  assert.deepEqual(availableModes({...model, availability: 'advertised', modes: [standard, pro]}), []);
+  assert.deepEqual(availableModes({...model, availability: 'temporarily_throttled', modes: [standard, pro]}), []);
+  assert.equal(modeCompatible(model, 'pro'), false);
+  assert.equal(modeCompatible({...model, modes: [standard]}, 'pro'), false);
+  assert.equal(modeCompatible({...model, modes: [standard, pro]}, 'pro'), true);
+  assert.equal(modeLabel(model, 'pro'), undefined);
+});
+test('mode edits preserve explicit Pro and Standard without inventing a legacy field', () => {
+  const model = {id: 'sol', availability: 'available', modes: [{id: 'standard', label: 'Standard'}, {id: 'pro', label: 'Pro'}]};
+  assert.equal(modeForSave(model, 'pro'), 'pro');
+  assert.equal(modeForSave(model, 'standard'), 'standard');
+  assert.equal(modeForSave(model, undefined), undefined);
+  assert.equal(modeForSave({...model, modes: undefined}, 'standard'), undefined);
+  assert.equal(modeCompatible({...model, modes: undefined}, 'pro'), false);
+  assert.equal(modeCompatible({...model, modes: undefined}, 'standard'), true);
+  assert.equal(modeLabel(model, 'pro'), 'Pro');
 });
