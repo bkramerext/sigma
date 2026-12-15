@@ -51,6 +51,14 @@ on:
       - 'src/sigma/papers.py'
       - 'src/sigma/research_sessions.py'
       - 'tests/test_managed_native_lifecycle_1532.py'
+      - 'src/sigma/auxiliary_pmt.py'
+      - 'src/sigma/provider_pmt.py'
+      - 'src/sigma/provider_native_session_allowance.py'
+      - 'tests/test_auxiliary_pmt_1514.py'
+      - 'tests/test_dual_pmt_contracts_1514.py'
+      - 'tests/test_native_session_allowance_1512.py'
+      - 'tests/test_bounded_mixed_research_1512.py'
+      - 'tests/test_native_paper_auxiliary_claims_1512.py'
       - '.github/workflows/provider-admission.yml'
 
 permissions:
@@ -80,7 +88,11 @@ jobs:
       - name: Run mandatory provider parity regressions offline
         run: |
           set -euo pipefail
-          for fixture in test_provider_managed_workspace_1532.py test_provider_native_claims_1532.py test_provider_original_job_presence.py test_research_continuation_gate_1532.py test_workspace_late_replay_1532.py test_managed_native_lifecycle_1532.py; do
+          for fixture in test_provider_managed_workspace_1532.py test_provider_native_claims_1532.py test_provider_original_job_presence.py test_research_continuation_gate_1532.py test_workspace_late_replay_1532.py test_managed_native_lifecycle_1532.py test_auxiliary_pmt_1514.py test_dual_pmt_contracts_1514.py; do
             sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
               PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" -m unittest discover -s tests -p "$fixture"
           done
+      - name: Run dual PMT session and paper ledger regressions offline
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" -m pytest -q tests/test_native_session_allowance_1512.py tests/test_bounded_mixed_research_1512.py tests/test_native_paper_auxiliary_claims_1512.py
