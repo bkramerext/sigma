@@ -25,7 +25,13 @@ from sigma import (
     gemini_connection,
 )
 from sigma.config_secrets import secret_value
-from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    WireAdmission,
+    openai_reasoning_payload,
+)
 from sigma.openai_connection import AuthContext, sponsored_auth_context
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
@@ -353,6 +359,21 @@ class OpenAIAttemptAuthority:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
         native_plan = binding.effective_openai_mode() == "chatgpt"
+        if binding.reasoning_mode == "pro":
+            # An API key and compatible model alone are not admission. The
+            # actual selected model/Mode and project must be fenced at claim.
+            if self.selection_fence is None or self.project_fence is nullcontext:
+                raise ProjectError("Pro reasoning requires current verified selection.")
+            try:
+                payload = json.loads(wire.body)
+            except (ValueError, UnicodeError):
+                raise ProjectError("Invalid Pro reasoning request.") from None
+            if (
+                not isinstance(payload, dict)
+                or payload.get("model") != binding.model
+                or payload.get("reasoning") != openai_reasoning_payload(binding)
+            ):
+                raise ProjectError("Inference reasoning mode binding changed.")
         plan_label = "Personal" if kind == "chatgpt" else "Sponsored"
         verifier = (
             self.personal_bound_verifier if kind == "chatgpt" else self.sponsored_bound_verifier

@@ -83,6 +83,10 @@ def _fingerprint(
     # The in-memory catalog freshness closure is not authored identity.
     selection = asdict(selected)
     selection.pop("catalog_current", None)
+    # Native subscriptions cannot execute Pro. The added Standard default
+    # must not change historical native operation fingerprints.
+    if selection.get("reasoning_mode") == "standard":
+        selection.pop("reasoning_mode")
     return hashlib.sha256(
         json.dumps(
             [selection, payload, output_tokens, authored],
@@ -168,9 +172,11 @@ def reserve_native_workspace(
         or selected.family != "openai"
         or selected.scope.family != "openai"
         or selected.transport_mode != "chatgpt"
+        or getattr(selected, "reasoning_mode", "standard") != "standard"
         or selected.kind not in ("chatgpt", "chatgpt_sponsored")
         or not selected.scope.authorization_generation
         or payload.get("model") != selected.model
+        or (isinstance(payload.get("reasoning"), dict) and "mode" in payload["reasoning"])
         or type(output_tokens) is not int
         or output_tokens < 1
     ):
@@ -344,6 +350,7 @@ def reserve_native_auxiliary_attempt(
         or selected.family != "openai"
         or selected.scope.family != "openai"
         or selected.transport_mode != "chatgpt"
+        or getattr(selected, "reasoning_mode", "standard") != "standard"
         or selected.kind not in ("chatgpt", "chatgpt_sponsored")
         or selected.slot != "primary"
         or not selected.scope.authorization_generation
@@ -722,6 +729,7 @@ def reserve_legacy_project_attempt(
         or selected.family != "openai"
         or selected.scope.family != "openai"
         or selected.transport_mode != "chatgpt"
+        or getattr(selected, "reasoning_mode", "standard") != "standard"
         or selected.kind not in ("chatgpt", "chatgpt_sponsored")
         or not selected.scope.authorization_generation
         or payload.get("model") != selected.model
@@ -1567,6 +1575,7 @@ def require_native_session_reservation(
         or selected.family != "openai"
         or selected.scope.family != "openai"
         or selected.transport_mode != "chatgpt"
+        or getattr(selected, "reasoning_mode", "standard") != "standard"
         or selected.kind not in ("chatgpt", "chatgpt_sponsored")
         or not selected.scope.authorization_generation
     ):

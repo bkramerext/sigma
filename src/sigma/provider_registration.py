@@ -190,6 +190,16 @@ class ProviderRegistration:
         selected: SelectedProvider,
     ) -> Literal["registered", "native_personal", "native_sponsored"]:
         """Do not route an unknown or contradictory transport to legacy auth."""
+        mode = getattr(selected, "reasoning_mode", "standard")
+        if mode not in ("standard", "pro") or (
+            mode == "pro"
+            and (
+                selected.family != "openai"
+                or selected.kind != "chatgpt_sponsored"
+                or selected.transport_mode != "api_key"
+            )
+        ):
+            raise projects.ProjectError("Verified reasoning Mode transport is unavailable.")
         if selected.family == "vertex" and selected.kind == "gemini":
             if selected.transport_mode == "gemini":
                 return "registered"

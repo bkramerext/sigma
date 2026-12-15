@@ -2,9 +2,10 @@
 
 import pytest
 
-from sigma.inference_adapter import InferenceBinding, Limits, prepare_openai
+from sigma.inference_adapter import InferenceBinding, Limits, OpenAIMode, prepare_openai
 from sigma.projects import ProjectError
 from sigma.reasoning_modes import (
+    ReasoningMode,
     assert_effective_reasoning_mode,
     available_reasoning_modes,
     reasoning_options,
@@ -93,7 +94,12 @@ def test_effective_mode_must_match_authorized_selection(requested, response, rai
         assert assert_effective_reasoning_mode(requested, response) is None
 
 
-def binding(*, mode="standard", transport="api_key", model="gpt-6.1-sol"):
+def binding(
+    *,
+    mode: ReasoningMode = "standard",
+    transport: OpenAIMode | None = "api_key",
+    model: str = "gpt-6.1-sol",
+) -> InferenceBinding:
     return InferenceBinding(
         owner="owner",
         project="project",
@@ -119,6 +125,8 @@ def test_pro_mode_inference_binding_rejects_native_and_unreviewed_model():
         binding(mode="pro", transport="chatgpt")
     with pytest.raises(ValueError, match="Pro reasoning requires"):
         binding(mode="pro", model="gpt-6.3-astra")
+    with pytest.raises(ValueError, match="Pro reasoning requires"):
+        binding(mode="pro", transport=None)
 
 
 def test_pro_mode_wire_requires_explicit_mode_and_different_native_scope():

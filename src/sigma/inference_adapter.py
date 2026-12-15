@@ -24,7 +24,12 @@ import httpx
 from sigma import model_dispatch
 from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError
-from sigma.reasoning_modes import assert_effective_reasoning_mode, available_reasoning_modes
+from sigma.reasoning_modes import (
+    ReasoningMode,
+    assert_effective_reasoning_mode,
+    available_reasoning_modes,
+    reasoning_options,
+)
 
 Family = Literal["openai", "vertex"]
 Kind = Literal["chatgpt", "chatgpt_sponsored", "gemini", "api_key"]
@@ -53,7 +58,7 @@ class InferenceBinding:
     # Explicit only for the sponsored route, whose funding identity alone
     # cannot distinguish the designated plan from operator API billing.
     openai_mode: OpenAIMode | None = None
-    reasoning_mode: Literal["standard", "pro"] = "standard"
+    reasoning_mode: ReasoningMode = "standard"
 
     def __post_init__(self) -> None:
         for value in (
@@ -95,14 +100,20 @@ class InferenceBinding:
             raise ValueError("Invalid explicit sponsored transport mode")
         if self.reasoning_mode not in ("standard", "pro"):
             raise ValueError("Invalid reasoning mode.")
-        if self.reasoning_mode == "pro":
-            if self.family != "openai" or "pro" not in available_reasoning_modes(
+        if self.reasoning_mode == "pro" and (
+            self.family != "openai"
+            # Legacy sponsored bindings may omit the transport marker. That
+            # default is intentionally insufficient to authorize explicit Pro.
+            or (self.kind == "chatgpt_sponsored" and self.openai_mode != "api_key")
+            or "pro"
+            not in available_reasoning_modes(
                 family=self.family,
                 model=self.model,
                 transport_mode=self.effective_openai_mode(),
                 model_access_verified=True,
-            ):
-                raise ValueError("Pro reasoning requires a reviewed API-key Responses transport.")
+            )
+        ):
+            raise ValueError("Pro reasoning requires a reviewed API-key Responses transport.")
 
     def effective_openai_mode(self) -> OpenAIMode:
         if self.family != "openai":
@@ -130,6 +141,22 @@ class InferenceBinding:
         # an explicit sponsored transport always creates a fresh scope.
         scope = legacy if self.openai_mode is None else (*legacy, self.openai_mode)
         return (*scope, "reasoning-mode:pro") if self.reasoning_mode == "pro" else scope
+
+
+def openai_reasoning_payload(binding: InferenceBinding) -> dict[str, str]:
+    """Construct options from the frozen server selection, never an authored DTO.
+
+    The authority must still verify the selected catalog and credential under
+    its dispatch fence. Standard's legacy effort-only wire is unchanged.
+    """
+    return reasoning_options(
+        effort=binding.effort,
+        mode=binding.reasoning_mode,
+        family=binding.family,
+        model=binding.model,
+        transport_mode=binding.effective_openai_mode(),
+        model_access_verified=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -540,8 +567,8 @@ def prepare_openai(
     reasoning = _mapping(payload.get("reasoning"))
     if reasoning.get("effort") != binding.effort:
         raise ProjectError("Inference thinking binding changed.")
-    if (binding.reasoning_mode == "pro" and reasoning.get("mode") != "pro") or (
-        "mode" in reasoning and reasoning.get("mode") != binding.reasoning_mode
+    if (binding.reasoning_mode == "pro" and reasoning != openai_reasoning_payload(binding)) or (
+        binding.reasoning_mode == "standard" and "mode" in reasoning
     ):
         raise ProjectError("Inference reasoning mode binding changed.")
     if payload.get("store") is not False:
@@ -704,7 +731,11 @@ async def dispatch_openai(
                             guard,
                             max_stream_bytes=limits.max_response_bytes,
                             max_text_bytes=limits.max_response_bytes,
-                            on_text_delta=on_text_delta,
+                            # Pro output is not attributable until the terminal
+                            # provider receipt confirms the requested Mode.
+                            on_text_delta=on_text_delta
+                            if binding.reasoning_mode == "standard"
+                            else None,
                             return_incomplete=True,
                         )
                     else:
@@ -749,6 +780,11 @@ async def dispatch_openai(
     measured = receipt.usage.output_tokens
     if cap is not None and receipt.state == "terminal" and measured is not None and measured > cap:
         raise ProjectError("Inference provider exceeded the requested output bound.")
+    if receipt.state == "terminal":
+        try:
+            assert_effective_reasoning_mode(binding.reasoning_mode, raw)
+        except ValueError as exc:
+            raise ProjectError("Provider reasoning mode could not be confirmed.") from exc
     if receipt.state == "terminal" and raw.get("status") == "incomplete":
         details = _mapping(raw.get("incomplete_details"))
         reason = details.get("reason")
@@ -758,10 +794,6 @@ async def dispatch_openai(
             )
     if raw.get("status") != "completed" or raw.get("model") != binding.model:
         raise ProjectError("Inference response did not complete for the selected model.")
-    try:
-        assert_effective_reasoning_mode(binding.reasoning_mode, raw)
-    except ValueError as exc:
-        raise ProjectError("Provider reasoning mode could not be confirmed.") from exc
     output = raw.get("output")
     if not isinstance(output, list):
         raise ProjectError("Invalid inference output.")
@@ -774,4 +806,8 @@ async def dispatch_openai(
                 raise ProjectError("Invalid inference output.")
             if any(part.get("type") == "refusal" for part in content):
                 raise ProjectError("Inference response was refused.")
+    if prepared.stream and binding.reasoning_mode == "pro" and on_text_delta is not None:
+        text = _partial_openai_text(raw, limits.max_response_bytes)
+        if text:
+            on_text_delta(text)
     return raw
