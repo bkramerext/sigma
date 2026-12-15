@@ -35,6 +35,7 @@ def promote(store: ProviderSettings, **overrides) -> bool:
     kwargs = dict(
         expected_revision="1",
         expected_primary_id="broken-primary",
+        primary_preference_revision="1",
         secondary_connection_id="usable-secondary",
         secondary_preference_revision="3",
         verified_kind="gemini",
@@ -64,6 +65,7 @@ def test_primary_gets_secondary_complete_pmt_and_secondary_is_cleared(store):
     [
         {"expected_revision": "0"},
         {"expected_primary_id": None},
+        {"primary_preference_revision": "0"},
         {"secondary_connection_id": "wrong"},
         {"secondary_preference_revision": "2"},
     ],
@@ -95,6 +97,7 @@ def test_same_connection_promotes_secondary_thinking(tmp_path: Path):
         "owner",
         expected_revision="1",
         expected_primary_id="same",
+        primary_preference_revision="1",
         secondary_connection_id="same",
         secondary_preference_revision="4",
         verified_kind="chatgpt",
@@ -121,3 +124,14 @@ def test_missing_secondary_pair_does_not_promote(store):
         )
     assert not promote(store, secondary_preference_revision="0")
     assert store.selection("owner").requested == "broken-primary"
+
+
+def test_concurrent_primary_model_change_without_selection_bump_is_protected(store):
+    with store._write() as db:
+        db.execute(
+            "UPDATE provider_preferences SET model_id=?,revision=revision+1 WHERE owner=?",
+            ("new-primary-model", "owner"),
+        )
+    assert not promote(store)
+    assert store.selection("owner").requested == "broken-primary"
+    assert store.selection("owner", slot="secondary").requested == "usable-secondary"

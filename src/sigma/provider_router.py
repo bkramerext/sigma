@@ -497,6 +497,9 @@ def make_provider_router(
             if primary["revision"] != secondary["revision"]:
                 return
             old_primary = primary["requested_connection_id"]
+            primary_preference_revision = (
+                store.preference(session.owner, old_primary).revision if old_primary else "0"
+            )
             primary_id = primary["effective_connection_id"]
             secondary_id = secondary["effective_connection_id"]
             if not secondary_id or secondary["requested_connection_id"] != secondary_id:
@@ -542,6 +545,7 @@ def make_provider_router(
                 session.owner,
                 expected_revision=revision,
                 expected_primary_id=old_primary,
+                primary_preference_revision=primary_preference_revision,
                 secondary_connection_id=secondary_id,
                 secondary_preference_revision=pref.revision,
                 verified_kind=kind,

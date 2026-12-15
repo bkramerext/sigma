@@ -587,6 +587,7 @@ class ProviderSettings:
         *,
         expected_revision: str,
         expected_primary_id: str | None,
+        primary_preference_revision: str,
         secondary_connection_id: str,
         secondary_preference_revision: str,
         verified_kind: Kind,
@@ -600,6 +601,7 @@ class ProviderSettings:
         for value in (
             owner,
             expected_revision,
+            primary_preference_revision,
             secondary_connection_id,
             secondary_preference_revision,
         ):
@@ -611,8 +613,13 @@ class ProviderSettings:
         with self._write() as db:
             primary = self._selection(db, owner, "primary")
             secondary = self._selection(db, owner, "secondary")
+            current_primary_pref = (
+                self._preference(db, owner, primary.requested, "primary").revision
+                if primary.requested is not None else "0"
+            )
             if (
-                primary.revision != expected_revision
+                current_primary_pref != primary_preference_revision
+                or primary.revision != expected_revision
                 or primary.requested != expected_primary_id
                 or secondary.requested != secondary_connection_id
                 or secondary.revision != expected_revision
