@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -179,4 +179,56 @@ test('legacy Gemini setup preserves diagnostics but fences delayed start and sta
     globalThis.fetch = original;
     fence.deactivate();
   }
+});
+
+
+test('mode options come exclusively from a verified available model catalog', () => {
+  const model = { id: 'gpt-6.1-sol', label: 'Sol', availability: 'available', efforts: [{id: 'high', label: 'High'}] };
+  const standard = {id: 'standard', label: 'Standard'};
+  const pro = {id: 'pro', label: 'Pro'};
+  assert.deepEqual(availableModes(model), []);
+  assert.deepEqual(availableModes({...model, modes: [standard]}), [standard]);
+  assert.deepEqual(availableModes({...model, modes: [standard, pro]}), [standard, pro]);
+  assert.deepEqual(availableModes({...model, availability: 'advertised', modes: [standard, pro]}), []);
+  assert.deepEqual(availableModes({...model, availability: 'temporarily_throttled', modes: [standard, pro]}), []);
+  assert.equal(modeCompatible(model, 'pro'), false);
+  assert.equal(modeCompatible({...model, modes: [standard]}, 'pro'), false);
+  assert.equal(modeCompatible({...model, modes: [standard, pro]}, 'pro'), true);
+  assert.equal(modeLabel(model, 'pro'), undefined);
+});
+test('mode edits preserve explicit Pro and Standard without inventing a legacy field', () => {
+  const model = {id: 'sol', availability: 'available', modes: [{id: 'standard', label: 'Standard'}, {id: 'pro', label: 'Pro'}]};
+  assert.equal(modeForSave(model, 'pro'), 'pro');
+  assert.equal(modeForSave(model, 'standard'), 'standard');
+  assert.equal(modeForSave(model, undefined), undefined);
+  assert.equal(modeForSave({...model, modes: undefined}, 'standard'), undefined);
+  assert.equal(modeCompatible({...model, modes: undefined}, 'pro'), false);
+  assert.equal(modeCompatible({...model, modes: undefined}, 'standard'), true);
+  assert.equal(modeLabel(model, 'pro'), 'Pro');
+});
+
+import { nextLowerCostModel } from '../src/model-cycle.ts';
+test('Pro cost cycle skips incompatible lower models and keeps explicit mode', () => {
+  const standard = {id: 'standard', label: 'Standard'}, pro = {id: 'pro', label: 'Pro'};
+  const common = {availability: 'available', efforts: [{id: 'high', label: 'High'}]};
+  const top = {...common, id: 'top', label: 'Top', relative_cost: '$$$', modes: [standard, pro]};
+  const middle = {...common, id: 'middle', label: 'Middle', relative_cost: '$$', modes: [standard]};
+  const low = {...common, id: 'low', label: 'Low', relative_cost: '$', modes: [standard, pro]};
+  const choices = [top, middle, low].filter(model => modeCompatible(model, 'pro'));
+  assert.equal(nextLowerCostModel(choices, top.id), low);
+  assert.equal(modeForSave(low, 'pro'), 'pro');
+  assert.equal(nextLowerCostModel(choices, low.id), top);
+  assert.equal(nextLowerCostModel([top], top.id), null);
+  assert.throws(() => modeForSave(middle, 'pro'), /Saved Pro/);
+  assert.equal(modeCompatible({...middle, modes: [pro]}, 'pro'), false);
+});
+test('swap gate checks each saved mode independently without inventing permission', () => {
+  const model = {id: 'model', label: 'Model', availability: 'available', efforts: [{id: 'high', label: 'High'}], modes: [{id: 'standard', label: 'Standard'}, {id: 'pro', label: 'Pro'}]};
+  const primary = {connection_id: 'a', revision: 'r1', selected_model_id: 'model', selected_thinking_id: 'high', selected_mode_id: 'pro', models: [model]};
+  const secondary = {...primary, connection_id: 'b', revision: 'r2', selected_mode_id: 'standard', models: [{...model, modes: undefined}]};
+  assert.equal([primary, secondary].every(catalogSelectionUsable), true);
+  assert.equal(catalogSelectionUsable({...primary, models: [{...model, modes: undefined}]}), false);
+  assert.equal(catalogSelectionUsable({...primary, models: [{...model, availability: 'advertised'}]}), false);
+  assert.equal(primary.selected_mode_id, 'pro');
+  assert.equal(secondary.selected_mode_id, 'standard');
 });

@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
-import { compatibleEffort, eligibleModels, isHigherCost, providerLabels,
+import { compatibleEffort, eligibleModels, isHigherCost, providerLabels, modeCompatible, modeForSave, modeLabel,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
-
-const costTier = (model: Model) => /^[$]{1,3}$/.test(model.relative_cost ?? '')
-  ? (model.relative_cost?.length ?? 0) : Number.POSITIVE_INFINITY;
+import { nextLowerCostModel } from './model-cycle';
+import { shortModelPillLine, pillWidthCandidates } from './model-pill-label';
 
 export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen, disabled, stale,
   sponsorAllowance, onTrigger }: {
@@ -29,7 +28,10 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const trigger = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setCatalog(null); setError(''); setPending(null);
+    // Preserve the last confirmed model/Thinking display on routine refresh.
+    // A disconnect or changed effective connection still clears stale data.
+    setCatalog(previous => available && previous?.connection_id === effectiveId ? previous : null);
+    setError(''); setPending(null);
     if (available && effectiveId) {
       void transport.catalog(effectiveId, controller.signal, slot).then(result => {
         if (!controller.signal.aborted && result.connection_id === effectiveId) setCatalog(result);
@@ -42,32 +44,48 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const current = catalog?.connection_id === effectiveId ? catalog : null;
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
-  const usable = available && model?.availability === 'available' && !!effort;
-  const choices = current ? eligibleModels(current).sort((a, b) =>
-    costTier(a) - costTier(b) || a.label.localeCompare(b.label)) : [];
-  const index = choices.findIndex(choice => choice.id === model?.id);
-  const next = usable && choices.length > 1 ? choices[(index + 1) % choices.length] : null;
+  const usable = available && !error && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);
+  // Move down in cost; only the lowest-to-highest wrap needs confirmation.
+  const next = usable && current ? nextLowerCostModel(eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
-  const line = usable ? model!.label + ' · ' + effort!.label : available && !current && !error
+  const mode = current?.selected_mode_id;
+  const line = usable ? shortModelPillLine(model!, effort!.label, mode) : available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
+  const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro') : [];
+  // A role pill's intrinsic width remains fixed across every eligible model.
+  // The Google sign-in pill follows the rightmost role pill's measured width.
+  useLayoutEffect(() => {
+    const element = trigger.current;
+    const column = element?.closest<HTMLElement>('.sigma-header-account-column');
+    if (!element || !column || (slot === 'primary' && inventory.secondary?.configured)) return;
+    const sync = () => column.style.setProperty(
+      '--sigma-right-role-pill-width', Math.ceil(element.getBoundingClientRect().width) + 'px');
+    const observer = new ResizeObserver(sync);
+    observer.observe(element);
+    sync();
+    return () => {
+      observer.disconnect();
+      column.style.removeProperty('--sigma-right-role-pill-width');
+    };
+  }, [slot, inventory.secondary?.configured]);
   const allowance = connection?.provider === 'chatgpt_sponsored' && sponsorAllowance
     && sponsorAllowance !== 'Allowance unavailable' ? '; Allowance: ' + sponsorAllowance : '';
   const tooltip = role + ' · ' + provider + '; ' + (usable
-    ? 'Model: ' + model!.label + '; Thinking: ' + effort!.label
+    ? 'Model: ' + model!.label + '; Thinking: ' + effort!.label + (modeLabel(model, mode) ? '; Mode: ' + modeLabel(model, mode) : '')
     : 'No verified Model/Thinking; open configuration')
     + (connection?.project_id ? '; Project: ' + connection.project_id : '')
     + allowance + (error ? '; ' + error : '')
-    + '. Select the upper line for settings; select the lower line to rotate the model.';
+    + '. Select the upper line for settings; select the lower line to cycle from higher to lower cost (wrapping to the top requires confirmation).';
   async function save(choice: Model) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
     const thinking = compatibleEffort(choice, current.selected_thinking_id);
-    if (!thinking || !choice.efforts.some(item => item.id === thinking)) return;
+    if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
     if (isHigherCost(model, choice) && pending !== choice) { setPending(choice); return; }
     setPending(null); setBusy(true); setError('');
     try {
       await runMutation(async signal => {
-        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision);
+        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, modeForSave(choice, current.selected_mode_id));
         await transport.inventory(signal);
       });
       // Always re-read the saved catalog after the server confirms the change.
@@ -96,10 +114,14 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
       }}>
       <span className="provider-role-pill-top">
         <span className={`connection-dot connection-${usable ? 'connected' : 'disconnected'}`} aria-hidden="true"/>
-        <span>{role} · {provider}</span>
+        <span>{provider}</span>
       </span>
       <span className="provider-role-pill-bottom" aria-live="polite">{line}
         {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
+      </span>
+      <span className="provider-role-pill-width-reserve" aria-hidden="true">
+        {widthCandidates.map((candidate, index) =>
+          <span key={index}>{candidate}{next ? ' ↻' : ''}</span>)}
       </span>
     </summary></details>
     {pending && <div className="project-model-confirm-popover provider-role-pill-confirm" role="group" aria-label="Confirm higher model cost">

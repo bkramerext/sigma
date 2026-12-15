@@ -1084,8 +1084,10 @@ with sync_playwright() as playwright:
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     primary_pill = page.get_by_role("combobox", name=re.compile(r"^Primary ·"))
     secondary_pill = page.get_by_role("combobox", name=re.compile(r"^Secondary ·"))
-    expect(primary_pill).to_contain_text("Primary · ChatGPT")
-    expect(secondary_pill).to_contain_text("Secondary · ChatGPT Sponsored")
+    expect(primary_pill.locator(".provider-role-pill-top")).to_have_text("ChatGPT")
+    expect(secondary_pill.locator(".provider-role-pill-top")).to_have_text("ChatGPT Sponsored")
+    expect(primary_pill).to_have_accessible_name(re.compile(r"^Primary · ChatGPT;"))
+    expect(secondary_pill).to_have_accessible_name(re.compile(r"^Secondary · ChatGPT Sponsored;"))
     expect(primary_pill).to_contain_text("Personal model · High")
     bounds = [item.bounding_box() for item in (primary_pill, secondary_pill)]
     assert all(bounds) and bounds[0]["x"] < bounds[1]["x"], bounds
@@ -1250,6 +1252,36 @@ with sync_playwright() as playwright:
     expect(thinking_picker).to_be_visible()
     positions = [item.bounding_box() for item in (model_picker, thinking_picker)]
     assert all(positions) and positions[0]["y"] == positions[1]["y"], positions
+    # An unchanged connected slot must update values without unmounting its
+    # Model and Thinking controls during the preference save/refetch cycle.
+    page.evaluate("""() => {
+      const dialog = document.querySelector('dialog.model-provider-dialog');
+      const model = dialog.querySelector('button[aria-label="Model"]');
+      const thinking = dialog.querySelector('button[aria-label="Thinking"]');
+      if (!model || !thinking) throw new Error('Missing Model/Thinking controls');
+      const record = {model, thinking, removals: 0};
+      record.observer = new MutationObserver(() => {
+        if (!model.isConnected || !thinking.isConnected) record.removals++;
+      });
+      record.observer.observe(dialog, {childList: true, subtree: true});
+      window.__sigmaControlsContinuity = record;
+    }""")
+    previous_thinking = thinking_picker.get_attribute("data-value")
+    changed_thinking = "dynamic-a" if previous_thinking == "dynamic-b" else "dynamic-b"
+    thinking_picker.click()
+    page.get_by_role("listbox", name="Thinking").get_by_role(
+        "option", name="Dynamic A" if changed_thinking == "dynamic-a" else "Dynamic B"
+    ).click()
+    expect(thinking_picker).to_have_attribute("data-value", changed_thinking)
+    assert page.evaluate("""() => {
+      const record = window.__sigmaControlsContinuity;
+      record.observer.disconnect();
+      const dialog = document.querySelector('dialog.model-provider-dialog');
+      return record.removals === 0 && record.model.isConnected
+        && record.thinking.isConnected
+        && dialog.querySelector('button[aria-label="Model"]') === record.model
+        && dialog.querySelector('button[aria-label="Thinking"]') === record.thinking;
+    }"""), "Model/Thinking controls were removed and recreated during save"
     model_picker.click()
     model_list = page.get_by_role("listbox", name="Model", exact=True)
     model_labels = model_list.get_by_role("option").all_text_contents()
@@ -1259,7 +1291,10 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     expect(role_pill).to_be_visible()
-    expect(model).to_contain_text("Fixture Gemini")
+    expect(role_pill.locator(".provider-role-pill-top")).to_have_text("Gemini")
+    expect(role_pill.locator(".provider-role-pill-bottom")).to_contain_text("Fixture Gemini")
+    expect(role_pill).to_have_accessible_name(re.compile(r"^Primary · Gemini;"))
+    expect(model).to_have_count(0)
     # Changing to an already authorized provider applies live. Changing
     # the account preserves the payer until the new grant commits.
     role_pill.click(position={"x": 15, "y": 5})
