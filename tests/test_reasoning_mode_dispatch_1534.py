@@ -125,6 +125,7 @@ def test_pro_dispatch_settles_before_accepting_only_attested_output(
     assert settled_binding == binding and settled_claim == claim
     assert receipt.state == "terminal"
     assert receipt.usage.output_tokens == 3
+    assert receipt.observed_effective_mode == ("pro" if accepted else None)
 
 
 def test_bound_standard_payload_is_legacy_and_pro_cannot_use_implicit_sponsor() -> None:
@@ -205,6 +206,7 @@ def test_unattested_pro_stream_never_releases_delta_or_partial_output(status: st
     assert settled_binding == binding and settled_claim == authority.claims[0][1]
     assert receipt.state == "terminal"
     assert receipt.usage.output_tokens == 3
+    assert receipt.observed_effective_mode is None
 
 
 @pytest.mark.parametrize("mode", ["standard", "pro"])
@@ -304,3 +306,71 @@ def test_paper_provenance_preserves_historical_shapes_and_rejects_unconfirmed_pr
     assert not paper_inference.valid_attempt_metadata(
         {**attributed, "funding": "personal", "reasoning_mode": "pro"}
     )
+
+
+@pytest.mark.parametrize("failure", ["http", "cancelled", "wrong_model", "duplicate"])
+def test_pro_receipt_does_not_attest_an_unverified_attempt(failure: str) -> None:
+    binding = _binding("pro")
+    limits = Limits(30, 4096, 4096, 16)
+    prepared = prepare_openai(
+        binding,
+        {
+            "model": binding.model,
+            "store": False,
+            "reasoning": openai_reasoning_payload(binding),
+            "max_output_tokens": 16,
+            "input": [{"role": "user", "content": "fixture"}],
+        },
+        limits,
+    )
+
+    class SingleClaimAuthority(_Authority):
+        async def before_dispatch(
+            self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+        ) -> None:
+            if self.claims:
+                raise ProjectError("Duplicate attempt")
+            await super().before_dispatch(wire, lease, claim_id)
+
+    authority = SingleClaimAuthority()
+    sends: list[bytes] = []
+
+    async def send(request: httpx.Request) -> httpx.Response:
+        sends.append(request.content)
+        if failure == "cancelled":
+            raise asyncio.CancelledError
+        return httpx.Response(
+            429 if failure == "http" else 200,
+            json={
+                "status": "completed",
+                "model": "different-model" if failure == "wrong_model" else binding.model,
+                "reasoning": {"mode": "pro"},
+                "usage": {"input_tokens": 5, "output_tokens": 3},
+                "output": [],
+            },
+        )
+
+    async def run() -> None:
+        transport = httpx.MockTransport(send)
+        if failure == "duplicate":
+            await dispatch_openai(
+                prepared, limits=limits, authority=authority, transport=transport
+            )
+            assert authority.receipts[0][1].observed_effective_mode == "pro"
+        error = asyncio.CancelledError if failure == "cancelled" else ProjectError
+        with pytest.raises(error):
+            await dispatch_openai(
+                prepared, limits=limits, authority=authority, transport=transport
+            )
+
+    asyncio.run(run())
+    assert len(sends) == len(authority.claims) == 1
+    receipt = authority.receipts[-1][1]
+    assert receipt.state == "unknown"
+    assert receipt.observed_effective_mode is None
+    if failure == "duplicate":
+        assert len(authority.receipts) == 2
+        assert authority.receipts[0][2] != authority.receipts[1][2]
+    else:
+        assert len(authority.receipts) == 1
+        assert authority.receipts[0][2] == authority.claims[0][1]
