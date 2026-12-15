@@ -56,6 +56,10 @@ with sync_playwright() as playwright:
         provider = page.get_by_role("dialog", name="Model provider")
         expect(provider).to_be_visible()
         provider.get_by_role("button", name="Reconnect", exact=True).click()
+        provider.get_by_role("combobox", name="Gemini Model", exact=True).click()
+        page.get_by_role("option", name="Fixture A", exact=True).click()
+        provider.get_by_role("combobox", name="Gemini Thinking", exact=True).click()
+        page.get_by_role("option", name="High", exact=True).click()
 
         phase("model-minimal")
         page.get_by_role("button", name="Model Fixture A · $, Thinking · High").press("ArrowDown")

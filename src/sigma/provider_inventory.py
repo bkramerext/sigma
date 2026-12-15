@@ -52,7 +52,7 @@ _VERTEX_CAPABILITY = ReviewedCapability(
     _VERTEX_MODEL, "Gemini 3.5 Flash", (("high", "High"),), True, True
 )
 _VERTEX_RESOURCE = "publishers/google/models/" + _VERTEX_MODEL
-_VERTEX_LIST = "https://aiplatform.googleapis.com/v1beta1/publishers/google/models"
+_VERTEX_LIST = gemini_connection.VERTEX_PUBLISHER_MODELS
 
 
 def reviewed_vertex_capability(binding: InferenceBinding) -> VertexCapability:
@@ -296,7 +296,11 @@ async def _vertex_catalog_rows(
     try:
         for _ in range(8):
             page = await service._json(
-                "GET", _VERTEX_LIST, token=access.access_token, params=params
+                "GET",
+                _VERTEX_LIST,
+                token=access.access_token,
+                params=params,
+                catalog_project=access.project_id,
             )
             if page is None:
                 raise ValueError("Invalid Vertex catalog response.")

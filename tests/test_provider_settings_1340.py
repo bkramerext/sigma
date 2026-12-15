@@ -535,6 +535,27 @@ class DualPMTSettingsTests(unittest.TestCase):
         self.assertIsNone(self.store.selection("owner", slot="secondary").requested)
         self.assertEqual(self.store.preference("owner", "s", slot="secondary").model_id, "sol")
 
+    def test_staged_catalog_rejection_is_terminal_without_selection_or_preferences(self):
+        self.select("first", "p")
+        first = self.store.selection("owner")
+        second = self.store.selection("owner", slot="secondary")
+        preferences = self.store.preference("owner", "g")
+        args = ("owner", "session", "catalog-rejected", "catalog-binding")
+        receipt = self.store.reject_staged_catalog(*args)
+        self.assertEqual(receipt["status"], "rejected")
+        self.assertEqual(receipt["error_code"], "catalog_unavailable")
+        self.assertNotIn("connection_id", receipt)
+        self.assertEqual(self.store.reject_staged_catalog(*args), receipt)
+        self.assertEqual(self.store.staged_status(*args), receipt)
+        self.assertEqual(self.store.operation_status(*args[:3]), receipt)
+        self.assertEqual(self.store.selection("owner"), first)
+        self.assertEqual(self.store.selection("owner", slot="secondary"), second)
+        self.assertEqual(self.store.preference("owner", "g"), preferences)
+        with self.assertRaises(ValueError):
+            self.store.reject_staged_catalog(*args[:3], "different-binding")
+        with self.assertRaises(ValueError):
+            self.store.reject_staged_catalog("owner", "other-session", *args[2:])
+
     def test_staged_secondary_receipt_and_master_guard(self):
         self.select("first", "p")
         initial = self.store.selection("owner")

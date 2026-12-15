@@ -244,6 +244,8 @@ def check_ci_rebalance_inventory() -> None:
             settings = (
                 "          # Actual two-slot settings UI with independent offline CAS readbacks.\n"
                 "          uv run --with playwright python browser_checks/dual_pmt_settings.py\n"
+                "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n"
+                "          uv run --with playwright python browser_checks/gemini_recovery.py\n"
             )
             after_settings = (
                 "      - name: Obligation recovery and public legal pages browser acceptance\n"

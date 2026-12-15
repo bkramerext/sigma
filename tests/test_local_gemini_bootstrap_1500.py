@@ -260,6 +260,8 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                         "project_id": "first-project",
                         "location": "global",
                         "expected_revision": inventory.json()["revision"],
+                        "model_id": "gemini-3.5-flash",
+                        "thinking_id": "high",
                     },
                 )
                 self.assertEqual(committed.status_code, 200, committed.text)
