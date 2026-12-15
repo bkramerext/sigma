@@ -114,7 +114,7 @@ def model_catalog(connection_id):
                 "id": "fixture-gemini-b",
                 "label": "Fixture Gemini B",
                 "availability": "available",
-                "relative_cost": "$",
+                "relative_cost": "$$",
                 "efforts": efforts,
             },
             {
