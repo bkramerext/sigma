@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
-import { compatibleEffort, eligibleModels, isHigherCost, providerLabels,
+import { compatibleEffort, eligibleModels, isHigherCost, providerLabels, modeCompatible, modeForSave, modeLabel,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
 
 const costTier = (model: Model) => /^[$]{1,3}$/.test(model.relative_cost ?? '')
@@ -42,19 +42,19 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const current = catalog?.connection_id === effectiveId ? catalog : null;
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
-  const usable = available && model?.availability === 'available' && !!effort;
-  const choices = current ? eligibleModels(current).sort((a, b) =>
+  const usable = available && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);
+  const choices = current ? eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)).sort((a, b) =>
     costTier(a) - costTier(b) || a.label.localeCompare(b.label)) : [];
   const index = choices.findIndex(choice => choice.id === model?.id);
-  const next = usable && choices.length > 1 ? choices[(index + 1) % choices.length] : null;
+  const next = usable && choices.length > 1 ? choices[(index - 1 + choices.length) % choices.length] : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
-  const line = usable ? model!.label + ' · ' + effort!.label : available && !current && !error
+  const line = usable ? model!.label + ' · ' + effort!.label + (current?.selected_mode_id === 'pro' ? ' · Pro' : '') : available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
   const allowance = connection?.provider === 'chatgpt_sponsored' && sponsorAllowance
     && sponsorAllowance !== 'Allowance unavailable' ? '; Allowance: ' + sponsorAllowance : '';
   const tooltip = role + ' · ' + provider + '; ' + (usable
-    ? 'Model: ' + model!.label + '; Thinking: ' + effort!.label
+    ? 'Model: ' + model!.label + '; Thinking: ' + effort!.label + (modeLabel(model, current?.selected_mode_id) ? '; Mode: ' + modeLabel(model, current?.selected_mode_id) : '')
     : 'No verified Model/Thinking; open configuration')
     + (connection?.project_id ? '; Project: ' + connection.project_id : '')
     + allowance + (error ? '; ' + error : '')
@@ -62,12 +62,12 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   async function save(choice: Model) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
     const thinking = compatibleEffort(choice, current.selected_thinking_id);
-    if (!thinking || !choice.efforts.some(item => item.id === thinking)) return;
+    if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
     if (isHigherCost(model, choice) && pending !== choice) { setPending(choice); return; }
     setPending(null); setBusy(true); setError('');
     try {
       await runMutation(async signal => {
-        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision);
+        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, modeForSave(choice, current.selected_mode_id));
         await transport.inventory(signal);
       });
       // Always re-read the saved catalog after the server confirms the change.
