@@ -1,0 +1,129 @@
+"""Offline physical reasoning-mode wire, terminal attestation and settlement."""
+
+import asyncio
+import hashlib
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    Limits,
+    WireAdmission,
+    dispatch_openai,
+    openai_reasoning_payload,
+    prepare_openai,
+)
+from sigma.projects import ProjectError
+from sigma.reasoning_modes import ReasoningMode
+
+
+def _binding(mode: ReasoningMode) -> InferenceBinding:
+    return InferenceBinding(
+        owner="owner",
+        project="project",
+        operation_id="operation",
+        attempt_id="attempt",
+        connection_id="connection",
+        family="openai",
+        kind="chatgpt_sponsored",
+        funding="sponsored",
+        inference_principal="principal",
+        billing_project=None,
+        location=None,
+        authorization_generation="generation",
+        model="gpt-6.1-sol",
+        effort="medium",
+        openai_mode="api_key",
+        reasoning_mode=mode,
+    )
+
+
+class _Authority:
+    def __init__(self) -> None:
+        self.claims: list[tuple[WireAdmission, str]] = []
+        self.receipts: list[tuple[InferenceBinding, AttemptReceipt, str]] = []
+
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        return CredentialLease(
+            binding, {"mode": "api_key", "status": "connected", "token": "fixture-token"}
+        )
+
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
+        assert wire.binding == lease.binding
+        self.claims.append((wire, claim_id))
+
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
+        self.receipts.append((binding, receipt, claim_id))
+
+
+@pytest.mark.parametrize(
+    ("effective", "accepted"),
+    [("pro", True), ("standard", False), (None, False)],
+)
+def test_pro_dispatch_settles_before_accepting_only_attested_output(
+    effective: str | None, accepted: bool
+) -> None:
+    binding = _binding("pro")
+    limits = Limits(30, 4096, 4096, 16)
+    payload = {
+        "model": binding.model,
+        "store": False,
+        "reasoning": openai_reasoning_payload(binding),
+        "max_output_tokens": 16,
+        "input": [{"role": "user", "content": "fixture"}],
+    }
+    prepared = prepare_openai(binding, payload, limits)
+    authority = _Authority()
+    sends: list[bytes] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert len(authority.claims) == 1
+        assert request.url == httpx.URL("https://api.openai.com/v1/responses")
+        assert request.content == prepared.admission.body
+        assert json.loads(request.content)["reasoning"] == {"effort": "medium", "mode": "pro"}
+        sends.append(request.content)
+        response = {
+            "status": "completed",
+            "model": binding.model,
+            "output": [],
+            "usage": {"input_tokens": 5, "output_tokens": 3},
+            "reasoning": {} if effective is None else {"mode": effective},
+        }
+        return httpx.Response(200, json=response)
+
+    async def run() -> None:
+        if accepted:
+            result = await dispatch_openai(
+                prepared, limits=limits, authority=authority, transport=httpx.MockTransport(send)
+            )
+            assert result["reasoning"]["mode"] == "pro"
+        else:
+            with pytest.raises(ProjectError, match="reasoning mode could not be confirmed"):
+                await dispatch_openai(
+                    prepared, limits=limits, authority=authority, transport=httpx.MockTransport(send)
+                )
+
+    asyncio.run(run())
+    assert len(sends) == len(authority.claims) == len(authority.receipts) == 1
+    wire, claim = authority.claims[0]
+    settled_binding, receipt, settled_claim = authority.receipts[0]
+    assert wire.body_sha256 == hashlib.sha256(sends[0]).hexdigest()
+    assert settled_binding == binding and settled_claim == claim
+    assert receipt.state == "terminal"
+    assert receipt.usage.output_tokens == 3
+
+
+def test_bound_standard_payload_is_legacy_and_pro_cannot_use_implicit_sponsor() -> None:
+    standard = _binding("standard")
+    assert openai_reasoning_payload(standard) == {"effort": "medium"}
+    with pytest.raises(ValueError, match="Pro reasoning requires"):
+        replace(standard, reasoning_mode="pro", openai_mode=None)
