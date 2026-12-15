@@ -1,5 +1,7 @@
 """Paper native claims use the exact registered auxiliary job and budget."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -9,12 +11,15 @@ from unittest.mock import Mock, patch
 import pytest
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces
+from sigma.openai_connection import AuthContext
 from sigma.inference_adapter import Limits
 from sigma.projects import ProjectError
 from sigma.provider_admission import FencedQuota
 from sigma.provider_auxiliary_jobs import AuxiliaryJob, _budget_schema, _schema
-from sigma.provider_lifecycle import FencedRole
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole
+from sigma.provider_managed_legacy import NativeLegacySelection
 from sigma.provider_native_claims import reserve_native_auxiliary_attempt
+from sigma.provider_openai_authority import context_scope
 from sigma.provider_project_fence import ExecutionIdentity, ProjectAdmission
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_router import SelectedProvider
@@ -382,3 +387,64 @@ def test_native_paper_rejects_unverified_selection_without_reservation(
             assert len(before[0]) == 1
     finally:
         auth.close()
+
+
+def test_native_paper_rotated_credential_rejected_before_reservation(tmp_path: Path) -> None:
+    _attempt, payload, selected, job, budget, _quota, _live, database = _fixture(
+        tmp_path, "sponsored", "all_provider"
+    )
+    browser = BrowserAuthority(job.owner, "generation", "proof")
+    original: AuthContext = {
+        "mode": "chatgpt",
+        "identity": "cloud_sponsor:hash:fixture",
+        "token": "original-fixture-token",
+        "status": "connected",
+    }
+    rotated: AuthContext = {**original, "token": "rotated-fixture-token"}
+    scope = context_scope(browser, selected.kind, original)
+    selected = replace(selected, connection_id=scope.connection_id, scope=scope)
+    assert context_scope(browser, selected.kind, rotated) != scope
+    reserve = Mock(side_effect=AssertionError("Unexpected physical reservation"))
+    native = NativeLegacySelection(
+        Mock(),
+        browser,
+        selected,
+        job.project_id,
+        "/private/project",
+        execution=ExecutionIdentity("paper", job.operation_id),
+        auxiliary_claim_port=reserve,
+        auxiliary_job=job,
+        execution_budget=budget,
+    )
+
+    @asynccontextmanager
+    async def credential_writer(_browser):
+        yield rotated
+
+    def snapshot():
+        with cloud_research._transaction() as db:
+            return tuple(
+                [tuple(row) for row in db.execute(query)]
+                for query in (
+                    "SELECT * FROM calls ORDER BY call_id",
+                    "SELECT * FROM native_auxiliary_claims_v1 ORDER BY call_id",
+                    "SELECT * FROM provider_job_caps_v1 ORDER BY job_id",
+                    "SELECT * FROM admitted_auxiliary_budget_v1 ORDER BY job_id",
+                )
+            )
+
+    with (
+        patch.object(cloud_research, "_database", return_value=database),
+        patch.object(NativeLegacySelection, "verify_context", return_value=original),
+        patch("sigma.provider_project_fence.execution_locator", return_value=job.locator),
+        patch(
+            "sigma.provider_openai_authority.sponsored_plan_credential_fence",
+            side_effect=credential_writer,
+        ),
+    ):
+        before = snapshot()
+        with pytest.raises(ProjectError, match="Managed native paper credential changed"):
+            asyncio.run(native.claim_auxiliary_attempt(original, job, budget, payload, 12_000))
+        reserve.assert_not_called()
+        assert snapshot() == before
+        assert len(before[0]) == 1
