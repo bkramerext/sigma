@@ -335,14 +335,6 @@ def test_native_paper_rejects_unverified_selection_without_reservation(
         ExecutionIdentity("paper", job.operation_id),
         (1, 1),
     )
-    if tamper == "secondary":
-        changed = replace(selected, slot="secondary")
-    elif tamper == "owner":
-        changed = replace(selected, scope=replace(selected.scope, owner="foreign"))
-    elif tamper == "connection":
-        changed = replace(selected, connection_id="foreign-connection")
-    else:
-        changed = replace(selected, scope=replace(selected.scope, authorization_generation=""))
     auth = __import__("sqlite3").connect(":memory:")
     auth.execute("BEGIN IMMEDIATE")
     live = FencedRole(cloud_auth.Principal("owner", "owner@example.invalid", "member"), auth)
@@ -363,12 +355,27 @@ def test_native_paper_rejects_unverified_selection_without_reservation(
         with (
             patch.object(cloud_research, "_database", return_value=database),
             patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
-            patch("sigma.provider_native_claims.locked_job_quota", return_value=quota) as quota_read,
+            patch(
+                "sigma.provider_native_claims.locked_job_quota", return_value=quota
+            ) as quota_read,
             patch.object(cloud_research, "standalone_call_reservation") as reserve,
         ):
             before = snapshot()
-            with pytest.raises(ProjectError, match="Verified native paper auxiliary claim changed"):
-                reserve_native_auxiliary_attempt(live, changed, job, budget, payload, 12_000)
+            if tamper == "generation":
+                # The typed catalog scope denies an empty generation before claim admission.
+                with pytest.raises(ValueError, match="Invalid catalog scope"):
+                    replace(selected.scope, authorization_generation="")
+            else:
+                if tamper == "secondary":
+                    changed = replace(selected, slot="secondary")
+                elif tamper == "owner":
+                    changed = replace(selected, scope=replace(selected.scope, owner="foreign"))
+                else:
+                    changed = replace(selected, connection_id="foreign-connection")
+                with pytest.raises(
+                    ProjectError, match="Verified native paper auxiliary claim changed"
+                ):
+                    reserve_native_auxiliary_attempt(live, changed, job, budget, payload, 12_000)
             quota_read.assert_not_called()
             reserve.assert_not_called()
             assert snapshot() == before
