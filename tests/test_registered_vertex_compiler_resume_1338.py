@@ -592,6 +592,78 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                 bucket["known_held_input_tokens"], physical["input_bound"]
                             )
                         original_ledger = ledger()
+                        if compiler_failure == "provider_rejected":
+                            diagnostic = await client.get(
+                                f"{endpoint}/{run_id}/log",
+                                params={"path": path, "original_compiler_attempt": "true"},
+                            )
+                            self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+                            safe = diagnostic.json()
+                            self.assertEqual(
+                                safe,
+                                {
+                                    "attempt_id": entry["attempt_id"],
+                                    "claim_id": physical["claim_id"],
+                                    "wire_sha256": physical["wire_sha"],
+                                    "model": fixture.selected_model,
+                                    "reasoning_effort": "high",
+                                    "reasoning_mode": "standard",
+                                    "location": "global",
+                                    "funding": "google_project",
+                                    "http_status": 404,
+                                    "error_category": "provider_rejected",
+                                    "receipt_state": "unknown",
+                                    "ledger_state": "unknown",
+                                    "original_allowance_retained": True,
+                                    "held_token_bound": physical["token_hold"],
+                                    "conflict": False,
+                                    "original_binding_matched": True,
+                                    "api_version": None,
+                                    "quota_project_match": None,
+                                    "provider_request_id": None,
+                                    "provider_error_reason": None,
+                                },
+                            )
+                            with cloud_research._transaction() as db:
+                                db.execute(
+                                    "UPDATE admitted_research_jobs_v1 SET owner='wrong-owner' "
+                                    "WHERE session_id=?",
+                                    (run_id,)
+                                )
+                            try:
+                                denied = await client.get(
+                                    f"{endpoint}/{run_id}/log",
+                                    params={"path": path, "original_compiler_attempt": "true"},
+                                )
+                                self.assertEqual(denied.status_code, 404, denied.text)
+                            finally:
+                                with cloud_research._transaction() as db:
+                                    db.execute(
+                                        "UPDATE admitted_research_jobs_v1 SET owner=? "
+                                        "WHERE session_id=?",
+                                        (fixture.owner, run_id)
+                                    )
+                            with cloud_research._transaction() as db:
+                                db.execute(
+                                    "UPDATE admitted_research_jobs_v1 "
+                                    "SET project_id='wrong-project' WHERE session_id=?", (run_id,)
+                                )
+                            try:
+                                denied = await client.get(
+                                    f"{endpoint}/{run_id}/log",
+                                    params={"path": path, "original_compiler_attempt": "true"},
+                                )
+                                self.assertEqual(denied.status_code, 404, denied.text)
+                            finally:
+                                with cloud_research._transaction() as db:
+                                    db.execute(
+                                        "UPDATE admitted_research_jobs_v1 SET project_id=? "
+                                        "WHERE session_id=?",
+                                        (project_id, run_id)
+                                    )
+                            self.assertEqual(ledger(), original_ledger)
+                            self.assertEqual(read(run_id)["reference_compilation"], stage)
+                            self.assertEqual(len(sends), 1)
                         control = f"{endpoint}/{run_id}/control"
                         response = await client.post(
                             control, json={"path": path, "action": "resume"}

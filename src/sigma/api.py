@@ -3052,9 +3052,15 @@ def project_diagnostics_download(path: str):
 
 @app.get("/api/projects/research-sessions/{session_id}/log")
 def research_session_log_view(
-    session_id: str, path: str, after: int = 0, state_version: str | None = None
+    session_id: str,
+    path: str,
+    after: int = 0,
+    state_version: str | None = None,
+    original_compiler_attempt: bool = False,
 ):
     try:
+        if original_compiler_attempt:
+            return session_log.original_compiler_attempt_diagnostic(path, session_id)
         if state_version is not None:
             return session_log.read(path, session_id, max(0, after), state_version)
         return session_log.read(path, session_id, max(0, after))
