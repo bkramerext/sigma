@@ -60,13 +60,15 @@ export function canConfirmProject(discovery: ProjectDiscovery, project: string, 
   return (discovery.discovery_status === 'ready' || discovery.discovery_status === 'truncated') && discovery.projects.some(p => p.project_id === project);
 }
 export type Effort = { id: string; label: string };
+export type ReasoningMode = 'standard' | 'pro';
+export type ModeChoice = { id: ReasoningMode; label: string };
 export type Model = {
-  id: string; label: string; efforts: Effort[]; relative_cost?: string;
+  id: string; label: string; efforts: Effort[]; relative_cost?: string; modes?: ModeChoice[];
   availability: 'available' | 'advertised' | 'unavailable' | 'temporarily_throttled';
 };
 export type Catalog = {
   connection_id: string; revision: string; models: Model[];
-  selected_model_id: string | null; selected_thinking_id: string | null;
+  selected_model_id: string | null; selected_thinking_id: string | null; selected_mode_id?: ReasoningMode;
 };
 export function eligibleModels(catalog: Catalog): Model[] {
   return catalog.models.filter(m => m.availability === 'available' && m.efforts.length > 0);
@@ -81,4 +83,31 @@ export function isHigherCost(current: Model | undefined, next: Model): boolean {
   const tier = (m?: Model) => m?.relative_cost && /^[$]{1,3}$/.test(m.relative_cost) ? m.relative_cost.length : null;
   const before = tier(current), after = tier(next);
   return before !== null && after !== null && after > before;
+}
+
+/** The credential-fenced server catalog alone advertises Mode. Never infer it
+ * from a provider/model name. Standard-only legacy catalogs remain unchanged. */
+export function availableModes(model: Model | undefined): ModeChoice[] {
+  return model?.availability === 'available' ? model.modes ?? [] : [];
+}
+/** Preserve Pro on every edit, or block the edit until the user explicitly
+ * selects Standard. Undefined means an older/standard-only catalog. */
+export function modeCompatible(model: Model, mode: ReasoningMode | undefined): boolean {
+  const options = availableModes(model);
+  return mode !== 'pro' || (options.some(option => option.id === 'pro') && options.some(option => option.id === 'standard'));
+}
+export function modeForSave(model: Model, mode: ReasoningMode | undefined): ReasoningMode | undefined {
+  if (!modeCompatible(model, mode)) throw new Error('Saved Pro is unavailable for this model.');
+  return availableModes(model).some(option => option.id === mode) ? mode : undefined;
+}
+export function modeLabel(model: Model | undefined, mode: ReasoningMode | undefined): string | undefined {
+  return availableModes(model).find(option => option.id === mode)?.label;
+}
+
+/** Swap must use fresh slot-specific catalog revisions. The backend moves the
+ * complete selection atomically; the frontend must never synthesize a mode. */
+export function catalogSelectionUsable(catalog: Catalog): boolean {
+  return eligibleModels(catalog).some(model => model.id === catalog.selected_model_id
+    && modeCompatible(model, catalog.selected_mode_id)
+    && model.efforts.some(effort => effort.id === catalog.selected_thinking_id));
 }
