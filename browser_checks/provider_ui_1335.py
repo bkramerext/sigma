@@ -52,6 +52,8 @@ state = {
     "mode_fixture": False,
     "mode_reject": False,
     "mode_bad_readback": False,
+    "mode_readback_pending": False,
+    "mode_revoked": False,
     "gemini_resume_busy": False,
     "gemini_projects_busy": False,
 }
@@ -102,6 +104,8 @@ def model_catalog(connection_id):
     if state["mode_fixture"] and connection_id == sponsored["connection_id"]:
         # Synthetic reviewed capabilities, not a claim about live entitlement.
         modes = [{"id": "standard", "label": "Standard"}, {"id": "pro", "label": "Pro"}]
+        if state["mode_revoked"]:
+            modes = modes[:1]
         efforts = [{"id": "high", "label": "High"}, {"id": "medium", "label": "Medium"}]
         models = [
             {"id": "top", "label": "Top", "relative_cost": "$$",
@@ -235,7 +239,14 @@ def provider_api(route):
             assert operation_id not in receipts
             assert body["expected_revision"] == str(catalog_revisions.get(connection_id, 0))
             if state["mode_fixture"] and connection_id == sponsored["connection_id"]:
-                assert body["expected_selection_revision"] == str(state["revision"])
+                if state["mode_reject"]:
+                    # A real competing owner revision wins before this write.
+                    state["mode_reject"] = False
+                    state["revision"] += 1
+                if body["expected_selection_revision"] != str(state["revision"]):
+                    receipts[operation_id] = {"operation_id": operation_id, "status": "rejected"}
+                    route.fulfill(status=409, json={"detail": "fixture stale mode CAS"})
+                    return
                 assert connection_id == (
                     state["secondary"] if body.get("slot") == "secondary" else state["selected"]
                 )
@@ -244,12 +255,10 @@ def provider_api(route):
                 assert body["thinking_id"] in {e["id"] for e in chosen["efforts"]}
                 mode = body.get("mode_id")
                 assert mode in {m["id"] for m in chosen["modes"]}
-                if state["mode_reject"]:
-                    state["mode_reject"] = False
-                    receipts[operation_id] = {"operation_id": operation_id, "status": "rejected"}
-                    route.fulfill(status=409, json={"detail": "fixture stale mode CAS"})
-                    return
                 mode_preferences[connection_id] = mode
+                if state["mode_bad_readback"]:
+                    state["mode_bad_readback"] = False
+                    state["mode_readback_pending"] = True
             if state["preference_conflict"]:
                 state["preference_conflict"] = False
                 # A concurrent preference update advances the revision; this
@@ -271,8 +280,8 @@ def provider_api(route):
                 route.fulfill(status=503, json={"detail": "fixture catalog unavailable"})
                 return
         result = model_catalog(connection_id)
-        if action == "models" and state["mode_bad_readback"] and connection_id == sponsored["connection_id"]:
-            state["mode_bad_readback"] = False
+        if action == "models" and state["mode_readback_pending"] and connection_id == sponsored["connection_id"]:
+            state["mode_readback_pending"] = False
             result["selected_mode_id"] = "standard"
     elif path == "gemini/start":
         assert body == {}
@@ -1218,7 +1227,20 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · Medium · Pro")
+    # Revoked availability must not fabricate a Mode choice or rotate Pro away.
+    state["mode_revoked"] = True
+    state["revision"] += 1
+    page.reload()
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Model unavailable")
+    revoked_writes = count(mode_path)
+    secondary_pill.press("ArrowDown")
+    expect(dialog).to_be_visible()
+    expect(mode_picker).to_have_count(0)
+    assert count(mode_path) == revoked_writes
+    assert mode_preferences[sponsored["connection_id"]] == "pro"
+    dialog.get_by_role("button", name="Close model provider").click()
     # Restore the original fixture, not a live preference.
+    state["mode_revoked"] = False
     state["mode_fixture"] = False
     if saved_sponsor_pref is None:
         preferences.pop(sponsored["connection_id"], None)
@@ -1357,7 +1379,8 @@ with sync_playwright() as playwright:
     assert count("gemini/resume") >= 2
     assert count("gemini/commit-selection") == before_commit
     assert inventory()["effective_connection_id"] == initial_selection
-    dialog.get_by_role("button", name="Close model provider").click()
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")):
+        dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
