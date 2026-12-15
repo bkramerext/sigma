@@ -29,6 +29,7 @@ from sigma.inference_adapter import (
     UsageObservation,
     WireAdmission,
     dispatch_openai,
+    openai_reasoning_payload,
     prepare_openai,
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
@@ -316,7 +317,7 @@ async def dispatch_saved_role(
             payload = {
                 "model": binding.model,
                 "store": False,
-                "reasoning": {"effort": binding.effort},
+                "reasoning": openai_reasoning_payload(binding),
                 **semantic,
                 "input": prepared_input.text,
             }
@@ -325,6 +326,8 @@ async def dispatch_saved_role(
                 payload["input"] = [{"role": "user", "content": payload["input"]}]
             else:
                 payload["max_output_tokens"] = limits.output_tokens
+            if payload["reasoning"] != openai_reasoning_payload(binding):
+                raise ProjectError("Research reasoning mode binding changed.")
             rs._assert_safe_role_request(payload)
             prepared = prepare_openai(
                 binding,
