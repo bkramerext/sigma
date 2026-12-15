@@ -25,6 +25,7 @@ from sigma import (
     research_auxiliary_ingress,
     research_role_ingress,
     research_sessions,
+    session_observability,
 )
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
@@ -35,6 +36,18 @@ from sigma.provider_registration import ExecutionBudget
 
 class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
     async def test_vertex_compiler_once_then_successful_resume(self):
+        await self._exercise_compiler()
+
+    async def test_fresh_vertex_compiler_settled_invalid_guidance_stops(self):
+        await self._exercise_compiler(compiler_failure="invalid_guidance")
+
+    async def test_fresh_vertex_compiler_malformed_terminal_guidance_stops(self):
+        await self._exercise_compiler(compiler_failure="response_not_accepted")
+
+    async def test_fresh_vertex_compiler_rate_limit_unknown_stops(self):
+        await self._exercise_compiler(compiler_failure="provider_rate_limited")
+
+    async def _exercise_compiler(self, *, compiler_failure=None):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -154,9 +167,19 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stage["status"], "running")
                     self.assertEqual(saved["steps"], [])
                     self.assertIn(excerpt, input_text)
+                    if compiler_failure == "provider_rate_limited":
+                        sends.append((binding.attempt_id, name, wire_sha))
+                        return httpx2.Response(
+                            429,
+                            json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}},
+                        )
                     result = {
                         "guidance": guidance,
-                        "selected_source_ids": ["proof"],
+                        "selected_source_ids": (
+                            ["not-a-frozen-source"]
+                            if compiler_failure == "invalid_guidance"
+                            else ["proof"]
+                        ),
                         "omitted_source_ids": [],
                         "rationale": "Relevant independent method.",
                     }
@@ -208,7 +231,15 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             {
                                 "content": {
                                     "role": "model",
-                                    "parts": [{"text": json.dumps(result)}],
+                                    "parts": [
+                                        {
+                                            "text": (
+                                                "not-json"
+                                                if compiler_failure == "response_not_accepted"
+                                                else json.dumps(result)
+                                            )
+                                        }
+                                    ],
                                 },
                                 "finishReason": "STOP",
                             }
@@ -407,6 +438,148 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     start = await client.post(endpoint + "/start", json=payload)
                     self.assertEqual(start.status_code, 200, start.text)
                     run_id = start.json()["id"]
+
+                    async def await_closed_compiler():
+                        async with asyncio.timeout(30):
+                            while True:
+                                worker = rs._tasks.get(run_id)
+                                if worker is not None and not worker.done():
+                                    await asyncio.shield(worker)
+                                saved = read(run_id)
+                                if saved["status"] == "paused" and (
+                                    saved["reference_compilation"]["status"] == "interrupted"
+                                ):
+                                    return saved
+                                await asyncio.sleep(0.01)
+
+                    if compiler_failure is not None:
+                        state = await await_closed_compiler()
+                        stage = state["reference_compilation"]
+                        self.assertEqual(state["status"], "paused", state.get("message"))
+                        self.assertEqual(state.get("calls_used"), 0)
+                        self.assertEqual(state["steps"], [])
+                        self.assertFalse(roles)
+                        self.assertFalse(transport_failures)
+                        self.assertEqual(stage["status"], "interrupted")
+                        self.assertEqual(len(stage["attempts"]), 1)
+                        self.assertEqual(len(sends), 1)
+                        entry = stage["attempts"][0]
+                        self.assertEqual(entry["failure_type"], compiler_failure)
+                        self.assertEqual(entry["attempt_id"], sends[0][0])
+                        self.assertEqual(entry["retry_decision"], "not_retryable")
+                        self.assertEqual(entry["inference_observation"]["connection_id"], vertex)
+                        self.assertEqual(
+                            entry["inference_observation"]["funding"], "google_project"
+                        )
+                        rows, gap = session_observability.attempts(state, include_auxiliary=True)
+                        self.assertEqual(gap, 0)
+                        self.assertEqual(len(rows), 1)
+                        # Historical checkpoints lack attempt_number. They must
+                        # still project exactly one row for this durable ID.
+                        historical = {
+                            **state,
+                            "reference_compilation": {
+                                k: v for k, v in stage.items() if k != "attempt_number"
+                            },
+                        }
+                        self.assertEqual(len(session_observability.attempts(historical)[0]), 1)
+                        known = compiler_failure in ("invalid_guidance", "response_not_accepted")
+                        self.assertEqual(entry["usage_status"], "known" if known else "unknown")
+                        self.assertEqual(
+                            ledger(),
+                            [(sends[0][0], "settled" if known else "unknown", sends[0][2], 0)],
+                        )
+                        self.assertIn(
+                            "separately admitted budget" if known else "Do not retry",
+                            state["message"],
+                        )
+                        if not known:
+                            self.assertEqual(entry["provider_http_status"], 429)
+                        original_cap = cap(run_id)
+                        self.assertEqual(original_cap[2:], (budget.call_limit, budget.token_limit))
+                        self.assertEqual(rows[0]["status"], "interrupted")
+                        self.assertEqual(
+                            rows[0]["attempt_status"], "settled" if known else "unknown"
+                        )
+                        with cloud_research._transaction() as db:
+                            physical = db.execute(
+                                "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
+                                (entry["attempt_id"],),
+                            ).fetchone()
+                        assert physical is not None
+                        item = {
+                            "call_id": entry["attempt_id"],
+                            "purpose": "reference_compiler",
+                            "status": physical["state"],
+                            "input_tokens": physical["observed_input"],
+                            "output_tokens": physical["observed_output"],
+                            "input_token_bound": physical["input_bound"],
+                            "output_token_reservation": physical["output_bound"],
+                            "cost_bound_usd": (
+                                physical["charged_units"] if known else physical["held_units"]
+                            )
+                            / 1_000_000,
+                            "claim_id": physical["claim_id"],
+                            "wire_sha256": physical["wire_sha"],
+                        }
+                        projection = {**state, "hard_budget_ledger": {"calls": [item]}}
+                        report = session_observability.purpose_observation(projection, rows)
+                        self.assertTrue(report["ledger_reconciled"], report)
+                        bucket = report["by_purpose"]["reference_compiler"]
+                        if known:
+                            self.assertEqual(bucket["known_settled_input_tokens"], 120)
+                            self.assertEqual(bucket["known_settled_output_tokens"], 80)
+                        else:
+                            self.assertEqual(
+                                bucket["known_held_input_tokens"], physical["input_bound"]
+                            )
+                        original_ledger = ledger()
+                        control = f"{endpoint}/{run_id}/control"
+                        response = await client.post(
+                            control, json={"path": path, "action": "resume"}
+                        )
+                        self.assertEqual(response.status_code, 400, response.text)
+                        advice = "separately admitted budget" if known else "Do not retry"
+                        self.assertIn(advice, response.json()["error"])
+                        self.assertEqual(read(run_id)["reference_compilation"], stage)
+                        self.assertEqual(ledger(), original_ledger)
+                        self.assertEqual(len(sends), 1)
+                        inventory = await client.get(prefix)
+                        selected = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": sponsored,
+                            },
+                        )
+                        self.assertEqual(selected.status_code, 200, selected.text)
+                        models = await client.get(f"{prefix}/{sponsored}/models")
+                        preference = await client.put(
+                            f"{prefix}/{sponsored}/preferences",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": models.json()["revision"],
+                                "model_id": "gpt-6.1-sol",
+                                "thinking_id": "high",
+                            },
+                        )
+                        self.assertEqual(preference.status_code, 200, preference.text)
+                        self.assertEqual(preference.json()["status"], "applied")
+                        resumed = True
+                        response = await client.post(
+                            control, json={"path": path, "action": "resume"}
+                        )
+                        self.assertEqual(response.status_code, 400, response.text)
+                        self.assertIn(advice, response.json()["error"])
+                        again = read(run_id)
+                        self.assertEqual(again["reference_compilation"], stage)
+                        self.assertEqual(ledger(), original_ledger)
+                        self.assertEqual(cap(run_id), original_cap)
+                        self.assertEqual(len(sends), 1)
+                        self.assertFalse(roles)
+                        self.assertFalse(transport_failures)
+                        return
                     task = rs._tasks[run_id]
                     waiter = asyncio.create_task(reached_second_pair.wait())
                     try:

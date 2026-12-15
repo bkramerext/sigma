@@ -650,6 +650,17 @@ async def control_admitted_session(
             )
     if action != "resume" or resolver is None or lifecycle is None:
         raise ProjectError("Resume requires fresh admitted research execution authority.")
+    # A closed compiler can only receive a read-only diagnostic. Keep the
+    # ordinary execution configuration gate and mandatory guidance unchanged.
+    from sigma.research_admitted_compiler import (
+        RegisteredAuxiliaryJobs,
+        closed_compiler_resume_blocker,
+    )
+
+    if isinstance(lifecycle, RegisteredAuxiliaryJobs):
+        blocker = await closed_compiler_resume_blocker(path, session_id, jobs=lifecycle)
+        if blocker is not None:
+            raise ProjectError(blocker)
     await prepare_admitted_resume(
         path, session_id, browser_presence_required=browser_presence_required, lifecycle=lifecycle
     )
