@@ -27,12 +27,15 @@ from sigma.reasoning_modes import (
 def test_mode_capability_is_exact_and_transport_fenced(
     family, model, transport, verified, expected
 ):
-    assert available_reasoning_modes(
-        family=family,
-        model=model,
-        transport_mode=transport,
-        model_access_verified=verified,
-    ) == expected
+    assert (
+        available_reasoning_modes(
+            family=family,
+            model=model,
+            transport_mode=transport,
+            model_access_verified=verified,
+        )
+        == expected
+    )
 
 
 def test_standard_preserves_legacy_reasoning_payload():
