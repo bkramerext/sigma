@@ -1277,7 +1277,10 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     expect(role_pill).to_be_visible()
-    expect(model).to_contain_text("Fixture Gemini")
+    expect(role_pill.locator(".provider-role-pill-top")).to_have_text("Gemini")
+    expect(role_pill.locator(".provider-role-pill-bottom")).to_contain_text("Fixture Gemini")
+    expect(role_pill).to_have_accessible_name(re.compile(r"^Primary · Gemini;"))
+    expect(model).to_have_count(0)
     # Changing to an already authorized provider applies live. Changing
     # the account preserves the payer until the new grant commits.
     role_pill.click(position={"x": 15, "y": 5})
