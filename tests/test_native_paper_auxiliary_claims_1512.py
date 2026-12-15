@@ -394,13 +394,18 @@ def test_native_paper_rotated_credential_rejected_before_reservation(tmp_path: P
         tmp_path, "sponsored", "all_provider"
     )
     browser = BrowserAuthority(job.owner, "generation", "proof")
-    original: AuthContext = {
-        "mode": "chatgpt",
-        "identity": "cloud_sponsor:hash:fixture",
-        "token": "original-fixture-token",
-        "status": "connected",
-    }
-    rotated: AuthContext = {**original, "token": "rotated-fixture-token"}
+    original = AuthContext(
+        mode="chatgpt",
+        identity="cloud_sponsor:hash:fixture",
+        token="original-fixture-token",
+        status="connected",
+    )
+    rotated = AuthContext(
+        mode="chatgpt",
+        identity="cloud_sponsor:hash:fixture",
+        token="rotated-fixture-token",
+        status="connected",
+    )
     scope = context_scope(browser, selected.kind, original)
     selected = replace(selected, connection_id=scope.connection_id, scope=scope)
     assert context_scope(browser, selected.kind, rotated) != scope

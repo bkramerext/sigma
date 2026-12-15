@@ -193,8 +193,12 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     monkeypatch.setattr(registration, "_resolver", lambda _browser: resolver)
     monkeypatch.setattr(registration, "_capability", lambda _route: None)
     resolve = registration.research_resolver(browser, budget)
+
+    async def resolve_coroutine(role: RoleIdentity):
+        return await resolve(role)
+
     next_native = asyncio.run(
-        resolve(RoleIdentity("path", "project", "run", "s", "skeptic", 2, "native-2"))
+        resolve_coroutine(RoleIdentity("path", "project", "run", "s", "skeptic", 2, "native-2"))
     )
     assert next_native.native_allowance
     assert isinstance(next_native.authority, NativeSessionAllowanceAuthority)
@@ -242,7 +246,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         )
     assert history_snapshot() == frozen
     next_registered = asyncio.run(
-        resolve(RoleIdentity("path", "project", "run", "s", "investigator", 3, "vertex-2"))
+        resolve_coroutine(RoleIdentity("path", "project", "run", "s", "investigator", 3, "vertex-2"))
     )
     assert not next_registered.native_allowance
     assert next_registered.binding.operation_id == "run"

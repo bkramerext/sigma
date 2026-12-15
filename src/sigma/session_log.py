@@ -1326,7 +1326,9 @@ def _transcript_step_label(step: dict[str, Any]) -> str:
     if step.get("brainstorm_message_version") == 1 and role in {"Investigator", "Skeptic"}:
         role = "AI #1" if role == "Investigator" else "AI #2"
     pmt = step.get("pmt_label")
-    return f"{role} · {pmt}" if isinstance(pmt, str) and pmt else role
+    if isinstance(pmt, str) and pmt:
+        return f"{role} · {pmt}" + (" · Sponsored" if step.get("sponsored") is True else "")
+    return role
 
 
 def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1377,6 +1379,9 @@ def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
                 pmt_label = _saved_pmt_label(step)
                 if pmt_label is not None:
                     row["pmt_label"] = pmt_label
+                    saved_pmt = step.get("pmt")
+                    if isinstance(saved_pmt, dict) and type(saved_pmt.get("sponsored")) is bool:
+                        row["sponsored"] = saved_pmt["sponsored"]
                 if role in {"investigator", "skeptic"} and (
                     "transcript_accepted_response_digest" in step
                 ):
