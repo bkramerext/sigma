@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
 import { compatibleEffort, eligibleModels, isHigherCost, providerLabels,
-  type Catalog, type Connection, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
+  type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
 
-const costTier = (model: Model) => /^\$\{1,3\}$/.test(model.relative_cost ?? '')
+const costTier = (model: Model) => /^[$]{1,3}$/.test(model.relative_cost ?? '')
   ? (model.relative_cost?.length ?? 0) : Number.POSITIVE_INFINITY;
 
 export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen, disabled, stale,

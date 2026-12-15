@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import SigmaSelect from './SigmaSelect';
+import { RoleModelPill } from './RoleModelPill';
 import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
@@ -795,6 +796,7 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
   refresh: () => Promise<void>; stale: boolean; uncertain: boolean; pill: Pill; className: string; disabled?: boolean; sponsorAllowance?: string; allowGemini?: boolean; openRequested?: boolean; onRequestedClose?: () => void;
 }) {
   const [providerDialog, setProviderDialog] = useState(openRequested);
+  const [dialogSlot, setDialogSlot] = useState<PMTSlot>('primary');
   const [gemini, setGemini] = useState(false);
   const anchor = useRef<HTMLElement | null>(null);
   const closeGemini = () => { setGemini(false); requestAnimationFrame(() => anchor.current?.focus()); };
@@ -854,14 +856,19 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
   }
   if (allowGemini && inventory.mode === 'explicit') options.push({ value: 'automatic', label: 'Use automatic selection' });
   if (inventory.explicit_selection) return <>
-    <details className={className}><summary role="combobox" aria-label={pill.accessibleLabel}
-      aria-expanded={providerDialog} aria-haspopup="dialog" aria-disabled={disabled || stale}
-      ref={element => { anchor.current = element; pill.triggerRef?.(element); }} className={pill.className}
-      data-tooltip={pill.tooltip} onClick={event => { event.preventDefault(); if (!disabled && !stale) setProviderDialog(true); }}>
-      {pill.content}
-    </summary></details>
-    {providerDialog && <ModelProviderDialog allowGemini={allowGemini} inventory={inventory} transport={transport} runMutation={runMutation} stale={stale}
-      sponsorAllowance={sponsorAllowance} onClose={() => { setProviderDialog(false); onRequestedClose?.(); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
+    <div className={`provider-role-pill-group ${className}`} aria-label="Model roles">
+      <RoleModelPill slot="primary" inventory={inventory} transport={transport}
+        runMutation={runMutation} disabled={disabled} stale={stale} sponsorAllowance={sponsorAllowance}
+        onOpen={selected => { setDialogSlot(selected); setProviderDialog(true); }}
+        onTrigger={element => { anchor.current = element; pill.triggerRef?.(element); }}/>
+      {inventory.secondary?.configured && <RoleModelPill slot="secondary" inventory={inventory} transport={transport}
+        runMutation={runMutation} disabled={disabled} stale={stale} sponsorAllowance={sponsorAllowance}
+        onOpen={selected => { setDialogSlot(selected); setProviderDialog(true); }}
+        onTrigger={element => { if (element) anchor.current = element; }}/>}
+    </div>
+    {providerDialog && <ModelProviderDialog allowGemini={allowGemini} initialSlot={dialogSlot} inventory={inventory}
+      transport={transport} runMutation={runMutation} stale={stale} sponsorAllowance={sponsorAllowance}
+      onClose={() => { setProviderDialog(false); onRequestedClose?.(); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
     {stale && <button type="button" className="text-view-link" onClick={() => void refresh()}>Check provider status</button>}
   </>;
   return <>
