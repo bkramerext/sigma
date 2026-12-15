@@ -360,3 +360,4 @@ class BrainstormLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+# RED replacement /61: isolated connector write verification
