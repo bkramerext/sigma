@@ -32,6 +32,8 @@ from sigma.provider_admission import (
     AdmissionPolicy,
     _binding_json,
     _digest,
+    _receipt_digest,
+    _receipt_from_row,
     finish_intent,
     historical_binding,
     reconcile_short_gemini_terminal,
@@ -223,6 +225,7 @@ class AdmissionTests(unittest.TestCase):
     def test_legacy_binding_digest_and_explicit_sponsor_mode(self):
         legacy = asdict(self.binding)
         self.assertIsNone(legacy.pop("openai_mode"))
+        self.assertEqual(legacy.pop("reasoning_mode"), "standard")
         expected = json.dumps(legacy, sort_keys=True, separators=(",", ":"))
         self.assertEqual(_binding_json(self.binding), expected)
         self.assertEqual(_digest(self.binding), hashlib.sha256(expected.encode()).hexdigest())
@@ -270,6 +273,100 @@ class AdmissionTests(unittest.TestCase):
             projection = db.execute("SELECT * FROM calls WHERE call_id=?", (attempt,)).fetchone()
             assert detail is not None and projection is not None
             return dict(detail), dict(projection)
+
+    def test_legacy_receipt_migration_preserves_canonical_digest(self):
+        reserve_intent(self.wire(), "claim", self.policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        legacy = asdict(receipt)
+        self.assertIsNone(legacy.pop("observed_effective_mode"))
+        expected = hashlib.sha256(
+            json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        finish_intent(self.binding, receipt, "claim")
+        with self.transaction() as db:
+            db.execute(
+                "ALTER TABLE provider_receipt_evidence_v1 DROP COLUMN observed_effective_mode"
+            )
+            raw = db.execute("SELECT * FROM provider_receipt_evidence_v1").fetchone()
+            self.assertEqual(_receipt_from_row(raw), receipt)
+            self.assertEqual(raw["digest"], expected)
+        finish_intent(self.binding, receipt, "claim")
+        with self.transaction() as db:
+            raw = db.execute("SELECT * FROM provider_receipt_evidence_v1").fetchone()
+            self.assertIsNone(raw["observed_effective_mode"])
+            self.assertEqual(_receipt_digest(_receipt_from_row(raw)), expected)
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM provider_receipt_evidence_v1").fetchone()[0], 1
+            )
+        self.assertEqual(self.rows()[0]["conflict"], 0)
+
+    def test_pro_receipt_reopens_and_conflicts_with_same_usage_without_attestation(self):
+        binding = replace(
+            self.binding,
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+            model="gpt-6.1-sol",
+            openai_mode="api_key",
+            reasoning_mode="pro",
+        )
+        reserve_intent(self.wire(binding), "claim", self.policy)
+        missing = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        confirmed = replace(missing, observed_effective_mode="pro")
+        finish_intent(binding, confirmed, "loser")
+        self.assertEqual(self.rows()[0]["state"], "intent")
+        finish_intent(binding, confirmed, "claim")
+        before, projected = self.rows()
+        self.assertEqual(before["state"], "settled")
+        self.assertEqual(before["conflict"], 0)
+        self.assertEqual(before["receipt_digest"], _receipt_digest(confirmed))
+        self.assertNotEqual(_receipt_digest(confirmed), _receipt_digest(missing))
+        with self.transaction() as db:
+            raw = db.execute("SELECT * FROM provider_receipt_evidence_v1").fetchone()
+            self.assertEqual(raw["observed_effective_mode"], "pro")
+            self.assertEqual(_receipt_from_row(raw), confirmed)
+            self.assertEqual(_receipt_digest(_receipt_from_row(raw)), before["receipt_digest"])
+        finish_intent(binding, confirmed, "claim")
+        self.assertEqual(self.rows(), (before, projected))
+        finish_intent(binding, missing, "claim")
+        after, projection = self.rows()
+        self.assertEqual(after["conflict"], 1)
+        self.assertEqual(after["receipt_digest"], before["receipt_digest"])
+        self.assertEqual(after["charged_units"], before["charged_units"])
+        self.assertEqual(projection, projected)
+        with self.transaction() as db:
+            modes = db.execute(
+                "SELECT observed_effective_mode FROM provider_receipt_evidence_v1 "
+                "ORDER BY observed_effective_mode"
+            ).fetchall()
+            self.assertEqual([row[0] for row in modes], [None, "pro"])
+
+    def test_pro_missing_attestation_settles_usage_without_manufacturing_mode(self):
+        binding = replace(
+            self.binding,
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+            model="gpt-6.1-sol",
+            openai_mode="api_key",
+            reasoning_mode="pro",
+        )
+        reserve_intent(self.wire(binding), "claim", self.policy)
+        missing = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        finish_intent(binding, missing, "claim")
+        self.assertEqual(self.rows()[0]["state"], "settled")
+        with self.transaction() as db:
+            raw = db.execute("SELECT * FROM provider_receipt_evidence_v1").fetchone()
+            self.assertIsNone(raw["observed_effective_mode"])
+            self.assertEqual(_receipt_from_row(raw), missing)
+        finish_intent(binding, replace(missing, observed_effective_mode="pro"), "claim")
+        self.assertEqual(self.rows()[0]["conflict"], 1)
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            reserve_intent(self.wire(binding), "second", self.policy)
 
     def test_claim_fence_and_monotonic_receipt(self):
         reserve_intent(self.wire(), "winning", self.policy)

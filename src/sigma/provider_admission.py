@@ -99,6 +99,35 @@ def _digest(binding: InferenceBinding) -> str:
     return hashlib.sha256(_binding_json(binding).encode()).hexdigest()
 
 
+def _receipt_digest(receipt: AttemptReceipt) -> str:
+    snapshot = asdict(receipt)
+    # Historical Standard receipts had no effective-mode field.
+    if receipt.observed_effective_mode is None:
+        snapshot.pop("observed_effective_mode")
+    return hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _receipt_from_row(raw: sqlite3.Row) -> AttemptReceipt:
+    """Reconstruct authenticated evidence, including pre-migration rows."""
+    mode = raw["observed_effective_mode"] if "observed_effective_mode" in raw.keys() else None
+    if mode not in (None, "pro"):
+        raise _ERROR("Invalid provider receipt mode evidence.")
+    return AttemptReceipt(
+        raw["state"],
+        UsageObservation(
+            raw["input_tokens"],
+            raw["output_tokens"],
+            raw["cached_input_tokens"],
+            raw["reasoning_output_tokens"],
+            bool(raw["invalid"]),
+        ),
+        raw["http_status"],
+        observed_effective_mode=mode,
+    )
+
+
 def _units(amount: Decimal) -> int:
     if not amount.is_finite() or amount < 0:
         raise _ERROR("Invalid provider liability.")
@@ -250,12 +279,8 @@ def _verified_settled_input(db: sqlite3.Connection, row: sqlite3.Row) -> int:
         != (row["observed_input"], row["observed_output"], row["token_hold"])
     ):
         raise _ERROR("Settled call lacks verified input usage.")
-    receipt = AttemptReceipt(
-        "terminal", UsageObservation(incoming, outgoing, cached, reasoning), raw["http_status"]
-    )
-    digest = hashlib.sha256(
-        json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    receipt = _receipt_from_row(raw)
+    digest = _receipt_digest(receipt)
     projection = db.execute(
         "SELECT workspace_id,session_id,status,input_tokens,output_tokens,token_reservation "
         "FROM calls WHERE call_id=?",
@@ -383,9 +408,19 @@ def _schema(db: sqlite3.Connection) -> None:
             cached_input_tokens INTEGER,
             reasoning_output_tokens INTEGER,
             invalid INTEGER NOT NULL,
+            observed_effective_mode TEXT
+                CHECK(observed_effective_mode IS NULL OR observed_effective_mode='pro'),
             PRIMARY KEY(attempt_id,digest)
         )
     """)
+    receipt_columns = {
+        row[1] for row in db.execute("PRAGMA table_info(provider_receipt_evidence_v1)")
+    }
+    if "observed_effective_mode" not in receipt_columns:
+        db.execute(
+            "ALTER TABLE provider_receipt_evidence_v1 ADD COLUMN observed_effective_mode TEXT "
+            "CHECK(observed_effective_mode IS NULL OR observed_effective_mode='pro')"
+        )
     db.execute("""
         CREATE TABLE IF NOT EXISTS provider_job_caps_v1 (
             workspace_id TEXT NOT NULL,
@@ -765,9 +800,7 @@ def _record_observation(
 ) -> tuple[str, bool]:
     """Append bounded credential-free facts; conflicting terminals never reprice."""
     attempt_id = binding.attempt_id
-    digest = hashlib.sha256(
-        json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    digest = _receipt_digest(receipt)
     prior = db.execute(
         "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
     ).fetchall()
@@ -783,19 +816,23 @@ def _record_observation(
         usage.reasoning_output_tokens,
     )
     comparison = (*fields[:3], settlement_cache_tokens(binding, receipt), fields[4])
-    contradiction = False
+    # Missing Pro may still have known physical usage; it is not proof of
+    # accepted domain output. Never derive attestation from the request.
+    mode = receipt.observed_effective_mode
+    contradiction = mode is not None and (
+        mode != "pro"
+        or binding.reasoning_mode != "pro"
+        or binding.family != "openai"
+        or binding.openai_mode != "api_key"
+        or receipt.state != "terminal"
+        or receipt.http_status != 200
+    )
     if receipt.state == "terminal":
         for row in prior:
             if row["state"] != "terminal" or row["digest"] == digest:
                 continue
-            old_usage = UsageObservation(
-                input_tokens=row["input_tokens"],
-                output_tokens=row["output_tokens"],
-                cached_input_tokens=row["cached_input_tokens"],
-                reasoning_output_tokens=row["reasoning_output_tokens"],
-                invalid=bool(row["invalid"]),
-            )
-            old_receipt = AttemptReceipt("terminal", old_usage, row["http_status"])
+            old_receipt = _receipt_from_row(row)
+            old_usage = old_receipt.usage
             old_comparison = (
                 old_receipt.http_status,
                 old_usage.input_tokens,
@@ -806,16 +843,20 @@ def _record_observation(
             if (
                 row["invalid"]
                 or usage.invalid
+                or old_receipt.observed_effective_mode != mode
                 or any(
                     before is not None and after is not None and before != after
                     for before, after in zip(old_comparison, comparison, strict=True)
                 )
             ):
                 contradiction = True
-    if not recorded:
+    if not recorded and mode in (None, "pro"):
         db.execute(
-            "INSERT INTO provider_receipt_evidence_v1 VALUES (?,?,?,?,?,?,?,?,?)",
-            (attempt_id, digest, receipt.state, *fields, int(usage.invalid)),
+            "INSERT INTO provider_receipt_evidence_v1 "
+            "(attempt_id,digest,state,http_status,input_tokens,output_tokens,"
+            "cached_input_tokens,reasoning_output_tokens,invalid,observed_effective_mode) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (attempt_id, digest, receipt.state, *fields, int(usage.invalid), mode),
         )
     return digest, contradiction
 
@@ -994,16 +1035,11 @@ def reconcile_short_gemini_terminal(operation_id: str) -> bool:
         raw = observed[0]
         if raw["invalid"] != 0 or raw["cached_input_tokens"] is not None:
             return False
-        usage = UsageObservation(
-            raw["input_tokens"],
-            raw["output_tokens"],
-            raw["cached_input_tokens"],
-            raw["reasoning_output_tokens"],
-        )
-        receipt = AttemptReceipt("terminal", usage, raw["http_status"])
-        digest = hashlib.sha256(
-            json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
+        receipt = _receipt_from_row(raw)
+        usage = receipt.usage
+        if receipt.observed_effective_mode is not None:
+            return False
+        digest = _receipt_digest(receipt)
         if (
             digest != raw["digest"]
             or settlement_cache_tokens(binding, receipt) != 0
