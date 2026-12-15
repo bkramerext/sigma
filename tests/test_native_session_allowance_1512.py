@@ -168,6 +168,31 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         "locator",
     )
     asyncio.run(native.finish(second, AttemptReceipt("unknown"), "claim-3"))
+    def history_snapshot():
+        with cloud_research._transaction() as db:
+            return tuple(
+                [tuple(row) for row in db.execute(query)]
+                for query in (
+                    "SELECT * FROM calls ORDER BY call_id",
+                    "SELECT * FROM native_session_attempts_v1 ORDER BY attempt_id",
+                    "SELECT * FROM provider_attempts_v1 ORDER BY attempt_id",
+                    "SELECT * FROM provider_job_caps_v1 ORDER BY job_id",
+                    "SELECT * FROM jobs ORDER BY session_id",
+                )
+            )
+
+    frozen = history_snapshot()
+    # A historical unknown attempt must fence even a newly selected native
+    # attempt. No accepted binding, original cap, or held tokens can change.
+    third = replace(binding, attempt_id="native-3")
+    with pytest.raises(ProjectError, match="Prior Session attempt requires reconciliation"):
+        native._reserve(
+            prepare_openai(third, payload, limits, native_allowance=True).admission,
+            "claim-denied",
+            quota,
+            "locator",
+        )
+    assert history_snapshot() == frozen
     with pytest.raises(cloud_research.CloudResearchUnavailable, match="requires reconciliation"):
         reserve_intent(
             admit_wire(replace(vertex, attempt_id="vertex-2"), b"{}", limits),
@@ -175,6 +200,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
             policy,
             quota=quota,
         )
+    assert history_snapshot() == frozen
     with cloud_research._transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM provider_attempts_v1").fetchone()[0] == 1
