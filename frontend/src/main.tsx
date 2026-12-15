@@ -7535,7 +7535,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
     try {
       const q = new URLSearchParams({ path });
       const response = await fetch(`/api/projects/research-qa?${q}`, {
-        cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' },
+        cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true', 'X-Sigma-QA-Read': silent ? 'background' : 'explicit' },
       });
       const list = await response.json();
       if (signal?.aborted) return null;
