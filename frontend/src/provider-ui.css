@@ -115,7 +115,14 @@
 }
 .provider-role-pill-top,
 .provider-role-pill-bottom { grid-column: 1; }
-.provider-role-pill-top { grid-row: 1; }
+/* Keep the status dot and provider anchored to the pill's left inset.
+   Leave the second-line Model/Thinking label centered. */
+.provider-role-pill-top {
+  grid-row: 1;
+  justify-self: stretch;
+  justify-content: flex-start;
+  text-align: left;
+}
 .provider-role-pill-bottom { grid-row: 2; }
 .provider-role-pill-width-reserve {
   display: grid;
