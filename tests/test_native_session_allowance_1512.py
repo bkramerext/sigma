@@ -246,7 +246,9 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         )
     assert history_snapshot() == frozen
     next_registered = asyncio.run(
-        resolve_coroutine(RoleIdentity("path", "project", "run", "s", "investigator", 3, "vertex-2"))
+        resolve_coroutine(
+            RoleIdentity("path", "project", "run", "s", "investigator", 3, "vertex-2")
+        )
     )
     assert not next_registered.native_allowance
     assert next_registered.binding.operation_id == "run"
