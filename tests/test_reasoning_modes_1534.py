@@ -2,6 +2,8 @@
 
 import pytest
 
+from sigma.inference_adapter import InferenceBinding, Limits, prepare_openai
+from sigma.projects import ProjectError
 from sigma.reasoning_modes import (
     assert_effective_reasoning_mode,
     available_reasoning_modes,
@@ -89,3 +91,54 @@ def test_effective_mode_must_match_authorized_selection(requested, response, rai
             assert_effective_reasoning_mode(requested, response)
     else:
         assert assert_effective_reasoning_mode(requested, response) is None
+
+
+def binding(*, mode="standard", transport="api_key", model="gpt-6.1-sol"):
+    return InferenceBinding(
+        owner="owner",
+        project="project",
+        operation_id="operation",
+        attempt_id="attempt",
+        connection_id="connection",
+        family="openai",
+        kind="chatgpt_sponsored",
+        funding="sponsored",
+        inference_principal="principal",
+        billing_project=None,
+        location=None,
+        authorization_generation="auth-generation",
+        model=model,
+        effort="medium",
+        openai_mode=transport,
+        reasoning_mode=mode,
+    )
+
+
+def test_pro_mode_inference_binding_rejects_native_and_unreviewed_model():
+    with pytest.raises(ValueError, match="Pro reasoning requires"):
+        binding(mode="pro", transport="chatgpt")
+    with pytest.raises(ValueError, match="Pro reasoning requires"):
+        binding(mode="pro", model="gpt-6.3-astra")
+
+
+def test_pro_mode_wire_requires_explicit_mode_and_different_native_scope():
+    pro = binding(mode="pro")
+    std = binding()
+    assert pro.native_scope() != std.native_scope()
+    payload = {
+        "model": pro.model,
+        "store": False,
+        "reasoning": {"effort": "medium", "mode": "pro"},
+        "max_output_tokens": 16,
+        "input": [{"role": "user", "content": "test"}],
+    }
+    limits = Limits(
+        timeout_seconds=30, max_request_bytes=4096,
+        max_response_bytes=4096, output_tokens=16,
+    )
+    prepared = prepare_openai(pro, payload, limits)
+    assert b'"mode":"pro"' in prepared.admission.body
+    with pytest.raises(ProjectError, match="reasoning mode"):
+        prepare_openai(pro, {**payload, "reasoning": {"effort": "medium"}}, limits)
+    with pytest.raises(ProjectError, match="reasoning mode"):
+        prepare_openai(std, payload, limits)
