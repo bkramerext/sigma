@@ -615,7 +615,8 @@ class ProviderSettings:
             secondary = self._selection(db, owner, "secondary")
             current_primary_pref = (
                 self._preference(db, owner, primary.requested, "primary").revision
-                if primary.requested is not None else "0"
+                if primary.requested is not None
+                else "0"
             )
             if (
                 current_primary_pref != primary_preference_revision
