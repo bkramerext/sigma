@@ -317,3 +317,61 @@ def test_native_paper_rejects_foreign_project_or_budget_drift_without_new_call(
             assert before == after == 1
     finally:
         auth.close()
+
+
+@pytest.mark.parametrize("tamper", ["secondary", "owner", "connection", "generation"])
+def test_native_paper_rejects_unverified_selection_without_reservation(
+    tmp_path: Path, tamper: str
+) -> None:
+    _attempt, payload, selected, job, budget, quota, _live, database = _fixture(
+        tmp_path, "sponsored", "all_provider"
+    )
+    proof = ProjectAdmission(
+        "owner",
+        "workspace",
+        "project",
+        "/private/project",
+        job.locator,
+        ExecutionIdentity("paper", job.operation_id),
+        (1, 1),
+    )
+    if tamper == "secondary":
+        changed = replace(selected, slot="secondary")
+    elif tamper == "owner":
+        changed = replace(selected, scope=replace(selected.scope, owner="foreign"))
+    elif tamper == "connection":
+        changed = replace(selected, connection_id="foreign-connection")
+    else:
+        changed = replace(selected, scope=replace(selected.scope, authorization_generation=""))
+    auth = __import__("sqlite3").connect(":memory:")
+    auth.execute("BEGIN IMMEDIATE")
+    live = FencedRole(cloud_auth.Principal("owner", "owner@example.invalid", "member"), auth)
+
+    def snapshot():
+        with cloud_research._transaction() as db:
+            return tuple(
+                [tuple(row) for row in db.execute(query)]
+                for query in (
+                    "SELECT * FROM calls ORDER BY call_id",
+                    "SELECT * FROM native_auxiliary_claims_v1 ORDER BY call_id",
+                    "SELECT * FROM provider_job_caps_v1 ORDER BY job_id",
+                    "SELECT * FROM admitted_auxiliary_budget_v1 ORDER BY job_id",
+                )
+            )
+
+    try:
+        with (
+            patch.object(cloud_research, "_database", return_value=database),
+            patch("sigma.provider_native_claims.current_project_admission", return_value=proof),
+            patch("sigma.provider_native_claims.locked_job_quota", return_value=quota) as quota_read,
+            patch.object(cloud_research, "standalone_call_reservation") as reserve,
+        ):
+            before = snapshot()
+            with pytest.raises(ProjectError, match="Verified native paper auxiliary claim changed"):
+                reserve_native_auxiliary_attempt(live, changed, job, budget, payload, 12_000)
+            quota_read.assert_not_called()
+            reserve.assert_not_called()
+            assert snapshot() == before
+            assert len(before[0]) == 1
+    finally:
+        auth.close()
