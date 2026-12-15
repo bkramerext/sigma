@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
-import { compatibleEffort, eligibleModels, isHigherCost, providerLabels,
+import { compatibleEffort, isHigherCost, providerLabels,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
-
-const costTier = (model: Model) => /^[$]{1,3}$/.test(model.relative_cost ?? '')
-  ? (model.relative_cost?.length ?? 0) : Number.POSITIVE_INFINITY;
+import { nextLowerCostModel } from './model-cycle';
 
 export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen, disabled, stale,
   sponsorAllowance, onTrigger }: {
@@ -43,10 +41,8 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && model?.availability === 'available' && !!effort;
-  const choices = current ? eligibleModels(current).sort((a, b) =>
-    costTier(a) - costTier(b) || a.label.localeCompare(b.label)) : [];
-  const index = choices.findIndex(choice => choice.id === model?.id);
-  const next = usable && choices.length > 1 ? choices[(index + 1) % choices.length] : null;
+  // Move down in cost; only the lowest-to-highest wrap needs confirmation.
+  const next = usable && current ? nextLowerCostModel(current, model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
   const line = usable ? model!.label + ' · ' + effort!.label : available && !current && !error
@@ -58,7 +54,7 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
     : 'No verified Model/Thinking; open configuration')
     + (connection?.project_id ? '; Project: ' + connection.project_id : '')
     + allowance + (error ? '; ' + error : '')
-    + '. Select the upper line for settings; select the lower line to rotate the model.';
+    + '. Select the upper line for settings; select the lower line to cycle from higher to lower cost (wrapping to the top requires confirmation).';
   async function save(choice: Model) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
     const thinking = compatibleEffort(choice, current.selected_thinking_id);
