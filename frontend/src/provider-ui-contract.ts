@@ -9,13 +9,17 @@ export type PMTSwap = {
   primary_preference_revision: string; secondary_preference_revision: string;
 };
 export type ProviderKind = 'chatgpt' | 'chatgpt_sponsored' | 'gemini';
+export type ConnectionMethod = 'account' | 'api_key';
+export type ApiKeyStatus = { configured: boolean; revision: string };
 export type Connection = {
   connection_id: string; provider: ProviderKind; account_label?: string; project_id?: string; sponsored?: boolean;
+  connection_method?: ConnectionMethod;
   availability: 'available' | 'unavailable' | 'temporarily_throttled';
 };
 export type Inventory = {
   provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit' | 'browse';
   explicit_selection?: true; model_selection_enabled?: boolean; personal_staging_available?: boolean;
+  api_key_configuration_available?: boolean; api_key_revision?: string | null;
   requested_connection_id: string | null; effective_connection_id: string | null;
   unavailable_reason?: string; connections: Connection[]; secondary?: SecondarySelection;
 };
@@ -46,6 +50,16 @@ export function dialogInitialConnection(inventory: Inventory, slot: PMTSlot = 'p
   if (slot === 'secondary') return inventory.connections.find(c => c.connection_id === inventory.secondary?.requested_connection_id);
   if (inventory.mode === 'auto' && inventory.requested_connection_id === null) return effectiveConnection(inventory);
   return inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
+}
+/** Legacy ChatGPT rows are account sign-in; never choose a key implicitly. */
+export function connectionMethod(connection?: Connection): ConnectionMethod {
+  return connection?.connection_method === 'api_key' ? 'api_key' : 'account';
+}
+export function connectionForMethod(inventory: Inventory, kind: ProviderKind, method: ConnectionMethod, slot: PMTSlot): Connection | undefined {
+  const initial = dialogInitialConnection(inventory, slot);
+  const matches = (c: Connection) => c.provider === kind && (kind !== 'chatgpt' || connectionMethod(c) === method);
+  return initial && matches(initial) ? initial : inventory.connections.find(c => matches(c) && c.availability === 'available')
+    ?? inventory.connections.find(matches);
 }
 export function isUnchangedProviderDraft(inventory: Inventory, enabled: boolean, kind: ProviderKind, next: ProviderKind, active: boolean): boolean {
   return active ? enabled && next === kind : !enabled && inventory.mode === 'browse';
