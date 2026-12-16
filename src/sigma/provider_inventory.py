@@ -724,6 +724,15 @@ def make_snapshot_fence(
                     or local_native_supported(row.scope, row.option.kind)
                     or (bounded_vertex_admission and row.option.connection_method == "api_key")
                 )
+                if (
+                    row.option.connection_method == "api_key"
+                    and row is current
+                    and not any(
+                        evidence.admission_eligible and evidence.health == "available"
+                        for _, evidence in catalog
+                    )
+                ):
+                    supported = False
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
                 )
