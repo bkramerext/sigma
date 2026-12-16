@@ -12,18 +12,20 @@ from dataclasses import asdict
 from typing import Any
 from uuid import uuid4
 
-from sigma import ai_store, provider_api_key
+from sigma import ai_store, cloud_auth, login_sessions, provider_api_key
 from sigma.inference_adapter import InferenceBinding
 from sigma.model_catalog import validate_pair
 from sigma.projects import ProjectError
 from sigma.provider_inventory import opaque_connection_id
-from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole
 from sigma.provider_openai_model_test import prepare_api_key_test
 from sigma.provider_settings import PMTSlot, ProviderSettings
 
 _DRAFTS = "registered_api_key_drafts"
 _TTL = 900
 _MAX_DRAFTS = 32
+_ACTIVE = ("model_selection", "test_unavailable")
+_NEVER_ADMITTED = "never_admitted_v1"
 
 
 def _baseline(db, store: ProviderSettings, owner: str, connection_id: str) -> dict:
@@ -53,6 +55,70 @@ def _drafts(state: dict) -> dict:
     if not isinstance(result, dict) or len(result) > _MAX_DRAFTS:
         raise ProjectError("Provider draft storage unavailable.")
     return result
+
+
+def sweep_expired_drafts(state: dict, *, now: float) -> bool:
+    """Owner-store maintenance; no obsolete browser proof or ledger mutation."""
+    drafts = dict(_drafts(state))
+    changed = False
+    for identifier, draft in drafts.items():
+        if draft["step"] in _ACTIVE and draft["expires"] <= now:
+            drafts[identifier] = _retire(draft, "expired")
+            changed = True
+    if changed:
+        state[_DRAFTS] = drafts
+    return changed
+
+
+def _session_live(live: FencedRole, draft: dict) -> bool:
+    """Check a stored hash-only selector under the already locked auth DB."""
+    selector = draft.get("selector_hash")
+    if not isinstance(selector, str):
+        return False
+    row = live.database.execute(
+        "SELECT * FROM sessions WHERE token_hash=? AND subject=?",
+        (selector, draft["owner"]),
+    ).fetchone()
+    cfg = cloud_auth.config()
+    return (
+        row is not None
+        and login_sessions.expiry(live.database, row) > cloud_auth._now()
+        and cloud_auth._authorization_in_db(
+            live.database, cfg, row["subject"], row["email"]
+        ) in ("member", "admin")
+    )
+
+
+def _sweep_revoked(drafts: dict, live: FencedRole) -> bool:
+    changed = False
+    for identifier, draft in drafts.items():
+        if draft["step"] in _ACTIVE and not _session_live(live, draft):
+            drafts[identifier] = _retire(draft, "stale")
+            changed = True
+    return changed
+
+
+def _make_room(drafts: dict) -> None:
+    """Only explicitly never-admitted retired records can be reclaimed.
+
+    A future claim implementation MUST change admission_state durably under
+    this same lock before reserving any physical diagnostic operation. Missing
+    or unknown states are never eligible. The ledger is never deleted here.
+    """
+    while len(drafts) >= _MAX_DRAFTS:
+        candidate = next(
+            (
+                identifier
+                for identifier, draft in drafts.items()
+                if draft["step"] in ("cancelled", "expired", "stale")
+                and draft.get("admission_state") == _NEVER_ADMITTED
+                and "token" not in draft
+            ),
+            None,
+        )
+        if candidate is None:
+            return
+        del drafts[candidate]
 
 
 def _project(draft: dict) -> dict:
@@ -135,13 +201,11 @@ async def begin_key_draft(
             if key is not None and other["selection"]["requested"] == identifier:
                 raise ProjectError("Shared API-key replacement requires both-slot authorization.")
             drafts = dict(_drafts(state))
-            for draft_id, old in drafts.items():
-                if old["step"] in ("model_selection", "test_unavailable") and (
-                    old["expires"] <= time.time()
-                ):
-                    drafts[draft_id] = _retire(old, "expired")
+            # Persist cleanup even if every history slot must be retained.
+            if _sweep_revoked(drafts, live):
+                _save(path, state, drafts)
+            _make_room(drafts)
             if len(drafts) >= _MAX_DRAFTS:
-                # Never silently evict an operation that could need reconciliation.
                 raise ProjectError("Provider draft history capacity reached.")
             draft_id = uuid4().hex
             draft = {
@@ -151,6 +215,8 @@ async def begin_key_draft(
                 "attempt_id": uuid4().hex,
                 "owner": browser.owner,
                 "session": browser.generation,
+                "selector_hash": login_sessions.selector_hash(browser.proof),
+                "admission_state": _NEVER_ADMITTED,
                 "workspace": workspace.workspace_id,
                 "slot": slot,
                 "connection_id": identifier,
@@ -186,6 +252,8 @@ async def update_key_draft(
         with provider_api_key.role_fence(browser) as live, store._write() as db:
             provider_api_key._require_configuration_allowed(live)
             drafts = dict(_drafts(state))
+            if _sweep_revoked(drafts, live):
+                _save(path, state, drafts)
             old = drafts.get(draft_id)
             if (
                 not isinstance(old, dict)
