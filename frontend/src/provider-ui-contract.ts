@@ -59,7 +59,7 @@ export function connectionForMethod(inventory: Inventory, kind: ProviderKind, me
   const initial = dialogInitialConnection(inventory, slot);
   const matches = (c: Connection) => c.provider === kind && (kind !== 'chatgpt' || connectionMethod(c) === method);
   return initial && matches(initial) ? initial : inventory.connections.find(c => matches(c) && c.availability === 'available')
-    ?? inventory.connections.find(matches);
+    ?? (kind === 'chatgpt' && method === 'api_key' ? inventory.connections.find(matches) : undefined);
 }
 export function isUnchangedProviderDraft(inventory: Inventory, enabled: boolean, kind: ProviderKind, next: ProviderKind, active: boolean): boolean {
   return active ? enabled && next === kind : !enabled && inventory.mode === 'browse';
