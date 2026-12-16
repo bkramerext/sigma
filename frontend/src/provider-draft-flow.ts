@@ -57,7 +57,7 @@ export function draftActions(flow: DraftFlow): readonly DraftAction[] {
     if (action === 'commit') return flow.view.step === 'commit'
       && flow.view.test === 'verified' && !!flow.view.original;
     if (action === 'test') return flow.view.step === 'test'
-      && (flow.view.test === 'not_tested' || flow.view.test === 'unsubmitted');
+      && !!flow.view.original && (flow.view.test === 'not_tested' || flow.view.test === 'unsubmitted');
     return action !== 'status' || !!flow.view.original;
   });
 }
@@ -97,16 +97,17 @@ export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: Dr
     || (request.action === 'status' && flow.recover?.action === 'commit');
   if (view.published && (!canPublish || view.step !== 'complete')) return flow;
   if (view.step === 'complete' && !view.published) return flow;
-  if (request.action === 'back' && (view.test === 'verified' || view.original)) return flow;
+  if (request.action === 'back' && (view.test === 'verified' || view.test === 'unknown')) return flow;
   if (view.test === 'verified') {
     if (!view.original) return flow;
-    if (request.action !== 'test' && view.original !== request.original) return flow;
+    if (view.original !== request.original) return flow;
     if (request.action !== 'test' && request.action !== 'status'
       && flow.view.test !== 'verified') return flow;
   }
   // Status for an uncertain send must refer to its original operation, never
   // turn a different successful test into proof for the current draft.
-  if (request.action === 'status' && request.original && view.original !== request.original) return flow;
+  if ((request.action === 'test' || request.action === 'status')
+    && request.original && view.original !== request.original) return flow;
   const recover = view.test === 'unknown' || (flow.recover?.action === 'commit' && !view.published)
     ? flow.recover ?? {...request, original: view.original}
     : undefined;
@@ -118,12 +119,12 @@ export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: Dr
  */
 export function failDraftAction(
   flow: DraftFlow, request: DraftRequest, message: string,
-  outcome: 'not_sent' | 'unknown' = 'unknown', original?: string,
+  outcome: 'not_sent' | 'unknown' = 'unknown',
 ): DraftFlow {
   if (!matches(flow, request)) return flow;
   const possibleSend = outcome === 'unknown'
     && (request.action === 'test' || request.action === 'commit');
-  const recover = flow.recover ?? (possibleSend ? {...request, original: original ?? request.original} : undefined);
+  const recover = flow.recover ?? (possibleSend ? request : undefined);
   const retry = recover ? 'status' : request.action;
   return {...flow, pending: undefined, recover, error: {message, retry}};
 }
@@ -141,5 +142,7 @@ export function retryDraftAction(flow: DraftFlow): DraftFlow {
  * original receipts and settlement; retiring UI never releases a hold.
  */
 export function retireDraft(flow: DraftFlow): DraftFlow {
-  return {...flow, serial: flow.serial + 1, retired: true, pending: undefined, error: undefined};
+  const pending = flow.pending;
+  const recover = flow.recover ?? (pending?.action === 'test' || pending?.action === 'commit' ? pending : undefined);
+  return {...flow, serial: flow.serial + 1, retired: true, pending: undefined, error: undefined, recover};
 }
