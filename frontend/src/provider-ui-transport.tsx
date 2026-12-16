@@ -2,9 +2,18 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
+class ModelTestRequestError extends Error {
+  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection') { super('Model test unavailable'); }
+}
+export function modelTestRequestFailure(cause: unknown): string | undefined {
+  if (!(cause instanceof ModelTestRequestError)) return undefined;
+  if (cause.kind === 'cost_bound_unavailable') return 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
+  if (cause.kind === 'consent_unavailable') return 'Saved model settings changed or the test is unavailable. No new model request was sent.';
+  return 'The original test belongs to different saved model settings. Its result cannot verify this model.';
+}
 export class GeminiConfirmationUncertain extends Error {}
 /** Only a matching durable terminal receipt can settle an attempted write. */
 class OperationRejected extends Error {}
@@ -78,6 +87,12 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     if (path.startsWith('gemini/')) {
       const value: unknown = await response.json().catch(() => null);
       throw new GeminiRequestError(response.status, record(value) ? value.detail : null, ({start: 'Google authorization start', status: 'Google authorization callback', projects: 'Cloud project discovery', verify: 'Cloud project verification', resume: 'Google authorization recovery'} as Record<string,string>)[path.slice(7)] ?? 'Gemini connection');
+    }
+    if (path === 'providers/model-test/execute' && response.status === 409) {
+      const value: unknown = await response.json().catch(() => null);
+      if (record(value) && (value.status === 'cost_bound_unavailable' || value.status === 'consent_unavailable')) {
+        throw new ModelTestRequestError(value.status);
+      }
     }
     throw new ProviderRequestError(response.status);
   }
@@ -155,7 +170,8 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   }
   // Separate diagnostic journal: persist only UUID, opaque commitments and
   // the attempted flag, never credentials or private selection fields.
-  type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean };
+  type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean;
+    selection?: string; preference?: string; blocked?: boolean };
   const diagnosticKey = (slot: PMTSlot) => 'sigma.model-test.' + epoch + '.' + slot;
   function diagnostic(slot: PMTSlot): Diagnostic | null {
     const raw = window.sessionStorage.getItem(diagnosticKey(slot));
@@ -167,6 +183,9 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (value.scope === undefined) !== (value.budget === undefined)
       || (value.scope !== undefined && (typeof value.scope !== 'string' || !/^[a-f0-9]{64}$/.test(value.scope)))
       || (value.budget !== undefined && (typeof value.budget !== 'string' || !/^[a-f0-9]{64}$/.test(value.budget)))
+      || (value.selection !== undefined && typeof value.selection !== 'string')
+      || (value.preference !== undefined && typeof value.preference !== 'string')
+      || (value.blocked !== undefined && typeof value.blocked !== 'boolean')
       || (value.attempted && !value.scope)) throw new OperationUnresolved();
     return value as unknown as Diagnostic;
   }
@@ -175,7 +194,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   }
   function modelTestId(slot: PMTSlot, fresh = false): string {
     const saved = diagnostic(slot);
-    if (saved && !fresh) return saved.id;
+    if (saved && !fresh && !saved.blocked) return saved.id;
     // A previous possible physical send can only be reconciled by original GET.
     if (saved?.attempted) throw new OperationUnresolved();
     const id = crypto.randomUUID();
@@ -186,14 +205,16 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
     const saved = diagnostic(preview.slot);
     if (signal.aborted || !saved || saved.id !== preview.operation_id
       || (saved.scope !== undefined && (saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment))) throw new OperationUnresolved();
-    storeDiagnostic(preview.slot, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment });
+    storeDiagnostic(preview.slot, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment,
+      selection: preview.selection_revision, preference: preview.preference_revision,
+      blocked: !saved.attempted && !modelTestCanExecute(preview) });
     return { ...preview, client_execution_attempted: saved.attempted };
   }
   function markDiagnosticAttempt(preview: ModelTestPreview) {
     const saved = diagnostic(preview.slot);
     if (!saved || saved.attempted || saved.id !== preview.operation_id
       || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment) throw new OperationUnresolved();
-    storeDiagnostic(preview.slot, { ...saved, attempted: true });
+    storeDiagnostic(preview.slot, { ...saved, attempted: true, blocked: false });
   }
   return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt };
 }
@@ -216,10 +237,15 @@ return {
       return journal.bindPreview(preview, scoped);
     });
   },
-  async modelTestStatus(slot, signal) {
-    const id = journal.diagnostic(slot)?.id;
-    if (!id) return null;
-    return modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(id), signal), slot);
+  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision) {
+    return fence.run(signal, async scoped => {
+      const saved = journal.diagnostic(slot);
+      if (!saved?.attempted) return null;
+      const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot);
+      // Original receipts must not be presented as proof for a different PMT.
+      if (saved.selection !== selectionRevision || saved.preference !== preferenceRevision) throw new ModelTestRequestError('previous_selection');
+      return result;
+    });
   },
   async modelTestExecute(preview, signal) {
     return fence.run(signal, async scoped => {

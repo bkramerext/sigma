@@ -27,6 +27,9 @@ def main():
     escaped = []
     api_requests = []
     test_ids = []
+    execute_ids = []
+    test_scenario = "blocked"
+    original_results = {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get(
@@ -53,8 +56,11 @@ def main():
                         slot = query["slot"][0]
                         operation_id = query["operation_id"][0]
                         test_ids.append(operation_id)
-                        assert slot == "secondary" and fixture.selected[slot] == GEMINI
+                        if fixture.selected[slot] != GEMINI:
+                            route.fulfill(status=404, json={"detail": "Model test preview unavailable."})
+                            return
                         catalog = fixture.catalog(GEMINI, slot)
+                        ready = test_scenario != "blocked"
                         route.fulfill(
                             json={
                                 "operation_id": operation_id,
@@ -69,19 +75,44 @@ def main():
                                 "preference_revision": catalog["revision"],
                                 "budget_commitment": "a" * 64,
                                 "scope_commitment": "b" * 64,
-                                "maximum_reviewed_liability_usd": "1.576704",
+                                "maximum_reviewed_liability_usd": "0.005" if ready else "1.576704",
                                 "maximum_test_liability_usd": "0.01",
                                 "total_token_bound": 1049088,
                                 "output_token_bound": 512,
-                                "execution_available": False,
-                                "status": "cost_bound_unavailable",
+                                "execution_available": ready,
+                                "status": "ready" if ready else "cost_bound_unavailable",
                             }
                         )
+                    elif url.path == "/api/ai/providers/model-test/execute":
+                        assert route.request.method == "POST" and test_scenario != "blocked"
+                        consent = route.request.post_data_json
+                        operation_id = consent["operation_id"]
+                        assert operation_id == test_ids[-1] and operation_id not in execute_ids
+                        assert consent["slot"] == "secondary" and consent["consented"] is True
+                        assert consent["model"] == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
+                        assert consent["effort"] == "high" and consent["mode"] == "standard"
+                        assert consent["budget_commitment"] == "a" * 64
+                        assert consent["scope_commitment"] == "b" * 64
+                        execute_ids.append(operation_id)
+                        http = 200 if test_scenario == "success" else 404
+                        result = {
+                            "slot": "secondary",
+                            "status": "model_responded" if http == 200 else "unknown_held",
+                            "http_status": http,
+                            "physical_receipt_verified": http == 200,
+                            "execution_available": False,
+                        }
+                        original_results[operation_id] = result
+                        route.fulfill(json=result)
                     elif url.path.startswith("/api/ai/providers/model-test/status/"):
-                        assert route.request.method == "GET" and url.path.endswith(test_ids[-1])
-                        route.fulfill(
-                            status=404, json={"detail": "Original model test unavailable."}
-                        )
+                        assert route.request.method == "GET"
+                        operation_id = url.path.rsplit("/", 1)[-1]
+                        if operation_id in original_results:
+                            route.fulfill(json=original_results[operation_id])
+                        else:
+                            route.fulfill(
+                                status=404, json={"detail": "Original model test unavailable."}
+                            )
                     else:
                         fixture.route(route)
                 else:
@@ -138,24 +169,18 @@ def main():
             expect(master).to_have_count(0)
             visible_pair(start.primary)
             expect(swap_primary).to_be_disabled()
-            test_connection = dialog.get_by_role("button", name="Check setup", exact=True)
-            request_count = len(api_requests)
-            test_connection.click()
-            setup = dialog.get_by_role("group", name="Connection setup check")
-            expect(setup).to_contain_text("No generation request is sent")
-            expect(setup).to_contain_text(
-                "current configured slot is not independently live-verified"
-            )
-            setup.get_by_role("button", name="Check setup (no generation request)").click()
-            expect(setup).to_contain_text("Primary: ChatGPT Sponsored · Sol · High")
-            expect(setup).to_contain_text("Model generation access not verified")
-            assert api_requests[request_count:] == [
-                ("GET", f"/api/ai/providers/{SPONSORED}/models", "")
-            ]
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            expect(dialog.get_by_role("button", name="Check setup", exact=True)).to_have_count(0)
+            expect(test_model).to_be_enabled()
+            test_model.click()
+            toast = dialog.locator(".model-provider-error-toast")
+            expect(toast).to_contain_text("Model test unavailable for this saved provider")
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
+            toast.get_by_role("button", name="Dismiss request error").click()
+            expect(toast).to_have_count(0)
             assert not fixture.mutations
             secondary.click()
-            expect(setup).to_have_count(0)
-            expect(test_connection).to_be_disabled()
+            expect(test_model).to_be_disabled()
             expect(secondary).to_have_attribute("aria-selected", "true")
             assert_secondary_controls(dialog, master, swap_secondary)
             expect(swap_secondary).to_be_disabled()
@@ -191,18 +216,11 @@ def main():
             assert_slot_edit(before, fixture.readback(), "secondary", same_connection)
             before_check = fixture.readback()
             count = len(fixture.mutations)
-            request_count = len(api_requests)
-            test_connection.click()
-            setup.get_by_role("button", name="Check setup (no generation request)").click()
-            expect(setup).to_contain_text("Secondary: ChatGPT Sponsored · Luna · Low")
-            expect(setup).to_contain_text("Model generation access not verified")
-            assert api_requests[request_count:] == [
-                ("GET", f"/api/ai/providers/{SPONSORED}/models", "slot=secondary")
-            ]
+            test_model.click()
+            expect(toast).to_contain_text("Model test unavailable for this saved provider")
+            toast.get_by_role("button", name="Dismiss request error").click()
             assert_unchanged(before_check, fixture.readback())
             assert len(fixture.mutations) == count
-            test_connection.click()
-            expect(setup).to_have_count(0)
 
             # Cancel the existing higher-cost confirmation before any write.
             before = fixture.readback()
@@ -324,28 +342,36 @@ def main():
             )
             open_dialog()
             ready_slot(secondary, start.secondary)
-            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            test_ids.clear()
             test_model.click()
-            model_test = dialog.get_by_role("group", name="Model test")
-            expect(model_test).to_contain_text("$1.576704")
-            expect(model_test).to_contain_text("$0.01")
-            expect(model_test).to_contain_text("Blocked: reviewed maximum exceeds")
-            expect(model_test.get_by_role("button", name="Run model test")).to_be_disabled()
-            model_test.get_by_role("button", name="Check original test status").click()
-            expect(model_test).to_contain_text("No verified original model test status")
+            expect(toast).to_contain_text("cannot safely run within the $0.01 cost limit")
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
+            expect(dialog.get_by_role("button", name="Check setup", exact=True)).to_have_count(0)
+            assert not execute_ids
+            assert_unchanged(start, fixture.readback())
+            toast.get_by_role("button", name="Dismiss request error").click()
+            expect(toast).to_have_count(0)
+            test_scenario = "success"
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(execute_ids) == 1 and execute_ids[0] == test_ids[-1]
             close_dialog()
             open_dialog()
             ready_slot(secondary, start.secondary)
             test_model.click()
-            expect(model_test).to_contain_text("$1.576704")
-            assert len(test_ids) == 2 and test_ids[0] == test_ids[1]
-            assert not any(path.endswith("/model-test/execute") for _, path, _ in api_requests)
-            assert_unchanged(start, fixture.readback())
+            expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
+            assert len(execute_ids) == 1
+            # Use a separate mock browser session to test an actual provider rejection.
+            page.evaluate("sessionStorage.removeItem('sigma.model-test.dual-pmt-browser-fixture.secondary')")
+            test_scenario = "rejected"
             test_model.click()
-            test_connection.click()
-            setup.get_by_role("button", name="Check setup (no generation request)").click()
-            warning = setup.get_by_text("Previously active projects retain access", exact=False)
-            expect(warning).to_be_visible()
+            expect(toast).to_contain_text("configured Google Cloud project (404)")
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
+            assert len(execute_ids) == 2
+            test_model.click()
+            expect(toast).to_contain_text("configured Google Cloud project (404)")
+            assert len(execute_ids) == 2
+            assert_unchanged(start, fixture.readback())
             body = dialog.locator(".model-provider-fields")
             close_button = dialog.get_by_role("button", name="Close model provider", exact=True)
             for width, height in ((600, 400), (390, 540), (390, 360)):
@@ -364,15 +390,13 @@ def main():
                 assert geometry["height"] > 0, geometry
                 assert geometry["contentWidth"] <= geometry["width"] + 1, geometry
                 assert geometry["overflow"] == "auto" and geometry["basis"] == "0px", geometry
-                if height == 360 or width == 600:
-                    assert geometry["content"] > geometry["height"], geometry
                 if geometry["content"] > geometry["height"]:
                     body.hover()
                     page.mouse.wheel(0, 900)
                     page.wait_for_function(
                         "document.querySelector('.model-provider-fields').scrollTop > 0"
                     )
-                    test_connection.focus()
+                    test_model.focus()
                     body.evaluate("element => { element.scrollTop = 0; }")
                     page.keyboard.press("End")
                     page.wait_for_function(
@@ -383,7 +407,7 @@ def main():
                         }"""
                     )
                 bounds = body.bounding_box()
-                last = warning.bounding_box()
+                last = toast.bounding_box()
                 footer = swap_secondary.bounding_box()
                 header = close_button.bounding_box()
                 assert bounds and last and footer and header

@@ -213,7 +213,7 @@ export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: In
     && preview.effort === catalog.selected_thinking_id && preview.mode === (catalog.selected_mode_id ?? 'standard');
 }
 /** The production cap remains $0.01. Only a validated server-ready preview
- * and an explicit confirmation can construct the public consent body. */
+ * and the user's explicit Test model click can construct the public consent body. */
 export function modelTestCanExecute(preview: ModelTestPreview): boolean {
   return preview.execution_available === true && preview.status === 'ready'
     && !preview.client_execution_attempted
@@ -237,4 +237,22 @@ export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestSt
     throw new Error('Original model test status unavailable.');
   }
   return value as unknown as ModelTestStatus;
+}
+
+/** Only original physical receipt evidence can make the entitlement test succeed. */
+export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean; message: string } {
+  if (status.status === 'model_responded' && status.http_status === 200 && status.physical_receipt_verified) {
+    return { succeeded: true, message: 'Succeeded' };
+  }
+  let message: string;
+  if (status.status === 'receipt_conflict') message = 'The model test has conflicting receipts. Do not retry.';
+  else if (status.http_status === 403) message = 'Gemini denied access to the configured Google Cloud project (403).';
+  else if (status.http_status === 404) message = 'The saved Gemini model is not available to the configured Google Cloud project (404).';
+  else if (status.http_status === 429) message = 'Gemini rejected the test because of a rate or quota limit (429).';
+  else if (status.status === 'unknown_held') message = 'The model test timed out or its outcome is unknown. Do not retry.';
+  else if (status.status === 'dispatch_disabled') message = 'Model test unavailable: no model request was sent.';
+  else if (status.status === 'incomplete') message = 'The model did not finish the test response.';
+  else if (status.status === 'response_not_accepted') message = 'The model returned an unexpected test response.';
+  else message = 'The original model response could not be verified. Do not retry.';
+  return { succeeded: false, message };
 }
