@@ -32,17 +32,22 @@ export function ProviderKeyDraftDialog({projection, flow, onAction, onRetry, onD
 
   const sameView = projection.view.id === flow.view.id
     && projection.view.revision === flow.view.revision
-    && projection.view.slot === flow.view.slot;
+    && projection.view.slot === flow.view.slot
+    && projection.view.original === flow.view.original
+    && projection.view.published === flow.view.published;
   const actions = sameView ? draftActions(flow) : [];
   const can = (action: DraftAction) => actions.includes(action);
   const terminal = projection.view.step === 'retired';
+  const published = sameView && flow.view.published && projection.publication === 'applied'
+    && flow.view.test === 'verified' && !flow.recover && !flow.needsRefresh;
   return <dialog ref={dialog} className="project-settings-dialog model-provider-dialog"
     aria-labelledby={heading} onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="settings-header model-provider-heading">
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div>
       <div className="settings-hint" aria-label="Billing and connection status">
-        <div>OpenAI API</div>
-        <div role="status">{sameView && flow.recover ? 'Result unresolved' : projection.credentialConfigured && sameView ? 'Key staged' : 'Draft inactive'}</div>
+        <div>ChatGPT</div>
+        <div>User-funded API key</div>
+        <div role="status">{published ? 'Provider updated' : sameView && flow.recover ? 'Result unresolved' : projection.credentialConfigured && sameView ? 'Key staged' : 'Draft inactive'}</div>
       </div>
       <DialogDismissButton label="Close model provider" onClick={onClose}/>
     </div>
@@ -61,7 +66,11 @@ export function ProviderKeyDraftDialog({projection, flow, onAction, onRetry, onD
           </div>
           : flow.pending ? <p className="settings-hint" role="status">Checking original status…</p>
           : flow.needsRefresh ? <p className="settings-hint" role="status">Draft status unavailable.</p>
-          : flow.recover ? <p className="settings-hint" role="status">Original model test result is unresolved.</p>
+          : published ? <div className="model-provider-project">
+            <div className="model-provider-inline"><span>{projection.model} · {projection.effort}</span></div>
+            <p className="settings-hint" role="status">✓ Succeeded. Model provider updated.</p>
+          </div>
+          : flow.recover ? <p className="settings-hint" role="status">{projection.publication === 'rejected' ? 'Publication rejected. Original status only.' : projection.publication === 'unknown' ? 'Publication status unresolved.' : 'Original model test result is unresolved.'}</p>
           : terminal ? <p className="settings-hint" role="status">Draft {projection.step}.</p>
           : projection.step === 'model_selection' ? <p className="settings-hint" role="status">
             Model catalog unavailable.</p>
