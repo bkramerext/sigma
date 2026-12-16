@@ -23,6 +23,7 @@ from sigma import (
 from sigma.inference_adapter import InferenceBinding
 from sigma.inference_vertex import VertexCapability
 from sigma.openai_connection import AuthContext, models, sponsored_auth_context
+from sigma.provider_api_key import ApiKeyCredential, credential_fence as api_key_fence
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
@@ -119,6 +120,45 @@ def openai_scope(owner: str, option: ConnectionOption, context: AuthContext) -> 
         generation,
         "openai-reviewed-2026-10-23",
     )
+
+
+def api_key_scope(owner: str, credential: ApiKeyCredential) -> CatalogScope:
+    """The exact owner credential generation, including same-key rotation."""
+    context = credential.context
+    return CatalogScope(
+        owner,
+        opaque_connection_id(owner, "chatgpt", context["identity"]),
+        "openai",
+        context["identity"],
+        None,
+        None,
+        credential.generation,
+        "openai-reviewed-2026-10-23",
+    )
+
+
+async def _api_key_row(
+    authority: BrowserAuthority, *, forced: bool
+) -> DiscoveredConnection:
+    workspace = cloud_workspaces.current()
+    if workspace is None or workspace.verified_subject != authority.owner:
+        raise ValueError("Verified provider workspace required.")
+    identifier = opaque_connection_id(
+        authority.owner, "chatgpt", f"cloud_personal_api_key:{workspace.subject_hash}"
+    )
+    async with api_key_fence(authority) as credential:
+        scope = api_key_scope(authority.owner, credential) if credential is not None else None
+        return DiscoveredConnection(
+            ConnectionOption(
+                authority.owner,
+                identifier,
+                "chatgpt",
+                "available" if scope is not None else "unavailable",
+                not forced,
+                connection_method="api_key",
+            ),
+            scope,
+        )
 
 
 def gemini_snapshot(
@@ -229,6 +269,12 @@ async def discover_inventory(
         options.append(
             DiscoveredConnection(option, openai_scope(authority.owner, option, personal))
         )
+    if cfg.local:
+        try:
+            options.append(await _api_key_row(authority, forced=forced))
+        except ValueError:
+            if on_incomplete is not None:
+                on_incomplete()
     if eligible:
         sponsor = await sponsored_auth_context(workspace.subject_hash)
         if (
@@ -435,7 +481,14 @@ async def discover_catalog(
     if scope.family == "vertex":
         return await _discover_vertex_catalog(authority, selected, cache)
 
+    direct_key = selected.option.connection_method == "api_key"
+
     async def context_for_selected() -> AuthContext:
+        if direct_key:
+            async with api_key_fence(authority) as credential:
+                if credential is None or api_key_scope(authority.owner, credential) != scope:
+                    raise ValueError("Provider catalog generation changed.")
+                return credential.context
         if selected.option.kind == "chatgpt":
             return await cloud_personal.auth_context(workspace.subject_hash)
         if selected.option.kind == "chatgpt_sponsored":
@@ -443,6 +496,9 @@ async def discover_catalog(
         raise ValueError("Invalid OpenAI catalog selection.")
 
     def require_scope(context: AuthContext) -> None:
+        if direct_key:
+            # context_for_selected already checked the exact generation under lock.
+            return
         if openai_scope(authority.owner, selected.option, context) != scope:
             raise ValueError("Provider catalog generation changed.")
 
@@ -452,7 +508,7 @@ async def discover_catalog(
     async def load() -> CatalogRows:
         context = await context_for_selected()
         require_scope(context)
-        response = await models(context=context)
+        response = await models(refresh=direct_key, context=context)
         result: list[tuple[ReviewedCapability, ModelEvidence]] = []
         for row in response["models"]:
             model = row["id"]
@@ -475,8 +531,9 @@ async def discover_catalog(
                         scope,
                         model,
                         available,
-                        available,
+                        available and not direct_key,
                         "available" if available else "unavailable",
+                        admission_eligible=direct_key and available,
                     ),
                 )
             )
@@ -664,6 +721,7 @@ def make_snapshot_fence(
                     supported
                     or (row.option.kind == "chatgpt" and personal_supported(row.scope))
                     or local_native_supported(row.scope, row.option.kind)
+                    or (bounded_vertex_admission and row.option.connection_method == "api_key")
                 )
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
@@ -723,6 +781,7 @@ def make_snapshot_fence(
             if (
                 current is not None
                 and current.option.kind == "chatgpt"
+                and current.option.connection_method != "api_key"
                 and not local_native_supported(current.scope, current.option.kind)
             ):
                 scope = current.scope
@@ -768,6 +827,13 @@ def make_snapshot_fence(
         if selected is None:
             with role_fence(browser) as live:
                 yield snapshot(live, None)
+            return
+        if selected.option.connection_method == "api_key":
+            async with api_key_fence(browser) as credential:
+                scope = api_key_scope(browser.owner, credential) if credential is not None else None
+                with role_fence(browser) as live:
+                    current = replace(selected, scope=scope)
+                    yield snapshot(live, current, "api_key" if scope is not None else None)
             return
         if selected.option.kind == "gemini":
             principal = cloud_auth.resolve_session(browser.proof)
