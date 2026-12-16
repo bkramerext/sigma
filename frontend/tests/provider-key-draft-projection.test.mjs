@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { projectKeyDraft, originalKeyDraftResult } from '../src/provider-key-draft-projection.ts';
 import { openDraft, draftActions, automaticDraftAction, beginDraftAction, acceptDraftView } from '../src/provider-draft-flow.ts';
 
-// Exact safe fields emitted by C provider_key_draft._project at 7281f041.
+// Exact safe fields emitted by C provider_key_draft._project at f1174711.
 const raw = {
   draft_id: 'draft-id', revision: 'revision-1', slot: 'secondary',
   connection_id: 'direct-key-connection', operation_id: 'original-operation',
   step: 'model_selection', actions: ['choose_model', 'cancel'],
   credential_configured: true, generation_verified: false, committed: false,
-  execution_available: false, recovery: null, commit_policy: 'none', publication_receipt: null, model: null, effort: null, mode: 'standard',
+  execution_available: false, recovery: null, commit_policy: 'none', publication_receipt: null, expires_at: 2000000000, model: null, effort: null, mode: 'standard',
   maximum_reviewed_liability_usd: null,
 };
 const unavailable = {
