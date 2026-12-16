@@ -1,7 +1,7 @@
 """Consent, execution and original status for an exact-slot Vertex model test.
 
-Current reviewed model bounds exceed the production test ceiling.
-An ordinary workspace/chat operation must not acquire this diagnostic reservation.
+Ordinary tests retain the $0.01 ceiling. The exceptional local owner grant
+is consumed once; ordinary workspace/chat operations cannot acquire it.
 """
 
 from __future__ import annotations
@@ -62,6 +62,146 @@ if TYPE_CHECKING:
 PROMPT = "Reply with exactly OK."
 LIMITS = Limits(30, 4096, 65536, 512)
 MAX_TEST_COST = Decimal("0.01")
+ONE_SHOT_MAX_COST = Decimal("1.58")
+_ONE_SHOT_GRANT = "1589-local-gemini-once"
+_ONE_SHOT_TABLE = "model_test_one_shot_v1"
+
+
+def _one_shot_principal(principal: cloud_auth.Principal | None) -> bool:
+    cfg = cloud_auth.config()
+    return bool(
+        cfg.enabled
+        and cfg.local
+        and not cfg.error
+        and principal is not None
+        and principal.role == "admin"
+        and principal.email == cfg.admin_contact_email
+        and not principal.subject.startswith(("local-admin:", "mock:"))
+    )
+
+
+def _one_shot_used() -> bool:
+    """Read the deployment-wide grant without creating or renewing it."""
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (_ONE_SHOT_TABLE,),
+            ).fetchone():
+                return False
+            return (
+                db.execute(
+                    "SELECT 1 FROM model_test_one_shot_v1 WHERE grant_id=?", (_ONE_SHOT_GRANT,)
+                ).fetchone()
+                is not None
+            )
+    except (OSError, sqlite3.Error, cloud_research.CloudResearchUnavailable):
+        raise ProjectError("One-shot authorization ledger unavailable.") from None
+
+
+def _one_shot_lost(browser: BrowserAuthority, operation_id: str) -> bool:
+    """Prove a distinct operation consumed the grant; never infer no send."""
+    workspace = verified_workspace(browser)
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            grant = db.execute(
+                "SELECT * FROM model_test_one_shot_v1 WHERE grant_id=?", (_ONE_SHOT_GRANT,)
+            ).fetchone()
+            if grant is None:
+                return False
+            original = db.execute(
+                "SELECT * FROM admitted_workspace_operations_v1 "
+                "WHERE workspace_id=? AND operation_id=?",
+                (grant["workspace_id"], grant["operation_id"]),
+            ).fetchone()
+            if original is None:
+                return False
+            _require_original_grant(
+                db,
+                original["workspace_id"],
+                original["operation_id"],
+                original["owner"],
+                original["job_id"],
+                original["attempt_id"],
+                original["marker"],
+                original["cost_limit_units"],
+            )
+            return (
+                grant["workspace_id"],
+                grant["owner"],
+                grant["operation_id"],
+            ) != (workspace.workspace_id, browser.owner, operation_id)
+    except (OSError, sqlite3.Error, cloud_research.CloudResearchUnavailable, ProjectError):
+        return False
+
+
+def consume_one_shot(db, job: WorkspaceJob, principal: cloud_auth.Principal) -> None:
+    """Consume once in the SAME durable transaction as original reservation."""
+    cost = job.budget[3]
+    if (
+        not _one_shot_principal(principal)
+        or principal.subject != job.owner
+        or job.operation.kind != "test_model"
+        or cost is None
+        or not MAX_TEST_COST < cost <= ONE_SHOT_MAX_COST
+    ):
+        raise ProjectError("One-shot model test authorization unavailable.")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS model_test_one_shot_v1 (
+            grant_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            marker_sha TEXT NOT NULL,
+            cost_units INTEGER NOT NULL
+        )
+    """)
+    try:
+        db.execute(
+            "INSERT INTO model_test_one_shot_v1 VALUES(?,?,?,?,?,?,?,?)",
+            (
+                _ONE_SHOT_GRANT,
+                job.operation.workspace_id,
+                job.operation.operation_id,
+                job.owner,
+                job.job_id,
+                job.attempt_id,
+                semantic_digest(job.marker),
+                _units(cost),
+            ),
+        )
+    except sqlite3.IntegrityError:
+        raise ProjectError("One-shot model test already used.") from None
+
+
+def _require_original_grant(
+    db, workspace_id, operation_id, owner, job_id, attempt_id, marker, cost_units
+) -> None:
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_ONE_SHOT_TABLE,)
+    ).fetchone():
+        raise ProjectError("Original one-shot grant unavailable.")
+    grant = db.execute(
+        "SELECT workspace_id,operation_id,owner,job_id,attempt_id,marker_sha,cost_units "
+        "FROM model_test_one_shot_v1 WHERE grant_id=?",
+        (_ONE_SHOT_GRANT,),
+    ).fetchone()
+    if grant is None or tuple(grant) != (
+        workspace_id,
+        operation_id,
+        owner,
+        job_id,
+        attempt_id,
+        semantic_digest(marker),
+        cost_units,
+    ):
+        raise ProjectError("Original one-shot grant changed.")
 
 
 @dataclass(frozen=True)
@@ -81,6 +221,7 @@ class ModelTestConsent:
     funding: str
     region: str
     consented: bool
+    one_shot: bool = False
 
 
 def diagnostic_selection(browser: BrowserAuthority, selected: SelectedProvider) -> dict:
@@ -159,6 +300,8 @@ def scope_commitment(
     selected: SelectedProvider,
     budget: ExecutionBudget,
     operation_id: str,
+    *,
+    one_shot: bool = False,
 ) -> str:
     """Opaque commitment only; never return the private scope fields."""
     try:
@@ -174,6 +317,7 @@ def scope_commitment(
             "selection": diagnostic_selection(browser, selected),
             "budget": budget_commitment(budget),
             "prompt": PROMPT,
+            **({"one_shot": _ONE_SHOT_GRANT} if one_shot else {}),
         }
     )
 
@@ -221,6 +365,14 @@ async def model_test_preview(
     """Show the actual conservative envelope, never imply a successful call."""
     selected = await _explicit_selection(registration, browser, slot)
     budget = model_test_budget(selected)
+    eligible = (
+        registration._bounded_vertex_admission
+        and _one_shot_principal(cloud_auth.resolve_session(browser.proof))
+        and budget.cost_limit is not None
+        and MAX_TEST_COST < budget.cost_limit <= ONE_SHOT_MAX_COST
+    )
+    used = eligible and _one_shot_used()
+    one_shot = eligible and not used
     return {
         "operation_id": operation_id,
         "slot": slot,
@@ -233,18 +385,25 @@ async def model_test_preview(
         "selection_revision": selected.selection_revision,
         "preference_revision": selected.preference_revision,
         "budget_commitment": budget_commitment(budget),
-        "scope_commitment": scope_commitment(browser, selected, budget, operation_id),
+        "scope_commitment": scope_commitment(
+            browser, selected, budget, operation_id, one_shot=one_shot
+        ),
         "maximum_reviewed_liability_usd": str(budget.cost_limit),
-        "maximum_test_liability_usd": str(MAX_TEST_COST),
+        "maximum_test_liability_usd": str(ONE_SHOT_MAX_COST if eligible else MAX_TEST_COST),
+        "one_shot": one_shot,
         "total_token_bound": budget.token_limit,
         "output_token_bound": budget.limits.output_tokens,
-        "execution_available": False,
+        "execution_available": one_shot,
         "status": (
-            "cost_bound_unavailable"
+            "ready"
+            if one_shot
+            else "one_shot_used"
+            if used
+            else "cost_bound_unavailable"
             if budget.cost_limit is None or budget.cost_limit > MAX_TEST_COST
             else "dispatch_disabled"
         ),
-        "message": "No model call was made. Physical diagnostic execution is disabled.",
+        "message": "No model call was made.",
     }
 
 
@@ -346,6 +505,23 @@ def _original_status(db, tables, row, operation, marker):
         if "provider_attempts_v1" in tables
         else []
     )
+    ceiling = MAX_TEST_COST
+    if row["cost_limit_units"] > _units(MAX_TEST_COST):
+        # A historical dormant reservation was allowed above the ordinary
+        # execution cap, but cannot claim or report physical evidence.
+        if not calls and not attempts and row["result"] is None:
+            return result
+        _require_original_grant(
+            db,
+            operation.workspace_id,
+            operation.operation_id,
+            row["owner"],
+            row["job_id"],
+            row["attempt_id"],
+            row["marker"],
+            row["cost_limit_units"],
+        )
+        ceiling = ONE_SHOT_MAX_COST
     if not calls and not attempts and row["result"] is None:
         return result
     if (
@@ -460,7 +636,7 @@ def _original_status(db, tables, row, operation, marker):
         or attempt["output_bound"] != LIMITS.output_tokens
         or attempt["wire_bytes"] > LIMITS.max_request_bytes
         or attempt["input_bound"] + attempt["output_bound"] != row["token_limit"]
-        or not 0 < attempt["held_units"] <= row["cost_limit_units"] <= _units(MAX_TEST_COST)
+        or not 0 < attempt["held_units"] <= row["cost_limit_units"] <= _units(ceiling)
     ):
         raise unavailable
     if attempt["conflict"]:
@@ -553,6 +729,8 @@ def _operation(
     selected: SelectedProvider,
     budget: ExecutionBudget,
     operation_id: str,
+    *,
+    one_shot: bool = False,
 ) -> WorkspaceOperation:
     return WorkspaceOperation(
         verified_workspace(browser).workspace_id,
@@ -565,6 +743,7 @@ def _operation(
                 "budget": budget_commitment(budget),
                 "prompt": PROMPT,
                 "consented": True,
+                **({"one_shot": _ONE_SHOT_GRANT} if one_shot else {}),
             }
         ),
     )
@@ -576,6 +755,8 @@ def validate_reservation(
     selected: SelectedProvider,
     budget: ExecutionBudget,
     store: ProviderSettings | None,
+    *,
+    one_shot: bool = False,
 ) -> None:
     if (
         store is None
@@ -588,7 +769,8 @@ def validate_reservation(
         or selected.preference_pair != (selected.model, selected.effort)
         or selected.slot != operation.resource_id
         or budget != model_test_budget(selected)
-        or operation != _operation(browser, selected, budget, operation.operation_id)
+        or operation
+        != _operation(browser, selected, budget, operation.operation_id, one_shot=one_shot)
     ):
         raise ProjectError("Model test authority changed.")
 
@@ -649,7 +831,7 @@ async def reserve_model_test(
     if consent.budget_commitment != budget_commitment(
         budget
     ) or consent.scope_commitment != scope_commitment(
-        browser, selected, budget, consent.operation_id
+        browser, selected, budget, consent.operation_id, one_shot=consent.one_shot
     ):
         raise ProjectError("Diagnostic model scope or budget changed.")
     # Preserve the original vault scope under the actual writer fence during
@@ -680,10 +862,11 @@ async def reserve_model_test(
 
         return start_workspace(
             browser,
-            _operation(browser, selected, budget, consent.operation_id),
+            _operation(browser, selected, budget, consent.operation_id, one_shot=consent.one_shot),
             selected,
             budget,
             model_test_store=store,
+            model_test_one_shot=consent.one_shot,
             resource_fence=credential_scope_fence,
         )
 
@@ -698,12 +881,14 @@ class DiagnosticClaim:
     consent: ModelTestConsent
 
 
-def _require_test_cost(budget: ExecutionBudget) -> None:
-    if budget.cost_limit is None or not 0 < budget.cost_limit <= MAX_TEST_COST:
+def _require_test_cost(budget: ExecutionBudget, *, one_shot: bool = False) -> None:
+    ceiling = ONE_SHOT_MAX_COST if one_shot else MAX_TEST_COST
+    if budget.cost_limit is None or not 0 < budget.cost_limit <= ceiling:
         raise ProjectError("Reviewed model test cost exceeds the execution ceiling.")
 
 
 def validate_diagnostic_claim(
+    db: sqlite3.Connection,
     policy: AdmissionPolicy,
     binding: InferenceBinding,
     wire: WireAdmission | None,
@@ -719,7 +904,20 @@ def validate_diagnostic_claim(
         claim.budget,
         claim.consent,
     )
-    _require_test_cost(budget)
+    _require_test_cost(budget, one_shot=consent.one_shot)
+    ceiling = ONE_SHOT_MAX_COST if consent.one_shot else MAX_TEST_COST
+    if consent.one_shot:
+        assert budget.cost_limit is not None
+        _require_original_grant(
+            db,
+            job.operation.workspace_id,
+            job.operation.operation_id,
+            job.owner,
+            job.job_id,
+            job.attempt_id,
+            job.marker,
+            _units(budget.cost_limit),
+        )
     selection = diagnostic_selection(browser, selected)
     marker = json.loads(job.marker)
     op = job.operation
@@ -730,6 +928,7 @@ def validate_diagnostic_claim(
             "selection": selection,
             "budget": budget_commitment(budget),
             "prompt": PROMPT,
+            **({"one_shot": _ONE_SHOT_GRANT} if consent.one_shot else {}),
         }
     )
     expected_intent = semantic_digest(
@@ -738,6 +937,7 @@ def validate_diagnostic_claim(
             "budget": budget_commitment(budget),
             "prompt": PROMPT,
             "consented": True,
+            **({"one_shot": _ONE_SHOT_GRANT} if consent.one_shot else {}),
         }
     )
     if (
@@ -848,7 +1048,7 @@ def validate_diagnostic_claim(
         or policy.input_bound != bounds.input_tokens
         or policy.output_bound != bounds.output_tokens
         or policy.tariff != ordinary_vertex_settlement_tariff(binding, bounds.tariff)
-        or maximum_liability(policy.tariff, policy.input_bound, policy.output_bound) > MAX_TEST_COST
+        or maximum_liability(policy.tariff, policy.input_bound, policy.output_bound) > ceiling
     ):
         raise ProjectError("Diagnostic wire or reviewed liability changed.")
 
@@ -860,7 +1060,7 @@ async def execute_model_test(
     *,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> dict:
-    """Exact-slot execution; no production cost override.
+    """Exact-slot execution with a server-owned, durable one-shot authorization.
 
     The optional transport is a server-only injection for network-free tests.
     The ordinary registered workspace route remains unavailable to diagnostics.
@@ -873,7 +1073,9 @@ async def execute_model_test(
 
     selected = await _explicit_selection(registration, browser, consent.slot)
     budget = model_test_budget(selected)
-    _require_test_cost(budget)
+    _require_test_cost(budget, one_shot=consent.one_shot)
+    if consent.one_shot and not _one_shot_principal(cloud_auth.resolve_session(browser.proof)):
+        raise ProjectError("One-shot model test authorization unavailable.")
     if not registration._bounded_vertex_admission:
         raise ProjectError("Reviewed model test live-grant authority unavailable.")
     job = await reserve_model_test(registration, browser, consent)
@@ -902,6 +1104,8 @@ async def execute_model_test(
         diagnostic = DiagnosticClaim(browser, selected, budget, consent)
 
         def policy(wire, principal, prepared):
+            if consent.one_shot and not _one_shot_principal(principal):
+                raise ProjectError("One-shot model test authorization changed.")
             result = reviewed_policy(browser, request, wire, principal, vertex_evidence=prepared)
             return replace(
                 result,
@@ -997,6 +1201,7 @@ class ModelTestExecuteBody(BaseModel):
     budget_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
     scope_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
     consented: bool
+    one_shot: bool = False
 
 
 async def _execute_consent(
@@ -1018,8 +1223,11 @@ async def _execute_consent(
         "selection_revision": selected.selection_revision,
         "preference_revision": selected.preference_revision,
         "budget_commitment": budget_commitment(budget),
-        "scope_commitment": scope_commitment(browser, selected, budget, body.operation_id),
+        "scope_commitment": scope_commitment(
+            browser, selected, budget, body.operation_id, one_shot=body.one_shot
+        ),
         "consented": True,
+        "one_shot": body.one_shot,
     }
     if body.model_dump() != expected:
         raise ProjectError("Original diagnostic consent changed.")
@@ -1140,7 +1348,10 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             consent, budget = await _execute_consent(registration, browser, body)
         except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
             return JSONResponse({"status": "consent_unavailable"}, status_code=409, headers=headers)
-        if budget.cost_limit is None or not 0 < budget.cost_limit <= MAX_TEST_COST:
+        ceiling = ONE_SHOT_MAX_COST if consent.one_shot else MAX_TEST_COST
+        if consent.one_shot and not _one_shot_principal(cloud_auth.resolve_session(browser.proof)):
+            return JSONResponse({"status": "consent_unavailable"}, status_code=409, headers=headers)
+        if budget.cost_limit is None or not 0 < budget.cost_limit <= ceiling:
             return JSONResponse(
                 {
                     "status": "cost_bound_unavailable",
@@ -1149,7 +1360,8 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                     "physical_receipt_verified": False,
                     "execution_available": False,
                     "maximum_reviewed_liability_usd": str(budget.cost_limit),
-                    "maximum_test_liability_usd": str(MAX_TEST_COST),
+                    "maximum_test_liability_usd": str(ceiling),
+                    "one_shot": consent.one_shot,
                 },
                 status_code=409,
                 headers=headers,
@@ -1162,9 +1374,10 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             try:
                 result = model_test_status(browser, consent.operation_id)
             except (ProjectError, ValueError):
-                return JSONResponse(
-                    {"status": "execution_unavailable"}, status_code=409, headers=headers
-                )
+                status = "execution_unavailable"
+                if consent.one_shot and _one_shot_lost(browser, consent.operation_id):
+                    status = "one_shot_used"
+                return JSONResponse({"status": status}, status_code=409, headers=headers)
         return JSONResponse(result, headers=headers)
 
     def cli_handoff(request: Request, state: str):
