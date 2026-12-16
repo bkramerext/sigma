@@ -32,10 +32,13 @@ from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+from sigma.provider_research_auxiliary import _schema as auxiliary_schema
 from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, binding_for
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
 from sigma.provider_settings import ProviderSettings
+from sigma.provider_settlement_proof import _read as read_proof
 from sigma.research_role_scheduler import RoleIdentity
 
 
@@ -68,7 +71,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         "owner",
         "project",
         "run",
-        "native-1",
+        "11111111111111111111111111111111",
         "personal",
         "openai",
         "chatgpt",
@@ -123,6 +126,22 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
             (cloud_research._ceiling_units(dollars),),
         )
         _freeze_input_cap(db, "workspace", "run", None, creating=True)
+        auxiliary_schema(db)
+        db.execute(
+            "INSERT INTO admitted_research_auxiliary_intents_v1 VALUES(?,?,?,?,?,?,?,?,?,?,1)",
+            (
+                binding.attempt_id,
+                "run",
+                "owner",
+                "workspace",
+                "project",
+                "locator",
+                "reference-compiler-1",
+                "reference_compiler",
+                "a" * 64,
+                cloud_research._PROCESS_EPOCH,
+            ),
+        )
 
     wire = prepare_openai(binding, payload, limits, native_allowance=True).admission
     # The original job has ample headroom, but another job may have consumed
@@ -140,11 +159,52 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     asyncio.run(native.finish(binding, receipt, "claim-1"))
     with cloud_research._transaction() as db:
         settled = db.execute(
-            "SELECT state,receipt_sha FROM native_session_attempts_v1 WHERE attempt_id='native-1'"
+            "SELECT state,receipt_sha FROM native_session_attempts_v1 WHERE attempt_id='11111111111111111111111111111111'"
         ).fetchone()
         assert settled["state"] == "settled"
         assert settled["receipt_sha"] is not None
-        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='native-1'").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='11111111111111111111111111111111'").fetchone()[0] == 1
+    intent = ResearchAuxiliaryIntent(
+        "path",
+        "project",
+        "run",
+        "reference-compiler-1",
+        binding.attempt_id,
+        "reference_compiler",
+        "a" * 64,
+    )
+    proof_args = dict(
+        workspace_id="workspace",
+        owner="owner",
+        locator="locator",
+        project_id="project",
+        session_id="run",
+        attempt_id=binding.attempt_id,
+        claim_id="claim-1",
+        wire_sha256=wire.body_sha256,
+        family="openai",
+        model=binding.model,
+        effort=binding.effort,
+        cap=("metered", cloud_research._ceiling_units(dollars), 6, 2000000),
+        auxiliary=intent,
+    )
+    with cloud_research._transaction() as db:
+        assert db.execute(
+            "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?", (binding.attempt_id,)
+        ).fetchone() is None
+        before = tuple(db.execute("SELECT * FROM calls").fetchone())
+        proof = read_proof(db, **proof_args)
+        assert proof is not None
+        assert proof.usage == receipt.usage
+        assert proof.funding == "personal"
+        assert proof.charged_units is None
+        assert read_proof(db, **{**proof_args, "claim_id": "wrong"}) is None
+        assert read_proof(db, **{**proof_args, "owner": "wrong"}) is None
+        assert read_proof(db, **{**proof_args, "auxiliary": None}) is None
+        assert read_proof(
+            db, **{**proof_args, "auxiliary": replace(intent, context_sha256="b" * 64)}
+        ) is None
+        assert tuple(db.execute("SELECT * FROM calls").fetchone()) == before
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
         "run",
@@ -263,7 +323,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     assert history_snapshot() == frozen
     with cloud_research._transaction() as db:
         historical = db.execute(
-            "SELECT binding_json FROM native_session_attempts_v1 WHERE attempt_id='native-1'"
+            "SELECT binding_json FROM native_session_attempts_v1 WHERE attempt_id='11111111111111111111111111111111'"
         ).fetchone()[0]
         original = json.loads(historical)
         assert (original["family"], original["model"], original["effort"]) == (
