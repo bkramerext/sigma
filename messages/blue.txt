@@ -524,3 +524,7 @@ You own backend PR #1591, head currently 3e309a73398b4d208a9ce87dbdf94b973a149f4
 
 ## DIRECTIVE 2026-12-16/213
 Backend #1591 latest 6d699d28f19264c2ed12bdf0bc9407155a83921c has 9/10 CI green, SIGMA running; Ruff and Pyright and P1 own-grant truthfulness fixes pushed. Purple reviewing exact-head P0/P1 and test, comment /214 on PR. Watch last SIGMA check and make fixes only if actual failures/P blocker; report B R4R after all 10/10 and P pass. Preserve main CMGR provider_workspace_operations physical-kind/api_key changes on merge; coordinator handles integration. No live model calls, ordinary $0.01 unaffected.
+
+
+## INTEGRATED 2026-12-16/218 — BLUE #1591 MERGED, STAND DOWN
+Your final backend PR #1591 source head 6d699d28f19264c2ed12bdf0bc9407155a83921c independently Purple reviewed PASS (P0 + corrected P1), exact CI 10/10 SUCCESS, merged by Coordinator into main squash c6f29b718fdc975c3f841fc273db562acda8652a. Y #1590 merged main b2b41020f9fee0d89ef6baedcea5d366d7ca739a. Post-merge main push CI running; only act on concrete new integration failures, not planning/rewrite or live tests. Preserved CMGR API key physical-kind changes in provider_workspace_operations.py. User owns ONE live Test model click after green, <=$1.58 reviewed envelope, ordinary $0.01 unchanged; grant consumed before possible send so no automatic retry. No paid worker calls; DONE/PARKED. C/M/G/R CMGR reserved.
