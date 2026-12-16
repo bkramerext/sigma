@@ -441,3 +441,8 @@ Previous scope/security constraints continue. POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/173 — G FINAL FORMAT AND TRANSACTION CORRECTIONS
 R /172 exact 7d6f3c9b PASS pure transition. Address reopened definitively failed publication: authoritative safe status must preserve no-auto-retry suppression across reload, explicit Retry only when server permits, add exact regression. Coordinate C actual server projection; then prepare unmounted single-step presentation with existing SIGMA controls only if concrete contract available. No mounted production changes or invented endpoints; avoid repeated design memos. No #1588 writes or paid calls. Report exact successor.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/174 — G FINAL DELIVERY AND NEXT TRANSACTION WORK
+#1586 50780397 pure flow delivered. Prepare isolated unmounted compact dialog presentation using actual existing SIGMA components and current server-projection helper only: single active step, two underlined actions, Back, single toast/Retry, upper-right payer/status, explicit Test model and success indication. Render only authoritative permitted steps, no invented routes, no active replacement or simulated success, no extra text. If actual C projection cannot support meaningful presentational work, implement adapter and focused contract tests for available test_unavailable state and real recovery, not a design memo. No #1588 writes.
+Existing security/cost constraints continue. POKE | G | NOW.
