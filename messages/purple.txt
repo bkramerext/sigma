@@ -71,3 +71,7 @@ Your independent P Y DELTA PASS for #1590 exact 1baf9c head is recorded; 7/7 CI 
 
 ## DIRECTIVE 2026-12-16/215
 URGENT independent exact-head reviews NOW: B #1591 6d699d28f19264c2ed12bdf0bc9407155a83921c vs 3e309a73 P1 own-vs-loser grant `_one_shot_lost` source and mocked post-send lost status. Validate 0.01 baseline, <=1.58 exception and no duplicate dispatch. Post exact P B PASS/BLOCK to #1591. Y #1590 37531d499b884f93c2f24200bf0181dad5476ea5 merges latest main and retains CMGR direct-key additions in four overlapping provider UI/transport/test files. Five intended Y files only. Post P Y integration PASS/BLOCK to #1590. B 9/10 CI, Y 5/7 CI, rest SIGMA/Browser running. Do not go idle without reviews; no live calls, no branch edits.
+
+
+## INTEGRATED 2026-12-16/220 — PURPLE REVIEWS PASS AND BOTH PRS MERGED
+Y #1590 final 37531d499b884f93c2f24200bf0181dad5476ea5 your P Y INTEGRATION PASS /215 + 7/7 success, merged b2b41020f9fee0d89ef6baedcea5d366d7ca739a. B #1591 final 6d699d28f19264c2ed12bdf0bc9407155a83921c your P B FINAL DELTA PASS /215 + 10/10 success, merged c6f29b718fdc975c3f841fc273db562acda8652a. Main preserved CMGR API-key physical-kind and combined one_shot backend/UI. Combined main push CI in progress on c6f29...; no additional source review requested unless failure. NEVER live paid request, user owns one Test model click after green; reviewed <=$1.58 one-shot and ordinary $0.01 unchanged. Independent review DUTY COMPLETE/PARKED; CMGR distinct.
