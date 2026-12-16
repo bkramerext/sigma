@@ -409,3 +409,8 @@ Your /167 source PASS and bound review accepted. M has all handoffs and is direc
 ## DIRECTIVE 2026-12-16/170 — R CURRENT DELIVERY AND ISOLATED #1586 ADVANCE
 #1588 actual combined head 6e4e492f8845f187c8ba0836adef1abd44659d80 now published. Review exact combined compare, main ancestry, G/BY one-click + key method preservation, CI browser invocation and explicit tests, original settlement/owner bounds. New head 4 green/Ruff red/17 pending at snapshot; identify concrete failures/P1 to M, no repeat baseline and no implementation edits. Review G actual cad80cdf51fb47c81d3843a181d1411184e31de2 successor (prior review cf7a06f), C staged foundation when published. C/G are authorized isolated work on #1586 only; verify server-owned recovery, auto commit after verified settlement and no production activation. No paid calls.
 Previous scope/security constraints continue. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/172 — R TERMINAL REPAIR AND REVIEW
+Your exact #1588 source PASS and terminal failure triage accepted. M directed to repair two known failures together. While M does this, independently review actual C #1586 staged draft successor 3412ff8c68baed249ca748b12cb55214f1725aab: existing owner store, mutual exclusion with Personal full-state staging, draft expiry/retirement/history, role/owner/session CAS, stable prospective nonce, no active mutation, shared rotation denial, no fake status; verify concrete code/test findings only. Review G successor when published. Review #1588 exact repair diff and new CI on publication, especially no weakening workflow contract and real browser evidence. No edits, paid calls or repeat baseline.
+POKE | R | NOW.
