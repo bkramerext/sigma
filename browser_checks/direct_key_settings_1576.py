@@ -1,0 +1,206 @@
+"""Offline browser acceptance of the real direct-key provider dialog.
+
+Reuses the dual-PMT Vite harness and independent settings fixture; never
+contacts a real provider. Run with its existing Vite/Chromium setup.
+"""
+
+import os
+from urllib.parse import urlsplit
+
+from dual_pmt_settings_fixture import PERSONAL, PREFIX, SLOTS, SPONSORED, SettingsFixture
+from playwright.sync_api import expect, sync_playwright
+
+UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
+DIRECT = "fixture-direct-key"
+SECRET = "synthetic-browser-fixture-not-a-real-key"
+
+
+class DirectKeySettings(SettingsFixture):
+    def __init__(self):
+        super().__init__(configured=True)
+        self.key_revision = "0"
+        self.key_writes = 0
+        self.connections[DIRECT] = {
+            "connection_id": DIRECT,
+            "provider": "chatgpt",
+            "connection_method": "api_key",
+            "sponsored": False,
+            "availability": "unavailable",
+        }
+        self.models[DIRECT] = (("gpt-6-sol", "Sol"), ("gpt-6-luna", "Luna"))
+        for slot in SLOTS:
+            self.preferences[slot, DIRECT] = ("gpt-6-sol", "medium", 1)
+
+    def inventory(self):
+        return {
+            **super().inventory(),
+            "api_key_configuration_available": True,
+            "api_key_revision": self.key_revision if self._available(DIRECT) else None,
+        }
+
+    def key_status(self):
+        return {"configured": self._available(DIRECT), "revision": self.key_revision}
+
+    def rotate(self):
+        self.key_revision = f"{int(self.key_revision, 16) + 1:032x}"
+
+    def request(self, method, url, body=None):
+        path = urlsplit(url).path
+        if path != PREFIX + "/api-key":
+            return super().request(method, url, body)
+        if method == "GET":
+            return 200, self.key_status()
+        assert method == "PUT" and body is not None
+        assert set(body) == {"key", "expected_revision", "expected_key_revision"}
+        assert body["key"] in (SECRET, None)
+        if (
+            body["expected_revision"] != str(self.revision)
+            or body["expected_key_revision"] != self.key_revision
+        ):
+            return 409, {"detail": "API-key configuration not confirmed. Refresh status."}
+        self.rotate()
+        self.key_writes += 1
+        self.connections[DIRECT]["availability"] = (
+            "available" if body["key"] is not None else "unavailable"
+        )
+        return 200, self.key_status()
+
+
+def main():
+    fixture = DirectKeySettings()
+    escaped = []
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get(
+                "SIGMA_BROWSER_EXECUTABLE", playwright.chromium.executable_path
+            ),
+            headless=True,
+        )
+        try:
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+
+            def route_request(route):
+                url = urlsplit(route.request.url)
+                origin = urlsplit(UI)
+                if (url.scheme, url.netloc) != (origin.scheme, origin.netloc):
+                    escaped.append(url.netloc)
+                    route.abort()
+                elif url.path.startswith("/api/"):
+                    fixture.route(route)
+                else:
+                    route.continue_()
+
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            method = dialog.get_by_role("combobox", name="Connection method", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            use_connection = dialog.get_by_role("button", name="Use selected connection")
+
+            def open_dialog():
+                page.get_by_role("button", name="Open provider fixture").click()
+                expect(dialog).to_be_visible()
+
+            expect(dialog.get_by_role("button", name="Check setup", exact=True)).to_have_count(0)
+
+            def close_dialog():
+                dialog.get_by_role("button", name="Close model provider", exact=True).click()
+                expect(dialog).to_have_count(0)
+
+            def select(control, value):
+                expect(control).to_be_enabled()
+                control.click()
+                page.get_by_role("option").and_(page.locator(f'[data-value="{value}"]')).click()
+
+            start = fixture.readback()
+            open_dialog()
+            secondary.click()
+            expect(model).to_have_attribute("data-value", "gemini-4-neon")
+            select(provider, "chatgpt")
+            expect(method).to_have_attribute("data-value", "account")
+            expect(model).to_have_count(0)
+            expect(thinking).to_have_count(0)
+            expect(test_model).to_be_disabled()
+            assert fixture.readback() == start and not fixture.mutations
+            select(method, "api_key")
+            expect(dialog.get_by_text("No API key configured.", exact=True)).to_be_visible()
+            # Password inputs have no implicit textbox role in Chromium.
+            field = dialog.get_by_label("API key", exact=True)
+            expect(field).to_have_attribute("type", "password")
+            field.fill(SECRET)
+            dialog.get_by_role("button", name="Save key", exact=True).click()
+            expect(use_connection).to_be_enabled()
+            expect(field).to_have_value("")
+            assert fixture.readback() == start and not fixture.mutations
+            assert fixture.key_writes == 1
+            expect(model).to_have_count(0)
+            expect(test_model).to_be_disabled()
+            use_connection.click()
+            expect(model).to_have_attribute("data-value", "gpt-6-sol")
+            expect(thinking).to_have_attribute("data-value", "medium")
+            assert fixture.selected == {"primary": SPONSORED, "secondary": DIRECT}
+            assert fixture.readback().primary == start.primary
+            assert len(fixture.mutations) == 1
+            accepted = fixture.readback()
+
+            # A different method is a draft, never an implicit payer or PMT edit.
+            select(method, "account")
+            expect(model).to_have_count(0)
+            expect(thinking).to_have_count(0)
+            expect(test_model).to_be_disabled()
+            assert fixture.selected["secondary"] != PERSONAL
+            assert fixture.readback() == accepted
+            close_dialog()
+            open_dialog()
+            secondary.click()
+            expect(method).to_have_attribute("data-value", "api_key")
+            expect(model).to_have_attribute("data-value", "gpt-6-sol")
+
+            # Rotate in another tab without changing the global selection CAS.
+            # The old dialog must immediately retire its old key catalog.
+            fixture.rotate()
+            page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+            expect(
+                dialog.get_by_text("Saved provider settings changed.", exact=False)
+            ).to_be_visible()
+            expect(model).to_have_count(0)
+            expect(test_model).to_be_disabled()
+            assert fixture.readback() == accepted
+            close_dialog()
+            open_dialog()
+            secondary.click()
+            expect(model).to_have_attribute("data-value", "gpt-6-sol")
+            expect(method).to_have_attribute("data-value", "api_key")
+            dialog.get_by_role("button", name="Remove key", exact=True).click()
+            confirmation = dialog.get_by_role("group", name="Confirm API key removal")
+            expect(confirmation).to_be_visible()
+            confirmation.get_by_role("button", name="Cancel", exact=True).click()
+            assert fixture.key_writes == 1
+            dialog.get_by_role("button", name="Remove key", exact=True).click()
+            confirmation.get_by_role("button", name="Confirm", exact=True).click()
+            expect(dialog.get_by_text("No API key configured.", exact=True)).to_be_visible()
+            assert fixture.key_writes == 2
+            assert fixture.readback() == accepted
+            assert fixture.effective("secondary") is None
+            assert fixture.effective("primary") == SPONSORED
+            expect(model).to_have_count(0)
+            expect(test_model).to_be_disabled()
+            storage = page.evaluate(
+                "() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}})"
+            )
+            assert SECRET not in storage
+            assert SECRET not in page.content()
+            assert not fixture.errors, fixture.errors
+            assert not escaped, escaped
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

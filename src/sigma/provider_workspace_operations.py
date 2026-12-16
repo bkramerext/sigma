@@ -156,11 +156,19 @@ def _schema(db):
     """)
 
 
+def _physical_kind(selected: SelectedProvider) -> str:
+    # The user-facing ChatGPT family includes two distinct physical payers.
+    # Preserve every existing account, Sponsored and Gemini marker verbatim.
+    if selected.kind == "chatgpt" and selected.transport_mode == "api_key":
+        return "api_key"
+    return selected.kind
+
+
 def _selection(selected: SelectedProvider) -> dict[str, Any]:
     return {
         "connection_id": selected.connection_id,
         "family": selected.family,
-        "kind": selected.kind,
+        "kind": _physical_kind(selected),
         "model": selected.model,
         "effort": selected.effort,
         "selection_revision": selected.selection_revision,
@@ -290,7 +298,8 @@ def start_workspace(
         "chatgpt": "personal",
         "chatgpt_sponsored": "sponsored",
         "gemini": "google_project",
-    }.get(selected.kind)
+        "api_key": "api_key",
+    }.get(_physical_kind(selected))
     if funding is None:
         raise ProjectError("Workspace provider grant unavailable.")
     if funding == "personal" and budget.cost_scope != "metered":

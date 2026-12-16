@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class ModelTestRequestError extends Error {
@@ -33,6 +33,8 @@ function validConnection(value: unknown): value is Connection {
   return record(value) && typeof value.connection_id === 'string' && !!value.connection_id
     && ['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(String(value.provider))
     && ['available', 'unavailable', 'temporarily_throttled'].includes(String(value.availability))
+    && (value.connection_method === undefined || (value.provider === 'chatgpt'
+      && (value.connection_method === 'account' || value.connection_method === 'api_key')))
     && (value.account_label === undefined || typeof value.account_label === 'string')
     && (value.project_id === undefined || typeof value.project_id === 'string')
     && (value.sponsored === undefined || typeof value.sponsored === 'boolean');
@@ -49,6 +51,8 @@ function inventoryValue(value: unknown): Inventory {
   if (!record(value) || value.provider_ui_version !== 1) throw new ProviderRequestError();
   if (typeof value.revision !== 'string' || !['auto', 'explicit', 'browse'].includes(String(value.mode))
     || (value.explicit_selection !== undefined && value.explicit_selection !== true)
+    || (value.api_key_configuration_available !== undefined && typeof value.api_key_configuration_available !== 'boolean')
+    || (value.api_key_revision !== undefined && value.api_key_revision !== null && typeof value.api_key_revision !== 'string')
     || (value.personal_staging_available !== undefined && typeof value.personal_staging_available !== 'boolean')
     || (value.model_selection_enabled !== undefined && typeof value.model_selection_enabled !== 'boolean')
     || (value.mode === 'browse' && (value.model_selection_enabled !== false || value.effective_connection_id !== null))
@@ -61,6 +65,11 @@ function inventoryValue(value: unknown): Inventory {
       || (value.mode === 'browse' && record(value.secondary) && value.secondary.effective_connection_id !== null)))
     || (value.unavailable_reason !== undefined && typeof value.unavailable_reason !== 'string')) throw new ProviderRequestError();
   return value as unknown as Inventory;
+}
+function apiKeyStatusValue(value: unknown): ApiKeyStatus {
+  if (!record(value) || typeof value.configured !== 'boolean' || typeof value.revision !== 'string'
+    || !/^(0|[a-f0-9]{32})$/.test(value.revision)) throw new ProviderRequestError();
+  return {configured: value.configured, revision: value.revision};
 }
 function catalogValue(value: unknown, id: string): Catalog {
   if (!record(value) || value.connection_id !== id || typeof value.revision !== 'string'
@@ -274,6 +283,16 @@ return {
       if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id);
       return result;
     });
+  },
+  async apiKeyStatus(signal) {
+    return apiKeyStatusValue(await request('providers/api-key', signal));
+  },
+  async configureApiKey(key, revision, keyRevision, signal) {
+    // No operation journal, localStorage, retries or response echo of the key.
+    // A failed response is ambiguous: reopen/refresh status before a new CAS.
+    return apiKeyStatusValue(await request('providers/api-key', signal, 'PUT', {
+      key, expected_revision: revision, expected_key_revision: keyRevision,
+    }));
   },
   async select(connectionId, revision, signal, enabled = true, slot = 'primary') {
     await journal.execute('providers', 'providers/select', {

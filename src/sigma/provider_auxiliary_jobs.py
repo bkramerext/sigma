@@ -17,14 +17,14 @@ if TYPE_CHECKING:
     from sigma.provider_admission import AdmissionPolicy
 
 
-AuxiliaryFunding = Literal["sponsored", "personal", "google_project"]
+AuxiliaryFunding = Literal["sponsored", "personal", "google_project", "api_key"]
 
 
 def _funding_quota(
     live: FencedRole, owner: str, funding: AuxiliaryFunding, scope: str, *, paper: bool = False
 ):
     """Job registration only; actual wire still requires exact credential and tariff."""
-    if funding not in ("sponsored", "personal", "google_project"):
+    if funding not in ("sponsored", "personal", "google_project", "api_key"):
         raise projects.ProjectError("Auxiliary funding authorization unavailable.")
     if funding == "personal" and scope != "metered":
         raise projects.ProjectError("Subscription dollar liability is unknown.")
