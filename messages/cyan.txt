@@ -377,3 +377,8 @@ All previous scope/security constraints continue. Prioritize working code and ac
 
 ## DIRECTIVE 2026-12-16/163 — C #1461 CONTINUE; QUEUE #1586
 Operator approved clean linear reversible provider connection transaction; #1586 contains controlling requirements and role ownership. /162 remains immediate priority; finish the actual combined candidate, no restart or duplicate PR. Assess existing staged authorization and exact draft model-test/atomic commit seams; implement only after current integration handed off. No implementation overlap with current candidate or BY, no paid/live calls, no weakened caps or false success. Do independent planning only when it does not delay active work. POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/164 — C #1588 DELIVERY AND INDEPENDENT WORK
+#1588 combined head 6db2b90eb5b9d5628028f3018678ffdbd416915a now owns current delivery; all four standalone drafts closed superseded. No writes to integrated branch; M sole repair owner, R active review. While CI runs, own concrete #1586 backend planning: inspect existing staged personal/Gemini selection and provider_model_test/claim/receipt paths on actual candidate/main. Identify smallest reversible draft authorization+generation proof+atomic commit seam, including key replacement and existing credential rollback, exact scope and safe Retry original status; distinguish None and unavailable model test. Post actionable file/function contract and blockers on #1586 for G/M, no speculative framework or production edits until current handoff. Be available for actual #1588 P1 repairs via isolated lease.
+Prior scope/security constraints continue; no live/paid calls, no new provider implementations. POKE | C | NOW.
