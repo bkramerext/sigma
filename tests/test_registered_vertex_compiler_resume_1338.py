@@ -40,8 +40,17 @@ from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_admission import _receipt_digest, _receipt_from_row
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_model_test import (
+    ModelTestConsent,
+    budget_commitment,
+    model_test_budget,
+    reserve_model_test,
+)
+from sigma.provider_native_claims import _schema as native_workspace_schema
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_router import VerifiedSession, read_selection
+from sigma.provider_workspace_operations import WorkspaceJob, finish_workspace
 
 
 class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
@@ -71,6 +80,199 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
 
     async def test_managed_native_first_role_then_vertex_rejection(self):
         await self._exercise_native_compiler(unknown=False, second_failure=True)
+
+    async def test_model_test_reservation_exact_secondary_no_dispatch(self):
+        fixture = make_gemini_fixture()
+        fixture.bounded_first_call = True
+        fixture.selected_model = "gemini-3.6-flash"
+        fixture.selected_effort = "medium"
+        await fixture.asyncSetUp()
+        self.addCleanup(fixture.doCleanups)
+        self.addCleanup(fixture.google.tmp.cleanup)
+        self.addAsyncCleanup(fixture.google.client.aclose)
+        await fixture.select_gemini()
+        registration = fixture.registration
+        store = registration.store
+        browser = fixture.browser
+        session = VerifiedSession(browser.owner, browser.generation)
+        fence = registration.snapshot_fence(browser)
+        primary = await read_selection(store, fence, session)
+        budget = model_test_budget(primary)
+        consent = ModelTestConsent(
+            operation_id=str(uuid4()),
+            slot="secondary",
+            connection_id=primary.connection_id,
+            model=primary.model,
+            effort="high",
+            mode="standard",
+            transport="gemini",
+            selection_revision=primary.selection_revision,
+            preference_revision=primary.preference_revision,
+            budget_commitment=budget_commitment(budget),
+            browser_generation=browser.generation,
+            funding="google_project",
+            region="global",
+            consented=True,
+        )
+        with self.assertRaises(projects.ProjectError):
+            await reserve_model_test(registration, browser, consent)
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        app = FastAPI()
+        app.include_router(registration.router())
+        app.middleware("http")(cloud_auth.middleware)
+        with (
+            patch.object(cloud_auth, "current_principal", fixture.real_principal),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": fixture.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                prefix = "/api/ai/providers"
+                inventory = await client.get(prefix)
+                self.assertEqual(inventory.status_code, 200, inventory.text)
+                chosen = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": inventory.json()["revision"],
+                        "connection_id": fixture.connection,
+                        "slot": "secondary",
+                    },
+                )
+                self.assertEqual(chosen.json()["status"], "applied", chosen.text)
+                catalog = await client.get(
+                    f"{prefix}/{fixture.connection}/models", params={"slot": "secondary"}
+                )
+                self.assertEqual(catalog.status_code, 200, catalog.text)
+                preference = await client.put(
+                    f"{prefix}/{fixture.connection}/preferences",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": catalog.json()["revision"],
+                        "model_id": fixture.selected_model,
+                        "thinking_id": "high",
+                        "slot": "secondary",
+                    },
+                )
+                self.assertEqual(preference.json()["status"], "applied", preference.text)
+        selected = await read_selection(store, fence, session, slot="secondary")
+        self.assertEqual((selected.slot, selected.effort), ("secondary", "high"))
+        self.assertEqual(primary.effort, "medium")
+        self.assertFalse(selected.require_secondary_absent)
+        budget = model_test_budget(selected)
+        consent = replace(
+            consent,
+            selection_revision=selected.selection_revision,
+            preference_revision=selected.preference_revision,
+            budget_commitment=budget_commitment(budget),
+        )
+        settings = tuple(
+            (
+                store.selection(browser.owner, slot=slot),
+                store.preference(browser.owner, fixture.connection, slot=slot),
+            )
+            for slot in ("primary", "secondary")
+        )
+        with (
+            patch.object(chat, "dispatch_vertex", side_effect=AssertionError("No test dispatch")),
+            patch.object(chat, "dispatch_openai", side_effect=AssertionError("No test dispatch")),
+        ):
+            for altered in (
+                replace(consent, consented=False),
+                replace(consent, browser_generation="stale"),
+                replace(consent, selection_revision="stale"),
+                replace(consent, preference_revision="stale"),
+                replace(consent, effort="medium"),
+                replace(consent, mode="pro"),
+                replace(consent, transport="chatgpt"),
+                replace(consent, funding="personal"),
+                replace(consent, budget_commitment="0" * 64),
+            ):
+                with self.assertRaises(projects.ProjectError):
+                    await reserve_model_test(registration, browser, altered)
+            with self.assertRaises(projects.ProjectError):
+                await reserve_model_test(registration, replace(browser, owner="other"), consent)
+            with self.assertRaises(projects.ProjectError):
+                model_test_budget(replace(selected, kind="chatgpt", transport_mode="chatgpt"))
+
+            with cloud_research._transaction() as db:
+                native_workspace_schema(db)
+                db.execute(
+                    "INSERT INTO native_workspace_claims_v1 "
+                    "(workspace_id,operation_id,owner,funding,fingerprint,model,epoch,state) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        workspace.workspace_id,
+                        consent.operation_id,
+                        browser.owner,
+                        "personal",
+                        "fixture",
+                        "gpt-6.1-sol",
+                        "fixture",
+                        "unknown",
+                    ),
+                )
+            try:
+                with self.assertRaises(projects.ProjectError):
+                    await reserve_model_test(registration, browser, consent)
+            finally:
+                with cloud_research._transaction() as db:
+                    db.execute(
+                        "DELETE FROM native_workspace_claims_v1 WHERE operation_id=?",
+                        (consent.operation_id,),
+                    )
+            outcomes = await asyncio.gather(
+                reserve_model_test(registration, browser, consent),
+                reserve_model_test(registration, browser, consent),
+                return_exceptions=True,
+            )
+            jobs = [item for item in outcomes if isinstance(item, WorkspaceJob)]
+            self.assertEqual(len(jobs), 1, outcomes)
+            self.assertEqual(sum(isinstance(item, projects.ProjectError) for item in outcomes), 1)
+            job = jobs[0]
+            try:
+                marker = json.loads(job.marker)
+                self.assertEqual(marker["operation"]["kind"], "test_model")
+                self.assertEqual(marker["model_test"]["slot"], "secondary")
+                self.assertEqual(marker["model_test"]["effort"], "high")
+                self.assertEqual(marker["model_test"]["model"], fixture.selected_model)
+                self.assertEqual(marker["model_test"]["session_generation"], browser.generation)
+                self.assertEqual(job.budget, budget.auxiliary_budget())
+                with self.assertRaises(projects.ProjectError):
+                    await registration.workspace_route(browser, job, budget)
+                with cloud_research._transaction() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT COUNT(*) FROM admitted_workspace_operations_v1 "
+                            "WHERE operation_id=?",
+                            (consent.operation_id,),
+                        ).fetchone()[0],
+                        1,
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT COUNT(*) FROM calls WHERE session_id=?", (job.job_id,)
+                        ).fetchone()[0],
+                        0,
+                    )
+            finally:
+                finish_workspace(job)
+            with self.assertRaises(projects.ProjectError):
+                await reserve_model_test(registration, browser, consent)
+        self.assertEqual(
+            tuple(
+                (
+                    store.selection(browser.owner, slot=slot),
+                    store.preference(browser.owner, fixture.connection, slot=slot),
+                )
+                for slot in ("primary", "secondary")
+            ),
+            settings,
+        )
 
     async def _exercise_native_compiler(self, *, unknown: bool, second_failure=False):
         """Real signed-in mixed-PMT HTTP Start, with only provider I/O synthetic."""
