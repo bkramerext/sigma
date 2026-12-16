@@ -738,6 +738,14 @@ def make_provider_router(
                 result["provider_ui_version"] = 1
             if snapshot.api_key_configuration_available and store.explicit_only:
                 result["api_key_configuration_available"] = True
+                result["api_key_revision"] = next(
+                    (
+                        scope.authorization_generation
+                        for scope in snapshot.connection_scopes
+                        if scope.inference_principal.startswith("cloud_personal_api_key:")
+                    ),
+                    None,
+                )
             if store.explicit_only:
                 result["personal_staging_available"] = (
                     getattr(request.app.state, "personal_staging_available", False) is True
