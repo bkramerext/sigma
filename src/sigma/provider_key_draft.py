@@ -160,6 +160,7 @@ def _project(draft: dict) -> dict:
         "model": draft.get("model"),
         "effort": draft.get("effort"),
         "mode": "standard",
+        "expires_at": draft["expires"],
         "maximum_reviewed_liability_usd": draft.get("maximum_cost"),
     }
 
@@ -292,7 +293,34 @@ async def update_key_draft(
                 drafts[draft_id] = draft
                 _save(path, state, drafts)
             if action == "status":
-                return _project(draft)
+                projection = _project(draft)
+                if draft.get("admission_state") != _NEVER_ADMITTED:
+                    from sigma.provider_draft_ledger import _original_draft_status_locked
+
+                    original = _original_draft_status_locked(
+                        browser, draft["operation_id"],
+                        expected_intent=draft.get("diagnostic_intent"),
+                    )
+                    projection["original_status"] = original
+                    receipt = draft.get("publication_receipt")
+                    if (
+                        draft["step"] == "test_unavailable"
+                        and draft.get("admission_state") == "execution_started"
+                        and original.get("physical_receipt_verified") is True
+                        and provider_api_key._valid_key(draft.get("token"))
+                    ):
+                        projection["generation_verified"] = True
+                        if receipt is None and "publication_binding" not in draft:
+                            projection.update(
+                                step="commit_ready", actions=["commit", "cancel"],
+                                commit_policy="automatic", recovery=None,
+                            )
+                        elif receipt is not None and receipt["status"] == "unknown":
+                            projection.update(
+                                step="commit_ready", actions=["commit", "cancel"],
+                                commit_policy="retry_only", recovery=None,
+                            )
+                return projection
             if action == "cancel" and draft["step"] == "cancelled":
                 return _project(draft)
             if revision != draft["revision"] or action not in _project(draft)["actions"]:
@@ -300,7 +328,7 @@ async def update_key_draft(
             if action == "cancel":
                 draft = _retire(draft, "cancelled")
             elif action == "back":
-                for field in ("model", "effort", "maximum_cost"):
+                for field in ("model", "effort", "maximum_cost", "catalog_revision"):
                     draft.pop(field, None)
                 draft["step"] = "model_selection"
                 draft["revision"] = uuid4().hex
