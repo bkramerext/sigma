@@ -7,6 +7,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from sigma import ai_store, cloud_workspaces, provider_api_key, provider_key_draft
+from sigma.personal_staged_auth import personal_credential_baseline
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_settings import ProviderSettings
@@ -39,6 +40,7 @@ class KeyDraftTests(IsolatedAsyncioTestCase):
             patch.object(provider_api_key, "_workspace", side_effect=workspace),
             patch.object(provider_api_key, "role_fence", return_value=nullcontext()),
             patch.object(provider_api_key, "_require_configuration_allowed"),
+            patch.object(provider_key_draft, "_session_live", return_value=True),
             patch.object(
                 ai_store, "personal_directory_for_subject", side_effect=lambda s: self.root / s
             ),
@@ -160,4 +162,75 @@ class KeyDraftTests(IsolatedAsyncioTestCase):
             await self.begin()
         reused = await self.begin(key=None)
         self.assertEqual(reused["step"], "model_selection")
+        await self.assert_committed_unchanged()
+
+    async def test_many_cancelled_enrollments_reclaim_only_never_admitted(self):
+        first = await self.begin()
+        await self.update(first, action="cancel")
+        for _ in range(40):
+            draft = await self.begin()
+            await self.update(draft, action="cancel")
+        async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+            drafts = state[provider_key_draft._DRAFTS]
+            self.assertLessEqual(len(drafts), 32)
+            self.assertNotIn(first["draft_id"], drafts)
+            self.assertTrue(all("token" not in item for item in drafts.values()))
+        await self.assert_committed_unchanged()
+
+    async def test_full_possible_send_history_does_not_lose_identity_or_secret_cleanup(self):
+        # Simulate only the conservative marker that a future real admission
+        # must persist BEFORE reservation. This does not claim any ledger row.
+        for _ in range(32):
+            draft = await self.begin()
+            async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+                state[provider_key_draft._DRAFTS][draft["draft_id"]]["admission_state"] = (
+                    "possible_send"
+                )
+        with patch.object(provider_key_draft.time, "time", return_value=10**12):
+            with self.assertRaises(ProjectError):
+                await self.begin()
+        async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+            saved = state[provider_key_draft._DRAFTS]
+            self.assertEqual(len(saved), 32)
+            self.assertTrue(all(item["step"] == "expired" for item in saved.values()))
+            self.assertTrue(all("token" not in item for item in saved.values()))
+            self.assertEqual(saved[draft["draft_id"]]["operation_id"], draft["operation_id"])
+        await self.assert_committed_unchanged()
+
+    async def test_pending_personal_baseline_ignores_only_private_draft(self):
+        async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+            baseline = personal_credential_baseline(state)
+        draft = await self.begin()
+        selected = await self.update(draft, action="choose_model", model="gpt-6-luna", effort="low")
+        await self.update(selected, action="cancel")
+        async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+            self.assertEqual(personal_credential_baseline(state), baseline)
+        await self.assert_committed_unchanged()
+        await provider_api_key.configure_key(
+            self.browser,
+            self.store,
+            key=self.replacement,
+            expected_revision=self.selection.revision,
+            expected_key_revision=self.key_revision,
+        )
+        async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+            self.assertNotEqual(personal_credential_baseline(state), baseline)
+
+    async def test_new_session_cleans_old_revoked_draft(self):
+        old = await self.begin()
+        current = BrowserAuthority(self.browser.owner, "new-session", "new-proof")
+        with patch.object(provider_key_draft, "_session_live", return_value=False):
+            await provider_key_draft.begin_key_draft(
+                current,
+                self.store,
+                slot="primary",
+                key=None,
+                expected_revision=self.selection.revision,
+                expected_key_revision=self.key_revision,
+            )
+        async with ai_store.transaction_at(self.root / self.browser.owner) as state:
+            saved = state[provider_key_draft._DRAFTS][old["draft_id"]]
+            self.assertEqual(saved["step"], "stale")
+            self.assertNotIn("token", saved)
+            self.assertEqual(saved["operation_id"], old["operation_id"])
         await self.assert_committed_unchanged()
