@@ -33,6 +33,7 @@ from sigma.provider_accounting import (
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
+    from sigma.provider_model_test import DiagnosticClaim
     from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
     from sigma.provider_workspace_operations import WorkspaceJob
 
@@ -83,6 +84,7 @@ class AdmissionPolicy:
     research_auxiliary: ResearchAuxiliaryIntent | None = None
     workspace_job: WorkspaceJob | None = None
     cumulative_input_limit: int | None = None
+    diagnostic_claim: DiagnosticClaim | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:
@@ -541,7 +543,7 @@ def reserve_intent(
             raise _ERROR("Provider attempt has no active authorized job.")
         from sigma.provider_workspace_operations import check_workspace_claim
 
-        check_workspace_claim(db, policy, binding)
+        check_workspace_claim(db, policy, binding, wire=wire)
         if job["job_kind"] == "workspace" and policy.workspace_job is None:
             raise _ERROR("Workspace job requires exact registered authority.")
         if policy.auxiliary_job is not None:
