@@ -59,7 +59,10 @@ export function ProviderKeyDraftDialog({projection, flow, catalogRead, preview, 
     && projection.view.revision === flow.view.revision
     && projection.view.slot === flow.view.slot
     && projection.view.original === flow.view.original
-    && projection.view.published === flow.view.published;
+    && projection.view.published === flow.view.published
+    && projection.view.step === flow.view.step
+    && projection.view.test === flow.view.test
+    && projection.view.commitPolicy === flow.view.commitPolicy;
   const actions = sameView ? draftActions(flow) : [];
   const can = (action: DraftAction) => actions.includes(action);
   const catalog = catalogRead && catalogRead.draftId === flow.view.id
@@ -67,7 +70,9 @@ export function ProviderKeyDraftDialog({projection, flow, catalogRead, preview, 
     ? catalogRead.catalog : undefined;
   const currentPreview = preview && preview.revision === flow.view.revision
     && preview.operationId === flow.view.original ? preview : undefined;
-  const autoCommit = sameView && automaticDraftAction(flow) === 'commit'
+  const autoCommit = sameView && projection.step === 'commit_ready'
+    && projection.originalStatus === 'model_responded' && projection.publication === 'none'
+    && automaticDraftAction(flow) === 'commit'
     && projection.expiresAt * 1000 > Date.now();
   useEffect(() => {
     if (!autoCommit || projection.expiresAt * 1000 <= Date.now()) return;
