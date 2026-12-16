@@ -58,7 +58,7 @@ class FundedResearchJobs:
         browser: BrowserAuthority,
         budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
         *,
-        funding: Literal["sponsored", "personal", "google_project"] = "sponsored",
+        funding: Literal["sponsored", "personal", "google_project", "api_key"] = "sponsored",
         cumulative_input_limit: int | None = None,
         auxiliary_lifecycle: ResearchAuxiliaryRoute | None = None,
         auxiliary_upper_bound: tuple[int, Decimal] | None = None,
@@ -67,7 +67,7 @@ class FundedResearchJobs:
         self.funding = funding
         calls, tokens, scope, dollars = budget
         if (
-            funding not in ("sponsored", "personal", "google_project")
+            funding not in ("sponsored", "personal", "google_project", "api_key")
             or (funding == "personal" and scope != "metered")
             or type(calls) is not int
             or calls < 1
