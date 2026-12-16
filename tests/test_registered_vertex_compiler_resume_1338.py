@@ -54,6 +54,171 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
     async def test_bounded_36_compiler_not_found_preserves_original_hold(self):
         await self._exercise_compiler(bounded=True, compiler_failure="provider_rejected")
 
+    async def _assert_original_404_diagnostic(
+        self, client, endpoint, run_id, path, entry, physical, model, owner, project_id
+    ):
+        diagnostic = await client.get(
+            f"{endpoint}/{run_id}/log",
+            params={"path": path, "original_compiler_attempt": "true"},
+        )
+        self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+        self.assertEqual(diagnostic.headers["cache-control"], "private, no-store")
+        self.assertEqual(diagnostic.headers["x-content-type-options"], "nosniff")
+        safe = diagnostic.json()
+        self.assertEqual(
+            safe,
+            {
+                "attempt_id": entry["attempt_id"],
+                "claim_id": physical["claim_id"],
+                "wire_sha256": physical["wire_sha"],
+                "model": model,
+                "reasoning_effort": "high",
+                "reasoning_mode": "standard",
+                "location": "global",
+                "funding": "google_project",
+                "http_status": 404,
+                "error_category": "provider_rejected",
+                "receipt_state": "unknown",
+                "ledger_state": "unknown",
+                "original_allowance_retained": True,
+                "held_token_bound": physical["token_hold"],
+                "conflict": False,
+                "original_binding_matched": True,
+                "api_version": None,
+                "quota_project_match": None,
+                "provider_request_id": None,
+                "provider_error_reason": None,
+            },
+        )
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE admitted_research_jobs_v1 SET owner='wrong-owner' WHERE session_id=?",
+                (run_id,),
+            )
+        try:
+            denied = await client.get(
+                f"{endpoint}/{run_id}/log",
+                params={"path": path, "original_compiler_attempt": "true"},
+            )
+            self.assertEqual(denied.status_code, 404, denied.text)
+            self.assertNotIn(entry["attempt_id"], denied.text)
+            self.assertNotIn(physical["claim_id"], denied.text)
+            self.assertNotIn(physical["wire_sha"], denied.text)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "UPDATE admitted_research_jobs_v1 SET owner=? WHERE session_id=?",
+                    (owner, run_id),
+                )
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE admitted_research_jobs_v1 "
+                "SET project_id='wrong-project' WHERE session_id=?",
+                (run_id,),
+            )
+        try:
+            denied = await client.get(
+                f"{endpoint}/{run_id}/log",
+                params={"path": path, "original_compiler_attempt": "true"},
+            )
+            self.assertEqual(denied.status_code, 404, denied.text)
+            self.assertNotIn(entry["attempt_id"], denied.text)
+            self.assertNotIn(physical["claim_id"], denied.text)
+            self.assertNotIn(physical["wire_sha"], denied.text)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "UPDATE admitted_research_jobs_v1 SET project_id=? WHERE session_id=?",
+                    (project_id, run_id),
+                )
+        # A preserved total does not authenticate individual bounds.
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE provider_attempts_v1 SET input_bound=-1,output_bound=? WHERE attempt_id=?",
+                (physical["token_hold"] + 1, entry["attempt_id"]),
+            )
+        try:
+            denied = await client.get(
+                f"{endpoint}/{run_id}/log",
+                params={"path": path, "original_compiler_attempt": "true"},
+            )
+            self.assertEqual(denied.status_code, 404, denied.text)
+            with cloud_research._transaction() as db:
+                bounds = db.execute(
+                    "SELECT input_bound,output_bound,token_hold,claim_id "
+                    "FROM provider_attempts_v1 WHERE attempt_id=?",
+                    (entry["attempt_id"],),
+                ).fetchone()
+            self.assertEqual(
+                tuple(bounds),
+                (
+                    -1,
+                    physical["token_hold"] + 1,
+                    physical["token_hold"],
+                    physical["claim_id"],
+                ),
+            )
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "UPDATE provider_attempts_v1 SET input_bound=?,"
+                    "output_bound=? WHERE attempt_id=?",
+                    (
+                        physical["input_bound"],
+                        physical["output_bound"],
+                        entry["attempt_id"],
+                    ),
+                )
+        # Install a consistent but smaller frozen input cap in the
+        # synthetic ledger; the original physical bounds exceed it.
+        identity = (physical["workspace_id"], run_id)
+        small_cap = physical["input_bound"] - 1
+        self.assertGreater(small_cap, 0)
+        with cloud_research._transaction() as db:
+            policy_row = db.execute(
+                "SELECT input_limit FROM provider_job_input_policy_v1 "
+                "WHERE workspace_id=? AND job_id=?",
+                identity,
+            ).fetchone()
+            self.assertIsNotNone(policy_row)
+            self.assertIsNone(policy_row[0])
+            db.execute(
+                "UPDATE provider_job_input_policy_v1 SET input_limit=? "
+                "WHERE workspace_id=? AND job_id=?",
+                (small_cap, *identity),
+            )
+            db.execute(
+                "INSERT INTO provider_job_input_caps_v1 VALUES (?,?,?)",
+                (*identity, small_cap),
+            )
+        try:
+            denied = await client.get(
+                f"{endpoint}/{run_id}/log",
+                params={"path": path, "original_compiler_attempt": "true"},
+            )
+            self.assertEqual(denied.status_code, 404, denied.text)
+            with cloud_research._transaction() as db:
+                for table in (
+                    "provider_job_input_caps_v1",
+                    "provider_job_input_policy_v1",
+                ):
+                    saved = db.execute(
+                        f"SELECT input_limit FROM {table} WHERE workspace_id=? AND job_id=?",
+                        identity,
+                    ).fetchone()
+                    self.assertEqual(saved[0], small_cap)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "DELETE FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
+                    identity,
+                )
+                db.execute(
+                    "UPDATE provider_job_input_policy_v1 SET input_limit=NULL "
+                    "WHERE workspace_id=? AND job_id=?",
+                    identity,
+                )
+
     async def _exercise_compiler(self, *, compiler_failure=None, bounded=False):
         fixture = make_gemini_fixture()
         if bounded:
@@ -83,7 +248,10 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         app.include_router(registration.router())
         app.state.provider_registration = registration
         app.state.provider_registration_enabled = True
-        app.middleware("http")(cloud_auth.middleware)
+        # Exercise the production HTTP middleware stack: local_browser_only
+        # wraps auth, then restores the sensitive diagnostic's private cache
+        # header after auth's global no-store policy.
+        app.middleware("http")(api.local_browser_only)
         budget = ExecutionBudget(
             8, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
         )
@@ -592,6 +760,22 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                 bucket["known_held_input_tokens"], physical["input_bound"]
                             )
                         original_ledger = ledger()
+                        if compiler_failure == "provider_rejected":
+                            await self._assert_original_404_diagnostic(
+                                client,
+                                endpoint,
+                                run_id,
+                                path,
+                                entry,
+                                physical,
+                                fixture.selected_model,
+                                fixture.owner,
+                                project_id,
+                            )
+                            self.assertEqual(cap(run_id), original_cap)
+                            self.assertEqual(ledger(), original_ledger)
+                            self.assertEqual(read(run_id)["reference_compilation"], stage)
+                            self.assertEqual(len(sends), 1)
                         control = f"{endpoint}/{run_id}/control"
                         response = await client.post(
                             control, json={"path": path, "action": "resume"}

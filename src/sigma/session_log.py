@@ -2075,6 +2075,310 @@ def _transcript_state_version(
     return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
 
 
+def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> dict[str, Any]:
+    """Owner-only, read-only diagnostic for the original closed Vertex 404.
+
+    No provider refresh, session recovery, ledger migration or dispatch.
+    Missing or contradictory provenance is denied, not reconstructed from
+    today's provider selection.
+    """
+    import sqlite3
+    from contextlib import closing
+    from dataclasses import asdict
+
+    from sigma import cloud_auth, cloud_research, project_collaboration, research_sessions
+    from sigma.inference_adapter import InferenceBinding
+    from sigma.projects import ProjectError, project_read_lock
+    from sigma.provider_admission import _binding_json, _digest, _receipt_digest, _receipt_from_row
+    from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+    from sigma.provider_settlement_proof import _read_original_run
+    from sigma.provider_vertex_models import VERTEX_MODELS
+    from sigma.research_admitted_compiler import _checkpoint, _semantic
+
+    def deny() -> ProjectError:
+        return ProjectError("Original compiler diagnostic unavailable or access denied.")
+
+    try:
+        if str(UUID(session_id)) != session_id:
+            raise deny()
+        principal = cloud_auth.current_principal()
+        workspace = cloud_workspaces.current()
+        if (
+            principal is None
+            or workspace is None
+            or workspace.guest
+            or principal.subject != workspace.verified_subject
+            or principal.email.casefold() != (workspace.email or "").casefold()
+        ):
+            raise deny()
+        with project_read_lock(path_value) as resolved:
+            path = str(resolved)
+            project_id = inspect_project(path).project.id
+            project_collaboration.require_execution_operator(
+                path, "session", session_id, "Research session"
+            )
+            record = research_sessions._read(path, session_id)
+            stage = record.get("reference_compilation")
+            if (
+                record.get("project_id") != project_id
+                or record.get("status") not in ("paused", "stopped")
+                or not isinstance(stage, dict)
+                or stage.get("status") != "interrupted"
+                or not isinstance(stage.get("attempts"), list)
+                or len(stage["attempts"]) != 1
+            ):
+                raise deny()
+            entry = stage["attempts"][0]
+            observation = entry["inference_observation"]
+            attempt_id, claim_id, wire = (
+                entry["attempt_id"],
+                observation["claim_id"],
+                observation["wire_sha256"],
+            )
+            model, effort = observation["model"], observation["reasoning_effort"]
+            if (
+                not all(
+                    isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value)
+                    for value in (attempt_id, claim_id)
+                )
+                or not isinstance(wire, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", wire)
+                or model not in VERTEX_MODELS
+                or effort not in VERTEX_MODELS[model].efforts
+                or observation["attempt_id"] != attempt_id
+                or observation["provider"] != "vertex"
+                or observation["funding"] != "google_project"
+                or entry["status"] != "interrupted"
+                or entry["failure_type"] != "provider_rejected"
+                or entry["provider_http_status"] != 404
+                or entry["usage_status"] != "unknown"
+                or observation["receipt_state"] != "unknown"
+            ):
+                raise deny()
+            intent = ResearchAuxiliaryIntent(
+                path,
+                project_id,
+                session_id,
+                stage["admitted_task_id"],
+                attempt_id,
+                "reference_compiler",
+                _semantic(record)[1],
+            )
+            if not _checkpoint(record, intent):
+                raise deny()
+            locator = cloud_research._project_relpath({"project_path": path}, workspace.path)
+            key = record.get("idempotency_key")
+            if not locator or not isinstance(key, str) or not key:
+                raise deny()
+            uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                job = db.execute(
+                    "SELECT owner,workspace_id,project_id,project_relpath,idempotency_key "
+                    "FROM admitted_research_jobs_v1 WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+                if job is None or tuple(job) != (
+                    principal.subject,
+                    workspace.workspace_id,
+                    project_id,
+                    locator,
+                    key,
+                ):
+                    raise deny()
+                original = _read_original_run(
+                    db,
+                    project_id=project_id,
+                    session_id=session_id,
+                    idempotency_key=key,
+                    required_workspace_id=workspace.workspace_id,
+                )
+                if (
+                    original is None
+                    or len(original.attempts) != 1
+                    or original.attempts[0].attempt_id != attempt_id
+                    or original.attempts[0].state not in ("unknown", "unverified")
+                ):
+                    raise deny()
+                row = db.execute(
+                    "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+                ).fetchone()
+                slot = db.execute(
+                    "SELECT session_id,owner,workspace_id,project_id,locator,task_id,"
+                    "purpose,context_sha256,closed FROM admitted_research_auxiliary_intents_v1 "
+                    "WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                snapshot = db.execute(
+                    "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 "
+                    "WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                if (
+                    row is None
+                    or slot is None
+                    or tuple(slot)
+                    != (
+                        session_id,
+                        principal.subject,
+                        workspace.workspace_id,
+                        project_id,
+                        locator,
+                        intent.task_id,
+                        intent.purpose,
+                        intent.context_sha256,
+                        1,
+                    )
+                    or snapshot is None
+                    or not snapshot["session_generation"]
+                    or (
+                        row["workspace_id"],
+                        row["job_id"],
+                        row["operation_id"],
+                        row["claim_id"],
+                        row["wire_sha"],
+                        row["family"],
+                        row["model"],
+                        row["effort"],
+                        row["funding"],
+                        row["kind"],
+                    )
+                    != (
+                        workspace.workspace_id,
+                        session_id,
+                        session_id,
+                        claim_id,
+                        wire,
+                        "vertex",
+                        model,
+                        effort,
+                        "google_project",
+                        "gemini",
+                    )
+                    or row["wire_bytes"] != observation["request_bytes"]
+                    or row["state"] != "unknown"
+                    or row["conflict"] not in (0, 1)
+                ):
+                    raise deny()
+                binding = InferenceBinding(**json.loads(snapshot["binding_json"]))
+                if (
+                    _binding_json(binding) != snapshot["binding_json"]
+                    or _digest(binding) != row["binding_digest"]
+                    or (
+                        binding.owner,
+                        binding.project,
+                        binding.operation_id,
+                        binding.attempt_id,
+                        binding.family,
+                        binding.model,
+                        binding.effort,
+                        binding.funding,
+                        binding.connection_id,
+                        binding.location,
+                        binding.reasoning_mode,
+                    )
+                    != (
+                        principal.subject,
+                        project_id,
+                        session_id,
+                        attempt_id,
+                        "vertex",
+                        model,
+                        effort,
+                        "google_project",
+                        observation["connection_id"],
+                        "global",
+                        "standard",
+                    )
+                ):
+                    raise deny()
+                receipts = db.execute(
+                    "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchall()
+                if len(receipts) != 1:
+                    raise deny()
+                receipt = _receipt_from_row(receipts[0])
+                if (
+                    _receipt_digest(receipt) != receipts[0]["digest"]
+                    or receipt.state != "unknown"
+                    or receipt.http_status != 404
+                    or receipt.observed_effective_mode is not None
+                    or asdict(receipt.usage) != observation["usage"]
+                ):
+                    raise deny()
+                cap = db.execute(
+                    "SELECT cost_limit_units,token_limit FROM provider_job_caps_v1 "
+                    "WHERE workspace_id=? AND job_id=?",
+                    (workspace.workspace_id, session_id),
+                ).fetchone()
+                call = db.execute(
+                    "SELECT workspace_id,session_id,status,token_reservation "
+                    "FROM calls WHERE call_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                held = row["held_units"]
+                tokens = row["token_hold"]
+                incoming, outgoing = row["input_bound"], row["output_bound"]
+                if (
+                    cap is None
+                    or type(held) is not int
+                    or type(cap["cost_limit_units"]) is not int
+                    or not 0 < held <= cap["cost_limit_units"]
+                    or type(tokens) is not int
+                    or not 0 < tokens <= cap["token_limit"]
+                    or type(incoming) is not int
+                    or type(outgoing) is not int
+                    or not 0 < incoming <= cap["token_limit"]
+                    or not 0 < outgoing <= cap["token_limit"]
+                    or type(row["wire_bytes"]) is not int
+                    or not 0 < row["wire_bytes"] <= incoming
+                    or (
+                        original.cumulative_input_limit is not None
+                        and incoming > original.cumulative_input_limit
+                    )
+                    or tokens != incoming + outgoing
+                    or row["charged_units"] is not None
+                    or call is None
+                    or tuple(call) != (workspace.workspace_id, session_id, "unknown", tokens)
+                ):
+                    raise deny()
+                return {
+                    "attempt_id": attempt_id,
+                    "claim_id": claim_id,
+                    "wire_sha256": wire,
+                    "model": model,
+                    "reasoning_effort": effort,
+                    "reasoning_mode": "standard",
+                    "location": "global",
+                    "funding": "google_project",
+                    "http_status": 404,
+                    "error_category": "provider_rejected",
+                    "receipt_state": "unknown",
+                    "ledger_state": "unknown",
+                    "original_allowance_retained": True,
+                    "held_token_bound": tokens,
+                    "conflict": bool(row["conflict"]),
+                    "original_binding_matched": True,
+                    "api_version": None,
+                    "quota_project_match": None,
+                    "provider_request_id": None,
+                    "provider_error_reason": None,
+                }
+    except (
+        sqlite3.Error,
+        cloud_research.CloudResearchUnavailable,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        DecimalException,
+    ) as exc:
+        raise deny() from exc
+
+
 def read(
     path_value: str, session_id: str, after: int = 0, state_version: str | None = None
 ) -> dict[str, Any]:
