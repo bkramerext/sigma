@@ -1,0 +1,105 @@
+"""Direct user-key route identity without live provider traffic."""
+
+import unittest
+from dataclasses import replace
+from decimal import Decimal
+
+from sigma.projects import ProjectError
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_registration import ProviderRegistration
+from sigma.provider_resolver import AttemptRequest, binding_for
+from sigma.provider_router import SelectedProvider
+from sigma.provider_routing import CatalogScope, ConnectionOption, inventory_dto, resolve_selection
+
+
+class DirectAPIKeyCore(unittest.TestCase):
+    def test_explicit_connection_method_not_auto(self):
+        account = ConnectionOption("owner", "account", "chatgpt", "available", True)
+        key = ConnectionOption(
+            "owner", "key", "chatgpt", "available", True, connection_method="api_key"
+        )
+        # Even a previous choice cannot silently select a metered key in Auto.
+        self.assertEqual(
+            resolve_selection(
+                owner="owner",
+                options=(account, key),
+                requested=None,
+                last_selected={"chatgpt": "key"},
+                sponsor_eligible=False,
+            ).effective,
+            "account",
+        )
+        self.assertIsNone(
+            resolve_selection(
+                owner="owner",
+                options=(key,),
+                requested=None,
+                last_selected={},
+                sponsor_eligible=False,
+            ).effective
+        )
+        result = inventory_dto(
+            owner="owner",
+            options=(account, key),
+            requested="key",
+            last_selected={},
+            revision="1",
+            sponsor_eligible=False,
+        )
+        self.assertEqual(result["effective_connection_id"], "key")
+        self.assertEqual(result["connections"][1]["connection_method"], "api_key")
+        self.assertNotIn("connection_method", result["connections"][0])
+        self.assertIsNone(
+            resolve_selection(
+                owner="owner",
+                options=(account, replace(key, health="unavailable")),
+                requested="key",
+                last_selected={},
+                sponsor_eligible=False,
+            ).effective
+        )
+
+    def test_direct_binding_uses_existing_api_key_funding(self):
+        scope = CatalogScope(
+            "owner",
+            "key",
+            "openai",
+            "cloud_personal_api_key:owner",
+            None,
+            None,
+            "generation",
+            "catalog",
+        )
+        selected = SelectedProvider(
+            "key",
+            "chatgpt",
+            "openai",
+            "gpt-6.1-sol",
+            "medium",
+            scope,
+            transport_mode="api_key",
+        )
+        browser = BrowserAuthority("owner", "session-generation", "fixture-proof")
+        request = AttemptRequest(
+            "project", "path", "job", "operation", 1, 100000, Decimal("1"), "metered"
+        )
+        binding = binding_for(browser, selected, request)
+        self.assertEqual(
+            (binding.kind, binding.funding, binding.effective_openai_mode()),
+            ("api_key", "api_key", "api_key"),
+        )
+        self.assertEqual(binding.authorization_generation, "generation")
+        self.assertFalse(selected.pmt.sponsored)
+        self.assertEqual(ProviderRegistration.managed_launch_route(selected), "registered")
+        self.assertEqual(ProviderRegistration.funding_for(selected), "api_key")
+        with self.assertRaises(ProjectError):
+            binding_for(browser, replace(selected, transport_mode="chatgpt"), request)
+        with self.assertRaises(ProjectError):
+            binding_for(
+                browser,
+                replace(
+                    selected,
+                    scope=replace(scope, inference_principal="cloud_service_api_key:owner"),
+                ),
+                request,
+            )
