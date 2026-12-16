@@ -66,10 +66,16 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
     async def test_managed_native_personal_unknown_compiler_preserves_hold(self):
         await self._exercise_native_compiler(unknown=True)
 
-    async def _exercise_native_compiler(self, *, unknown: bool):
+    async def test_managed_native_first_role_then_vertex_rejection(self):
+        await self._exercise_native_compiler(unknown=False, second_failure=True)
+
+    async def _exercise_native_compiler(self, *, unknown: bool, second_failure=False):
         """Real signed-in mixed-PMT HTTP Start, with only provider I/O synthetic."""
         fixture = make_gemini_fixture()
         fixture.bounded_first_call = True
+        if second_failure:
+            fixture.selected_model = "gemini-3.6-flash"
+            fixture.selected_effort = "high"
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.google.tmp.cleanup)
@@ -169,11 +175,14 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 role_resolutions.append(identity.role)
                 if unknown:
                     self.fail("Unknown compiler must never enter role resolution")
-                if identity.role != "investigator" or identity.cycle != 1:
+                if identity.cycle != 1 or (
+                    identity.role != "investigator"
+                    and not (second_failure and identity.role == "skeptic")
+                ):
                     # Do not dispatch a second role in this bounded fixture.
                     await asyncio.Event().wait()
                 route = await resolve(identity)
-                self.assertTrue(route.native_allowance)
+                self.assertEqual(route.native_allowance, identity.role == "investigator")
                 return route
 
             return gated
@@ -219,7 +228,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         (run_id,),
                     ).fetchone()
                 )
-            self.assertEqual(registered, 0)
+            self.assertLessEqual(registered, 1 if second_failure else 0)
             return native, calls, cap, slot
 
         async def adapter(prepared, **kwargs):
@@ -347,6 +356,68 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 first_role.set()
             return result
 
+        async def vertex_failure(binding, **kwargs):
+            self.assertTrue(second_failure)
+
+            async def handler(request):
+                try:
+                    self.assertEqual(len(sends), 2)
+                    self.assertEqual(role_resolutions, ["investigator", "skeptic"])
+                    self.assertEqual(
+                        (
+                            binding.owner,
+                            binding.project,
+                            binding.connection_id,
+                            binding.family,
+                            binding.funding,
+                            binding.model,
+                            binding.effort,
+                        ),
+                        (
+                            fixture.owner,
+                            project_id,
+                            fixture.connection,
+                            "vertex",
+                            "google_project",
+                            fixture.selected_model,
+                            fixture.selected_effort,
+                        ),
+                    )
+                    self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                    wire = hashlib.sha256(request.content).hexdigest()
+                    native, calls, cap, slot = physical(binding.operation_id)
+                    self.assertEqual(cap, ("metered", 4000000000, 8, 20000000))
+                    self.assertEqual([row["state"] for row in native], ["settled", "settled"])
+                    self.assertEqual(slot[-1], 1)
+                    self.assertEqual(calls[-1]["call_id"], binding.attempt_id)
+                    self.assertEqual(calls[-1]["status"], "reserved")
+                    state = read(binding.operation_id)
+                    self.assertEqual(state["reference_compilation"]["status"], "completed")
+                    self.assertEqual(state["steps"][0]["role"], "investigator")
+                    self.assertEqual(state["steps"][0]["status"], "completed")
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT state,claim_id,wire_sha,funding FROM provider_attempts_v1 "
+                            "WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        self.assertEqual(
+                            (row["state"], row["wire_sha"], row["funding"]),
+                            ("intent", wire, "google_project"),
+                        )
+                        self.assertTrue(row["claim_id"])
+                    sends.append((binding.attempt_id, "research_skeptic", wire))
+                    return httpx2.Response(
+                        404, json={"error": {"code": 404, "status": "NOT_FOUND"}}
+                    )
+                except Exception as exc:
+                    failures.append(f"{type(exc).__name__}: {exc}")
+                    raise
+
+            return await dispatch_vertex_raw(
+                binding, **kwargs, transport=httpx2.MockTransport(handler)
+            )
+
         profile = {
             "SIGMA_REFERENCE_COMPILATION_ENABLED": "true",
             "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
@@ -371,7 +442,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 research_auxiliary_ingress, "dispatch_vertex_raw", side_effect=AssertionError
             ),
-            patch.object(research_role_ingress, "dispatch_vertex_raw", side_effect=AssertionError),
+            patch.object(
+                research_role_ingress, "dispatch_vertex_raw", side_effect=vertex_failure
+            ),
             patch.object(chat, "dispatch_vertex", side_effect=AssertionError),
             patch.object(rs, "select_method_sources", return_value=catalog),
             patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
@@ -389,7 +462,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 headers={"Origin": "http://localhost:9999"},
             ) as client:
                 prefix = "/api/ai/providers"
-                for slot, connection in (("primary", personal), ("secondary", sponsored)):
+                secondary = fixture.connection if second_failure else sponsored
+                for slot, connection in (("primary", personal), ("secondary", secondary)):
                     inventory = await client.get(prefix)
                     self.assertEqual(inventory.status_code, 200, inventory.text)
                     chosen = await client.post(
@@ -412,8 +486,16 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         json={
                             "operation_id": str(uuid4()),
                             "expected_revision": models.json()["revision"],
-                            "model_id": "gpt-6.1-sol",
-                            "thinking_id": "medium",
+                            "model_id": (
+                                fixture.selected_model
+                                if second_failure and slot == "secondary"
+                                else "gpt-6.1-sol"
+                            ),
+                            "thinking_id": (
+                                fixture.selected_effort
+                                if second_failure and slot == "secondary"
+                                else "medium"
+                            ),
                             "slot": slot,
                         },
                     )
@@ -435,13 +517,18 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     async with asyncio.timeout(30):
                         while True:
                             worker = rs._tasks.get(run_id)
-                            if worker is None or worker.done() or first_role.is_set():
+                            if (
+                                worker is None
+                                or worker.done()
+                                or (first_role.is_set() and not second_failure)
+                            ):
                                 break
                             await asyncio.sleep(0.01)
                     saved = read(run_id)
                     stage = saved["reference_compilation"]
                     self.assertFalse(failures, failures)
-                    self.assertEqual(len(sends), 1 if unknown else 2, saved.get("message"))
+                    expected_sends = 3 if second_failure else 1 if unknown else 2
+                    self.assertEqual(len(sends), expected_sends, saved.get("message"))
                     self.assertEqual(len(stage["attempts"]), 1)
                     entry = stage["attempts"][0]
                     native, calls, cap, slot = physical(run_id)
@@ -452,7 +539,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         entry["inference_observation"]["claim_id"], native[0]["claim_id"]
                     )
                     self.assertEqual(entry["inference_observation"]["wire_sha256"], sends[0][2])
-                    self.assertEqual(len(native), len(sends))
+                    self.assertEqual(len(native), len(sends) - int(second_failure))
                     self.assertEqual(len(calls), len(sends))
                     self.assertEqual(len({row["call_id"] for row in calls}), len(sends))
                     if unknown:
@@ -488,6 +575,35 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(native[0]["receipt_sha"])
                         self.assertEqual(native[1]["state"], "settled")
                         self.assertEqual(calls[1]["status"], "usage_estimated")
+                        if second_failure:
+                            self.assertEqual(role_resolutions, ["investigator", "skeptic"])
+                            self.assertEqual(len(saved["steps"]), 2)
+                            failed = saved["steps"][1]
+                            self.assertEqual(failed["role"], "skeptic")
+                            self.assertEqual(failed["status"], "interrupted")
+                            self.assertEqual(
+                                failed["failure_kind"], "admitted_attempt_not_accepted"
+                            )
+                            observed = failed["inference_observation"]
+                            self.assertEqual(observed["provider"], "vertex")
+                            self.assertEqual(observed["wire_sha256"], sends[2][2])
+                            self.assertEqual(observed["receipt_state"], "unknown")
+                            with cloud_research._transaction() as db:
+                                row = db.execute(
+                                    "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
+                                    (sends[2][0],),
+                                ).fetchone()
+                            self.assertEqual(row["state"], "unknown")
+                            self.assertEqual(row["claim_id"], observed["claim_id"])
+                            self.assertIsNone(row["charged_units"])
+                            self.assertEqual(calls[2]["status"], "unknown")
+                            self.assertEqual(calls[2]["token_reservation"], row["token_hold"])
+                            self.assertGreater(row["held_units"], 0)
+                            self.assertEqual(saved["status"], "paused")
+                            # Characterize the existing incorrect UI-source projection:
+                            # an admitted HTTP failure is labeled a context pause.
+                            self.assertEqual(saved["current_action"], "Paused · context limit")
+                            self.assertIn("Provider attempt was not accepted", saved["message"])
                 finally:
                     worker = rs._tasks.get(run_id) if run_id is not None else None
                     if worker is not None and not worker.done():
