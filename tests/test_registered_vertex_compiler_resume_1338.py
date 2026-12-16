@@ -300,8 +300,12 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             with local_model_test_cli.handoff("secondary", operation_id, True, None) as state:
                 page = await diagnostic_request("GET", "cli-diagnose", params={"state": state})
                 self.assertIn("Read previous status", page.text)
-                with patch.object(local_model_test_cli.time, "time", return_value=time.time() + 121):
-                    expired = await diagnostic_request("GET", "cli-diagnose", params={"state": state})
+                with patch.object(
+                    local_model_test_cli.time, "time", return_value=time.time() + 121
+                ):
+                    expired = await diagnostic_request(
+                        "GET", "cli-diagnose", params={"state": state}
+                    )
                     self.assertEqual(expired.status_code, 404)
 
             def complete_cli(url, **_kwargs):

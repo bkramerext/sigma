@@ -83,9 +83,7 @@ def claim(state: str) -> None:
     """Only the winning POST may perform diagnostic work."""
     pending(state)
     directory = _directory(state)
-    fd = os.open(
-        directory / "claim", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
-    )
+    fd = os.open(directory / "claim", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     os.close(fd)
     _request(state)
 
