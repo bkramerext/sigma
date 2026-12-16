@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectKeyDraft } from '../src/provider-key-draft-projection.ts';
+import { projectKeyDraft, originalKeyDraftResult } from '../src/provider-key-draft-projection.ts';
 import { openDraft, draftActions, automaticDraftAction, beginDraftAction, acceptDraftView } from '../src/provider-draft-flow.ts';
 
-// Exact safe fields emitted by C provider_key_draft._project at e196383f.
+// Exact safe fields emitted by C provider_key_draft._project at 7281f041.
 const raw = {
   draft_id: 'draft-id', revision: 'revision-1', slot: 'secondary',
   connection_id: 'direct-key-connection', operation_id: 'original-operation',
   step: 'model_selection', actions: ['choose_model', 'cancel'],
   credential_configured: true, generation_verified: false, committed: false,
-  execution_available: false, recovery: null, commit_policy: 'none', model: null, effort: null, mode: 'standard',
+  execution_available: false, recovery: null, commit_policy: 'none', publication_receipt: null, model: null, effort: null, mode: 'standard',
   maximum_reviewed_liability_usd: null,
 };
 const unavailable = {
@@ -105,4 +105,55 @@ test('recovery cannot carry a different operation or permit a new send', () => {
     {recovery: {...recovery, revision: ''}},
     {recovery: {...recovery, secret: 'unknown-field'}},
   ]) assert.throws(() => projectKeyDraft({...active, ...patch}), /provider draft/);
+});
+
+const committed = {
+  ...unavailable, step: 'committed', revision: 'draft-r3', actions: [],
+  credential_configured: false, generation_verified: true, committed: true,
+  publication_receipt: {operation_id: raw.operation_id, status: 'applied',
+    revision: 'settings-r3', connection_id: raw.connection_id},
+};
+test('committed status requires exact original applied settings receipt', () => {
+  const projection = projectKeyDraft(committed);
+  const flow = openDraft(projection.view);
+  assert.equal(flow.view.published, true);
+  assert.equal(flow.view.test, 'verified');
+  assert.equal(flow.view.step, 'complete');
+  assert.equal(projection.publication, 'applied');
+  assert.deepEqual(draftActions(flow), []);
+  assert.equal(automaticDraftAction(flow), null);
+  for (const patch of [
+    {publication_receipt: null}, {publication_receipt: undefined},
+    {publication_receipt: {...committed.publication_receipt, operation_id: 'wrong'}},
+    {publication_receipt: {...committed.publication_receipt, connection_id: 'wrong'}},
+    {publication_receipt: {...committed.publication_receipt, revision: ''}},
+    {publication_receipt: {...committed.publication_receipt, status: 'unknown'}},
+    {generation_verified: false}, {committed: false}, {execution_available: true},
+  ]) assert.throws(() => projectKeyDraft({...committed, ...patch}), /provider draft/);
+});
+test('unknown and rejected publication receipts never authorize new commit', () => {
+  const recovery = {operation_id: raw.operation_id, phase: 'test', revision: raw.revision};
+  for (const status of ['unknown', 'rejected']) {
+    const projected = projectKeyDraft({...unavailable, recovery, actions: ['cancel'],
+      publication_receipt: {operation_id: raw.operation_id, status},
+    });
+    assert.equal(projected.publication, status);
+    assert.equal(projected.view.published, false);
+    const flow = openDraft(projected.view);
+    assert.deepEqual(draftActions(flow), ['status']);
+    assert.equal(automaticDraftAction(flow), null);
+  }
+});
+test('original physical response proof is read-only, not publication authorization', () => {
+  const observed = {operation_id: raw.operation_id, status: 'model_responded',
+    physical_receipt_verified: true};
+  assert.equal(originalKeyDraftResult(observed, raw.operation_id), 'model_responded');
+  assert.equal(originalKeyDraftResult({operation_id: raw.operation_id, status: 'unknown'}, raw.operation_id), 'unknown');
+  for (const patch of [{operation_id: 'wrong'}, {physical_receipt_verified: false},
+    {physical_receipt_verified: undefined}, {commit_policy: 'automatic'}]) {
+    assert.throws(() => originalKeyDraftResult({...observed, ...patch}, raw.operation_id), /provider draft/);
+  }
+  const flow = openDraft(projectKeyDraft(unavailable).view);
+  assert.equal(automaticDraftAction(flow), null);
+  assert.equal(flow.view.published, false);
 });
