@@ -317,9 +317,9 @@ async def begin(
                 attempt.client_id = previous["client_id"]
             host = state["ext_agent_host_id"]
             if staged_generation is not None:
-                from sigma.personal_staged_auth import state_digest
+                from sigma.personal_staged_auth import personal_credential_baseline
 
-                attempt.staged_baseline = state_digest(state)
+                attempt.staged_baseline = personal_credential_baseline(state)
         attempt.server = await asyncio.start_server(
             lambda reader, writer: callback(attempt, reader, writer), "127.0.0.1", 0, limit=8192
         )
@@ -489,9 +489,9 @@ async def callback(
                         state["accounts"].get(attempt.account_id) if attempt.account_id else None
                     )
                     if attempt.staged_generation is not None:
-                        from sigma.personal_staged_auth import state_digest
+                        from sigma.personal_staged_auth import personal_credential_baseline
 
-                        if attempt.staged_baseline != state_digest(state) or any(
+                        if attempt.staged_baseline != personal_credential_baseline(state) or any(
                             account["client_id"] == client_id
                             for account in state["accounts"].values()
                         ):
