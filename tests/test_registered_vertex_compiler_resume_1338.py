@@ -42,6 +42,7 @@ from sigma.provider_admission import _receipt_digest, _receipt_from_row
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_model_test import (
     ModelTestConsent,
+    diagnose_model_test,
     budget_commitment,
     execute_model_test,
     model_test_budget,
@@ -220,6 +221,23 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         ):
             if private:
                 self.assertNotIn(private, preview.text)
+
+        diagnosis = await diagnose_model_test(
+            registration, browser, "secondary", str(uuid4())
+        )
+        self.assertEqual(diagnosis["model"], selected.model)
+        self.assertEqual(diagnosis["effort"], "high")
+        self.assertEqual(diagnosis["project_access"]["iam"], "verified")
+        self.assertEqual(diagnosis["status"], "cost_bound_unavailable")
+        self.assertFalse(diagnosis["generation_verified"])
+        self.assertFalse(diagnosis["execution_available"])
+        for private in (
+            selected.scope.billing_project,
+            selected.scope.inference_principal,
+            browser.owner,
+            selected.connection_id,
+        ):
+            self.assertNotIn(private, json.dumps(diagnosis))
 
         def execute_body(preview_data):
             keys = (

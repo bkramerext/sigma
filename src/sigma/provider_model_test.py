@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from html import escape
+from urllib.parse import urlencode
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
@@ -15,10 +17,10 @@ from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma import cloud_auth, cloud_research, gemini_connection
+from sigma import cloud_auth, cloud_research, gemini_connection, local_model_test_cli
 from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
 from sigma.projects import ProjectError
 from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
@@ -1031,6 +1033,73 @@ async def _execute_consent(
     )
 
 
+async def diagnose_model_test(
+    registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
+) -> dict:
+    """Verify exact saved scope and live IAM metadata, never generate or reserve."""
+    selected = await _explicit_selection(registration, browser, slot)
+    budget = model_test_budget(selected)
+    principal = cloud_auth.resolve_session(browser.proof)
+    if principal is None:
+        raise ProjectError("Verified diagnostic identity unavailable.")
+    async with gemini_connection.service_for_verified_principal(
+        principal, browser_binding=browser.proof
+    ) as service:
+        access = await service.access(selected.connection_id)
+        if (
+            access.connection_id,
+            access.account_subject,
+            access.project_id,
+            access.location,
+            access.credential_generation,
+        ) != (
+            selected.connection_id,
+            selected.scope.inference_principal,
+            selected.scope.billing_project,
+            selected.scope.location,
+            selected.scope.authorization_generation,
+        ):
+            raise ProjectError("Diagnostic model scope changed.")
+        try:
+            validation = await service._validate_project(access.access_token, access.project_id)
+        except gemini_connection.GeminiConnectionError as exc:
+            validation = {
+                "iam": "denied" if exc.code == "project_denied" else "unverified",
+                "vertex_api": "disabled" if exc.code == "vertex_disabled" else "unknown",
+                "billing": "disabled" if exc.code == "billing_disabled" else "unknown",
+            }
+        with (
+            service.dispatch_fence(access),
+            role_fence(browser),
+            selected.dispatch_fence(registration.store, browser.owner),
+        ):
+            if selected.catalog_current is None or not selected.catalog_current():
+                raise ProjectError("Diagnostic model catalog changed.")
+    return {
+        "status": (
+            "cost_bound_unavailable"
+            if budget.cost_limit is None or budget.cost_limit > MAX_TEST_COST
+            else "dispatch_disabled"
+        ),
+        "operation_id": operation_id,
+        "slot": slot,
+        "provider": "gemini",
+        "model": selected.model,
+        "effort": selected.effort,
+        "region": selected.scope.location,
+        "funding": "google_project",
+        "project_access": {
+            key: validation[key] for key in ("iam", "vertex_api", "billing")
+        },
+        "generation_verified": False,
+        "physical_receipt_verified": False,
+        "execution_available": False,
+        "maximum_reviewed_liability_usd": str(budget.cost_limit),
+        "maximum_test_liability_usd": str(MAX_TEST_COST),
+        "original_status": "not_dispatched",
+    }
+
+
 def model_test_router(registration: ProviderRegistration) -> APIRouter:
     """Authenticated preview, explicit one-shot execution and original status."""
     router = APIRouter(prefix="/api/ai/providers/model-test")
@@ -1099,6 +1168,85 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                     {"status": "execution_unavailable"}, status_code=409, headers=headers
                 )
         return JSONResponse(result, headers=headers)
+
+
+    def cli_handoff(request: Request, state: str):
+        cfg = cloud_auth.config()
+        if (
+            not cfg.enabled
+            or not cfg.local
+            or request.client is None
+            or request.client.host not in {"127.0.0.1", "::1", "localhost"}
+        ):
+            raise HTTPException(404, "Local diagnostic unavailable.")
+        browser = browser_for(request)
+        data = local_model_test_cli.pending(state)
+        if data["window"] != cloud_auth._window_id(request):
+            raise ProjectError("Diagnostic window changed.")
+        confirmation = semantic_digest((state, browser.owner, browser.generation))
+        return browser, data, confirmation
+
+    cli_headers = {
+        **headers,
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": (
+            "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        ),
+    }
+
+    @router.get("/cli-diagnose")
+    def cli_confirm(request: Request, state: str):
+        try:
+            _browser, data, confirmation = cli_handoff(request, state)
+            principal = cloud_auth.current_principal()
+            if principal is None:
+                raise ProjectError("Verified diagnostic identity unavailable.")
+            params = {"state": state, "confirmation": confirmation}
+            if data["window"] is not None:
+                params["sigma_window"] = data["window"]
+            action = escape("?" + urlencode(params), quote=True)
+            account = escape(principal.email)
+            slot = escape(data["slot"])
+        except (ProjectError, OSError, ValueError, KeyError, TypeError):
+            raise HTTPException(404, "Local diagnostic unavailable.") from None
+        return HTMLResponse(
+            "<!doctype html><meta charset='utf-8'><title>SIGMA model diagnosis</title>"
+            f"<h1>Confirm SIGMA account</h1><p>Signed in as {account}.</p>"
+            f"<p>Diagnose the saved {slot} model. No model generation or charge.</p>"
+            f"<form method='post' action='{action}'><button>Diagnose</button></form>",
+            headers=cli_headers,
+        )
+
+    @router.post("/cli-diagnose")
+    async def cli_diagnose(request: Request, state: str, confirmation: str):
+        try:
+            browser, data, expected = cli_handoff(request, state)
+            if confirmation != expected:
+                raise ProjectError("Diagnostic confirmation changed.")
+            if data["status_only"]:
+                result = model_test_status(browser, data["operation_id"])
+                if result["slot"] != data["slot"]:
+                    raise ProjectError("Original diagnostic slot changed.")
+                result = {**result, "operation_id": data["operation_id"]}
+            else:
+                result = await diagnose_model_test(
+                    registration, browser, data["slot"], data["operation_id"]
+                )
+            local_model_test_cli.publish(state, result)
+        except (
+            ProjectError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            gemini_connection.GeminiConnectionError,
+        ):
+            raise HTTPException(404, "Local diagnostic unavailable.") from None
+        return HTMLResponse(
+            "<!doctype html><meta charset='utf-8'><title>SIGMA model diagnosis</title>"
+            "<p>Diagnostic complete. Return to your terminal.</p>",
+            headers=cli_headers,
+        )
 
     @router.get("/status/{operation_id}")
     def status(request: Request, operation_id: str):
