@@ -275,6 +275,25 @@ class RegisteredKeyHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(current["effective_connection_id"])
             self.assertEqual(current["secondary"]["effective_connection_id"], self.sponsor_id)
 
+    async def test_unavailable_sponsored_primary_does_not_promote_direct_key(self):
+        await self.select(self.sponsor_id, "primary")
+        await self.model(self.sponsor_id, "primary")
+        initial = await self.inventory()
+        enrolled = await self.configure(_KEY, initial["revision"], "0")
+        self.assertEqual(enrolled.status_code, 200, enrolled.text)
+        await self.select(self.direct_id, "secondary")
+        await self.model(self.direct_id, "secondary")
+        saved = await self.inventory()
+        self.assertEqual(saved["effective_connection_id"], self.sponsor_id)
+        self.assertEqual(saved["secondary"]["effective_connection_id"], self.direct_id)
+        with patch.dict(os.environ, {"SIGMA_CLOUD_OPENAI_API_KEY": ""}):
+            for _ in range(2):
+                current = await self.inventory()
+                self.assertEqual(current["revision"], saved["revision"])
+                self.assertEqual(current["requested_connection_id"], self.sponsor_id)
+                self.assertIsNone(current["effective_connection_id"])
+                self.assertEqual(current["secondary"]["effective_connection_id"], self.direct_id)
+
     async def test_forced_sponsored_rejects_configuration(self):
         before = await self.inventory()
         with patch.dict(os.environ, {"SIGMA_LOCAL_SPONSORED_TEST_MODE": "1"}):
