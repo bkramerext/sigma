@@ -360,6 +360,7 @@ test('model test outcome is success only for verified original HTTP 200 exact re
     const failure = modelTestOutcome({...status, status: 'unknown_held', physical_receipt_verified: false, http_status});
     assert.equal(failure.succeeded, false);
     assert.match(failure.message, new RegExp(String(http_status)));
+    assert.match(failure.message, /Click Test model to check the original result; no new model request will be sent/);
   }
   for (const state of ['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'response_not_accepted', 'incomplete', 'unknown_held']) {
     assert.equal(modelTestOutcome({...status, status: state}).succeeded, false);

@@ -381,6 +381,7 @@ def main():
             expect(toast).to_contain_text("configured Google Cloud project (404)")
             expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
             assert len(execute_ids) == 3 and len(set(execute_ids)) == 3
+            expect(toast).to_contain_text("no new model request will be sent")
             test_model.click()
             expect(toast).to_contain_text("configured Google Cloud project (404)")
             expect(test_model).to_be_enabled()

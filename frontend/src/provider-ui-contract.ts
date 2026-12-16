@@ -256,10 +256,13 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
   else if (status.http_status === 403) message = 'Gemini denied access to the configured Google Cloud project (403).';
   else if (status.http_status === 404) message = 'The saved Gemini model is not available to the configured Google Cloud project (404).';
   else if (status.http_status === 429) message = 'Gemini rejected the test because of a rate or quota limit (429).';
-  else if (status.status === 'unknown_held') message = 'The model test timed out or its outcome is unknown. Do not retry.';
+  else if (status.status === 'unknown_held') message = 'The model test timed out or its outcome is unknown.';
   else if (status.status === 'dispatch_disabled') message = 'Model test unavailable: no model request was sent.';
   else if (status.status === 'incomplete') message = 'The model did not finish the test response.';
   else if (status.status === 'response_not_accepted') message = 'The model returned an unexpected test response.';
   else message = 'The original model response could not be verified. Do not retry.';
+  if (status.status === 'unknown_held') {
+    message += ' Click Test model to check the original result; no new model request will be sent.';
+  }
   return { succeeded: false, message };
 }
