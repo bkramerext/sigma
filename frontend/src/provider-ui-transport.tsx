@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
@@ -153,7 +153,21 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       }
     });
   }
-  return { pending, reconcile, execute };
+  // Separate diagnostic journal: no credentials, PMT or commitment stored.
+  // Reopening or retrying a preview/status read reuses the original slot UUID.
+  function modelTestId(slot: PMTSlot, create: boolean): string | null {
+    const storageKey = 'sigma.model-test.' + epoch + '.' + slot;
+    const existing = window.sessionStorage.getItem(storageKey);
+    if (existing) {
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(existing)) throw new OperationUnresolved();
+      return existing;
+    }
+    if (!create) return null;
+    const id = crypto.randomUUID();
+    window.sessionStorage.setItem(storageKey, id);
+    return id;
+  }
+  return { pending, reconcile, execute, modelTestId };
 }
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
@@ -166,6 +180,17 @@ return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
+  async modelTestPreview(slot, signal) {
+    const id = journal.modelTestId(slot, true);
+    if (!id) throw new OperationUnresolved();
+    const query = new URLSearchParams({ slot, operation_id: id });
+    return modelTestPreviewValue(await request('providers/model-test/preview?' + query, signal, 'POST'), slot, id);
+  },
+  async modelTestStatus(slot, signal) {
+    const id = journal.modelTestId(slot, false);
+    if (!id) return null;
+    return modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(id), signal), slot);
+  },
   async select(connectionId, revision, signal, enabled = true, slot = 'primary') {
     await journal.execute('providers', 'providers/select', {
       connection_id: connectionId, expected_revision: revision, ...slotBody(slot), ...(enabled ? {} : { model_selection_enabled: false }),
