@@ -2075,7 +2075,6 @@ def _transcript_state_version(
     return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
 
 
-
 def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) -> dict[str, Any]:
     """Inspect one original registered Vertex unknown receipt, never authorize replay.
 
@@ -2133,9 +2132,7 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
                 or record.get("inference_admission_version") != VERSION
             ):
                 raise deny()
-            candidates = [
-                step for step in record["steps"] if step.get("status") == "interrupted"
-            ]
+            candidates = [step for step in record["steps"] if step.get("status") == "interrupted"]
             if len(candidates) != 1:
                 raise deny()
             step = candidates[0]
@@ -2218,11 +2215,14 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
                     "native_session_attempts_v1",
                     "admitted_research_auxiliary_intents_v1",
                 ):
-                    if db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-                    ).fetchone() and db.execute(
-                        f"SELECT 1 FROM {table} WHERE attempt_id=?", (attempt_id,)
-                    ).fetchone():
+                    if (
+                        db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                        ).fetchone()
+                        and db.execute(
+                            f"SELECT 1 FROM {table} WHERE attempt_id=?", (attempt_id,)
+                        ).fetchone()
+                    ):
                         raise deny()
                 row = db.execute(
                     "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
@@ -2335,7 +2335,10 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
                     or any(
                         row[field] is not None
                         for field in (
-                            "charged_units", "observed_input", "observed_output", "receipt_digest"
+                            "charged_units",
+                            "observed_input",
+                            "observed_output",
+                            "receipt_digest",
                         )
                     )
                     or call is None

@@ -618,7 +618,6 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         worker.cancel()
                         await asyncio.gather(worker, return_exceptions=True)
 
-
     async def _assert_original_interrupted_attempt(
         self, client, endpoint, run_id, path, saved, physical, read
     ):
@@ -652,7 +651,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, status_code, response.text)
             if expected_body is not None:
                 self.assertEqual(response.json(), expected_body)
-                self.assertEqual(response.headers["cache-control"], "private, no-store")
+                # Authenticated middleware normalizes the response to no-store.
+                self.assertEqual(response.headers["cache-control"], "no-store")
                 self.assertEqual(response.headers["x-content-type-options"], "nosniff")
             else:
                 self.assertEqual(
@@ -721,9 +721,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 )
 
         with cloud_research._transaction() as db:
-            db.execute(
-                "DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
-            )
+            db.execute("DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,))
         try:
             await check(200, {**expected, "http_status": None})
         finally:
