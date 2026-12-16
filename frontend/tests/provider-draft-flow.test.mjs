@@ -6,7 +6,7 @@ import {
 } from '../src/provider-draft-flow.ts';
 
 const base = { id: 'draft-one', revision: 'r1', slot: 'secondary',
-  step: 'provider', allowed: ['choose', 'back'], test: 'not_tested', published: false, recovery: null, expired: false };
+  step: 'provider', allowed: ['choose', 'back'], test: 'not_tested', published: false, recovery: null, expired: false, commitPolicy: 'none' };
 const projection = (step, patch = {}) => ({ ...base, step, ...patch });
 const advance = (flow, action, view) => {
   const started = beginDraftAction(flow, action);
@@ -68,7 +68,7 @@ test('ambiguous original send can only reconcile that operation, never resend', 
   const retry = retryDraftAction(failed);
   assert.equal(retry.pending.action, 'status');
   assert.equal(retry.pending.original, 'original-operation');
-  const wrong = projection('commit', {test: 'verified', original: 'different-operation', allowed: ['commit']});
+  const wrong = projection('commit', {test: 'verified', original: 'different-operation', allowed: ['commit'], commitPolicy: 'automatic'});
   const rejected = acceptDraftView(retry, retry.pending, wrong);
   assert.equal(rejected.pending, undefined);
   assert.deepEqual(draftActions(rejected), ['status']);
@@ -84,7 +84,7 @@ test('definitively unsubmitted test can be retried, unavailable cannot', () => {
   const failed = failDraftAction(sending, sending.pending, 'No request sent', 'not_sent');
   assert.equal(retryDraftAction(failed).pending.action, 'test');
   const unavailable = openDraft(projection('test', {
-    test: 'unavailable', original: 'blocked', allowed: ['test', 'commit', 'back'],
+    test: 'unavailable', original: 'blocked', allowed: ['test', 'back'],
   }));
   assert.deepEqual(draftActions(unavailable), ['back']);
   const noOriginal = openDraft(projection('test', {allowed: ['test']}));
@@ -94,7 +94,7 @@ test('definitively unsubmitted test can be retried, unavailable cannot', () => {
 test('metadata and wrong receipt cannot invent physical success or publish', () => {
   const reading = beginDraftAction(openDraft(projection('catalog', {allowed: ['verify']})), 'verify');
   const fake = acceptDraftView(reading, reading.pending, projection('commit', {
-    test: 'verified', original: 'fake', allowed: ['commit'],
+    test: 'verified', original: 'fake', allowed: ['commit'], commitPolicy: 'automatic',
   }));
   assert.equal(fake.pending, undefined);
   assert.equal(fake.needsRefresh, true);
@@ -104,7 +104,7 @@ test('metadata and wrong receipt cannot invent physical success or publish', () 
   assert.equal(premature.pending, undefined);
   const sending = beginDraftAction(ready(), 'test');
   const wrong = acceptDraftView(sending, sending.pending, projection('commit', {
-    test: 'verified', original: 'wrong', allowed: ['commit'],
+    test: 'verified', original: 'wrong', allowed: ['commit'], commitPolicy: 'automatic',
   }));
   assert.equal(wrong.pending, undefined);
   assert.deepEqual(draftActions(wrong), ['status']);
@@ -113,7 +113,7 @@ test('metadata and wrong receipt cannot invent physical success or publish', () 
 test('only verified exact test may advance to automatic atomic commit', () => {
   const sending = beginDraftAction(ready(), 'test');
   const proven = acceptDraftView(sending, sending.pending, projection('commit', {
-    revision: 'r2', allowed: ['commit', 'status', 'back'], test: 'verified', original: 'original-operation',
+    revision: 'r2', allowed: ['commit', 'status', 'back'], commitPolicy: 'automatic', test: 'verified', original: 'original-operation',
   }));
   assert.equal(proven.view.published, false);
   assert.equal(automaticDraftAction(proven), 'commit');
@@ -131,7 +131,7 @@ test('only verified exact test may advance to automatic atomic commit', () => {
 test('Back clears proof; closing fences late results and retains unresolved receipt', () => {
   const sending = beginDraftAction(ready(), 'test');
   const proven = acceptDraftView(sending, sending.pending, projection('commit', {
-    test: 'verified', original: 'original-operation', allowed: ['commit', 'back'],
+    test: 'verified', original: 'original-operation', allowed: ['commit', 'back'], commitPolicy: 'automatic',
   }));
   const back = advance(proven, 'back', projection('thinking', {revision: 'r2'}));
   assert.equal(back.view.original, undefined);
@@ -153,7 +153,7 @@ test('authoritative reopen after reload recovers an original operation even on e
   assert.equal(status.pending.revision, 'r1');
   assert.equal(status.pending.original, recovery.original);
   const settled = acceptDraftView(status, status.pending, projection('commit', {
-    revision: 'r3', original: recovery.original, test: 'verified', expired: true, allowed: ['commit'],
+    revision: 'r3', original: recovery.original, test: 'verified', expired: true, allowed: [],
   }));
   assert.equal(settled.recover, undefined);
   assert.equal(automaticDraftAction(settled), null);
@@ -163,7 +163,7 @@ test('authoritative reopen after reload recovers an original operation even on e
 test('authoritative reopen after uncertain publication requires original receipt', () => {
   const recovery = {action: 'commit', original: 'original-operation', revision: 'r2'};
   const resumed = openDraft(projection('commit', {
-    revision: 'r3', test: 'verified', original: recovery.original, recovery, allowed: ['commit'],
+    revision: 'r3', test: 'verified', original: recovery.original, recovery, allowed: ['status'],
   }));
   assert.equal(automaticDraftAction(resumed), null);
   const status = beginDraftAction(resumed, 'status');
@@ -179,7 +179,7 @@ test('reopening cannot accept an old callback with the same revision and serial'
   const second = beginDraftAction(ready(), 'test');
   assert.equal(first.pending.serial, second.pending.serial);
   const result = projection('commit', {
-    revision: 'r2', test: 'verified', original: 'original-operation', allowed: ['commit'],
+    revision: 'r2', test: 'verified', original: 'original-operation', allowed: ['commit'], commitPolicy: 'automatic',
   });
   assert.equal(acceptDraftView(second, first.pending, result), second);
   const current = acceptDraftView(second, second.pending, result);
@@ -215,7 +215,7 @@ test('status may establish definitive no-send, but transport errors cannot clear
 test('failed publication cannot auto-replay when the toast is dismissed', () => {
   const sending = beginDraftAction(ready(), 'test');
   const proven = acceptDraftView(sending, sending.pending, projection('commit', {
-    test: 'verified', original: 'original-operation', allowed: ['commit', 'status'],
+    test: 'verified', original: 'original-operation', allowed: ['commit', 'status'], commitPolicy: 'automatic',
   }));
   const committing = beginDraftAction(proven, 'commit');
   const failed = failDraftAction(committing, committing.pending, 'Commit not sent', 'not_sent');
@@ -223,8 +223,41 @@ test('failed publication cannot auto-replay when the toast is dismissed', () => 
   assert.equal(retryDraftAction(failed).pending.action, 'commit');
   const uncertain = failDraftAction(committing, committing.pending, 'Commit unknown');
   const status = retryDraftAction(uncertain);
-  const notPublished = acceptDraftView(status, status.pending, proven.view);
+  const notPublished = acceptDraftView(status, status.pending, {...proven.view, commitPolicy: 'retry_only'});
   assert.equal(notPublished.recover, undefined);
   assert.equal(automaticDraftAction(dismissDraftError(notPublished)), null);
   assert.equal(retryDraftAction(notPublished).pending.action, 'commit');
+});
+
+test('reopened rejected publication is explicit retry only, even after dismissal', () => {
+  const rejected = projection('commit', {
+    revision: 'r3', test: 'verified', original: 'original-operation',
+    commitPolicy: 'retry_only', allowed: ['commit', 'back'],
+  });
+  const reopened = openDraft(rejected);
+  assert.equal(automaticDraftAction(reopened), null);
+  assert.equal(reopened.error.retry, 'commit');
+  assert.equal(automaticDraftAction(dismissDraftError(reopened)), null);
+  assert.equal(retryDraftAction(reopened).pending.action, 'commit');
+  assert.equal(automaticDraftAction(openDraft(rejected)), null);
+  const blocked = openDraft({...rejected, commitPolicy: 'none', allowed: ['back']});
+  assert.equal(automaticDraftAction(blocked), null);
+  assert.equal(beginDraftAction(blocked, 'commit'), blocked);
+  const malformed = openDraft({...rejected, commitPolicy: undefined});
+  assert.equal(malformed.needsRefresh, true);
+  assert.deepEqual(draftActions(malformed), []);
+});
+
+test('uncertain publication cannot be reclassified as automatic by original status', () => {
+  const verified = projection('commit', {
+    test: 'verified', original: 'original-operation', allowed: ['commit'],
+    commitPolicy: 'automatic',
+  });
+  const committing = beginDraftAction(openDraft(verified), 'commit');
+  const unknown = failDraftAction(committing, committing.pending, 'Unknown publication');
+  const status = retryDraftAction(unknown);
+  const rejected = acceptDraftView(status, status.pending, verified);
+  assert.equal(rejected.pending, undefined);
+  assert.deepEqual(draftActions(rejected), ['status']);
+  assert.equal(automaticDraftAction(rejected), null);
 });
