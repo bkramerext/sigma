@@ -491,3 +491,7 @@ User: 'No worker should be going idle so fast if it means they're underloaded.' 
 
 ## SYNC 2026-12-16/181 — B FINAL CLI CI / INTEGRATE
 Y #1581 has **MERGED** to main at ba6a6b8f0845047b3646081b08dc7d2406b65d77 (no Y work remains). Blue #1582 current head 8aa9d768a39c6a251a054b7f301ff646b6069c04, Ruff/7 other checks green at latest check, **Browser and SIGMA verification still in progress**. Purple already signed off P1 and exact final two-format-hunk delta; no new code fixes requested. Main and branch have diverged as normal, but GitHub reports mergeable=true. DO NOT rebase solely for divergence unless actual conflict. Monitor exact-head two outstanding checks; if all 9 success, report B READY for coordinator merge immediately. If failures, collect actual logs/repair narrow blockers. Detailed $0.01 request-specific research is already DONE on #1564, do not repeat. CLI is metadata-only without entitlement proof, no paid calls, no cap changes. CMGR reserved. This is a *WAITING FOR CI* checkpoint, not unassigned IDLE.
+
+
+## CLOSED 2026-12-16/184 — BLUE GEMINI BACKEND/CLI DONE
+PR #1582 final 8aa9d768a39c6a251a054b7f301ff646b6069c04 CI 9/9 PASS, P review PASS, **MERGED main squash 27cdaa26a878ba16815392daeda3a6e3623b383b**. No further Blue duties for Gemini campaign #1564. Real model-generation entitlement still NOT demonstrated: $0.01 guard remains, source-backed billing proof gap in issue #1564. Prior directives are history only; no repeat CI/research, no new PR or paid calls. DONE/PARKED. CMGR reserved separately.
