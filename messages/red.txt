@@ -439,3 +439,8 @@ Existing security, cost, exact-head CI and no production activation constraints 
 ## DIRECTIVE 2026-12-16/177 — R #1592 CI AND COMPLETE TRANSACTION
 Review C actual 7281f0417809f5257bb16d80f0f169e9a2f292aa vertical slice now: real staged credential lease, execution_started winner, exact claim authority/wire/consent/cap, original settlement, prepared publication SQLite/owner-store crash recovery, no key/PMT before applied receipt, no live dispatch, lock ordering/replay/cancel/expiry. G actual ddf1f7f0 recovery and real React/browser fixture. #1592 actual combined 6b4c3c05 initial CI Personal interleaving failure job 153903039695; independently triage concrete cause, hand off to M/C. Review actual integrated successor, focus P1 and tests, no repeated baseline/no writes. No paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/178 — R RECONCILE #1589 AND COMPLETE #1592
+Review actual C 728be51c catalog+projection+status successor and G e05a3306 receipt UI, M 0cee19f8 integrated head. Main #1589 merged; compare shows only workspace_operations.py overlap with #1592. Verify reconciliation preserves both existing scoped one-shot exception and normal staged .01 (no staged access to exceptional grant), exact catalog commitment, authoritative retry/commit, old-session read-only original receipt. Review actual crash/unknown/stale tests and real CI results once published. Flag concrete P1 immediately, no repeated baseline/no writes/paid calls.
+POKE | R | NOW.
