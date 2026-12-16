@@ -220,12 +220,34 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
                 self.browser, self.store, job, self.cache, self.rows, transport=transport
             )
         self.assertEqual(len(requests), 1)
+        ready = await provider_key_draft.update_key_draft(
+            self.browser, self.store, self.draft["draft_id"]
+        )
+        self.assertEqual(ready["commit_policy"], "automatic")
+        self.assertEqual(ready["step"], "commit_ready")
+        self.assertTrue(ready["generation_verified"])
+        self.assertFalse(ready["committed"])
+        # Crash after durable prepare, before settings CAS. Recovery must
+        # retain the committed key/PMT and suppress automatic publication.
+        with patch.object(self.store, "mutate", side_effect=RuntimeError("fixture crash")):
+            with self.assertRaises(RuntimeError):
+                await provider_draft_publication.publish_verified_draft(
+                    self.browser, self.store, self.draft["draft_id"],
+                    revision=self.draft["revision"], operation_id=job.operation.operation_id,
+                )
+        recovered = await provider_key_draft.update_key_draft(
+            self.browser, self.store, self.draft["draft_id"]
+        )
+        self.assertEqual(recovered["commit_policy"], "retry_only")
+        self.assertFalse(recovered["committed"])
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
         receipt = await provider_draft_publication.publish_verified_draft(
             self.browser,
             self.store,
             self.draft["draft_id"],
             revision=self.draft["revision"],
             operation_id=job.operation.operation_id,
+            retry=True,
         )
         self.assertEqual(receipt["status"], "applied")
         self.assertEqual(
@@ -275,3 +297,28 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             provider_draft_ledger.original_draft_status(self.browser, job.operation.operation_id),
             {"operation_id": job.operation.operation_id, "status": "unknown"},
         )
+
+    async def test_unknown_transport_retains_original_hold(self):
+        job = await self.reserve()
+        sends = []
+
+        def timeout(request):
+            sends.append(request)
+            raise httpx.ReadTimeout("fixture", request=request)
+
+        with self.assertRaises(httpx.ReadTimeout):
+            await provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser, self.store, job, self.cache, self.rows,
+                transport=httpx.MockTransport(timeout),
+            )
+        status = provider_draft_ledger.original_draft_status(
+            self.browser, job.operation.operation_id
+        )
+        self.assertEqual(status["status"], "unknown_held")
+        self.assertEqual(len(sends), 1)
+        with self.assertRaises(ProjectError):
+            await provider_draft_publication.publish_verified_draft(
+                self.browser, self.store, self.draft["draft_id"],
+                revision=self.draft["revision"], operation_id=job.operation.operation_id,
+            )
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
