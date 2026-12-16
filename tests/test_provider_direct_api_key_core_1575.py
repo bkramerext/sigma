@@ -10,6 +10,7 @@ from sigma.provider_registration import ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, binding_for
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope, ConnectionOption, inventory_dto, resolve_selection
+from sigma.provider_workspace_operations import _physical_kind, _selection
 
 
 class DirectAPIKeyCore(unittest.TestCase):
@@ -103,3 +104,87 @@ class DirectAPIKeyCore(unittest.TestCase):
                 ),
                 request,
             )
+
+    def test_workspace_marker_preserves_physical_payer(self):
+        scope = CatalogScope(
+            "owner",
+            "key",
+            "openai",
+            "cloud_personal_api_key:owner",
+            None,
+            None,
+            "generation",
+            "catalog",
+        )
+        key = SelectedProvider(
+            "key",
+            "chatgpt",
+            "openai",
+            "gpt-6.1-sol",
+            "medium",
+            scope,
+            transport_mode="api_key",
+        )
+        account = replace(
+            key,
+            connection_id="account",
+            scope=replace(
+                scope,
+                connection_id="account",
+                inference_principal="cloud_personal_chatgpt:owner:account",
+            ),
+            transport_mode="chatgpt",
+        )
+        sponsored = replace(
+            key,
+            connection_id="sponsor",
+            kind="chatgpt_sponsored",
+            scope=replace(
+                scope,
+                connection_id="sponsor",
+                inference_principal="cloud_service_api_key:owner",
+            ),
+        )
+        browser = BrowserAuthority("owner", "session-generation", "fixture-proof")
+        request = AttemptRequest(
+            "project", "path", "job", "operation", 1, 100000, Decimal(1), "metered"
+        )
+        for selected, kind, funding in (
+            (key, "api_key", "api_key"),
+            (account, "chatgpt", "personal"),
+            (sponsored, "chatgpt_sponsored", "sponsored"),
+        ):
+            with self.subTest(kind=kind):
+                marker = _selection(selected)
+                binding = binding_for(browser, selected, request)
+                self.assertEqual(_physical_kind(selected), kind)
+                self.assertEqual(ProviderRegistration.funding_for(selected), funding)
+                self.assertEqual(binding.funding, funding)
+                for field in (
+                    "connection_id",
+                    "family",
+                    "kind",
+                    "model",
+                    "effort",
+                    "inference_principal",
+                    "billing_project",
+                    "location",
+                    "authorization_generation",
+                ):
+                    self.assertEqual(marker[field], getattr(binding, field))
+        self.assertEqual(
+            _selection(account),
+            {
+                "connection_id": "account",
+                "family": "openai",
+                "kind": "chatgpt",
+                "model": account.model,
+                "effort": account.effort,
+                "selection_revision": account.selection_revision,
+                "preference_revision": account.preference_revision,
+                "inference_principal": account.scope.inference_principal,
+                "billing_project": None,
+                "location": None,
+                "authorization_generation": scope.authorization_generation,
+            },
+        )

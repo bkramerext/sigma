@@ -163,7 +163,7 @@ export async function checkProviderSetup(
   const connection = expected.connections.find(row => row.connection_id === id);
   if (!connection) throw new Error('Saved connection unavailable.');
   const effective = slot === 'secondary' ? expected.secondary?.effective_connection_id : expected.effective_connection_id;
-  const payer = connection.provider === 'gemini' ? 'Google Cloud project' : connection.provider === 'chatgpt_sponsored' ? 'Sponsored allowance' : 'Personal allowance';
+  const payer = connection.provider === 'gemini' ? 'Google Cloud project' : connection.provider === 'chatgpt_sponsored' ? 'Sponsored allowance' : connectionMethod(connection) === 'api_key' ? 'User-funded OpenAI API' : 'Personal allowance';
   const unavailable = { provider: providerLabels[connection.provider], payer, model: 'Unavailable', effort: 'Unavailable', mode: 'Unavailable',
     available: false, generationPreviouslyVerified: false, cutoffWarning: false };
   if (connection.availability !== 'available' || effective !== id) return unavailable;

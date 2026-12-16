@@ -35,6 +35,7 @@ class RegisteredApiKeyTest(IsolatedAsyncioTestCase):
             with (
                 patch.object(provider_api_key, "_workspace", side_effect=workspace),
                 patch.object(provider_api_key, "role_fence", return_value=nullcontext()),
+                patch.object(provider_api_key, "_require_configuration_allowed"),
                 patch.object(
                     ai_store, "personal_directory_for_subject", side_effect=lambda s: root / s
                 ),

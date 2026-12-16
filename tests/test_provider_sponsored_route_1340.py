@@ -1159,13 +1159,6 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.store = self.registration.store
         self.snapshot = self.registration.snapshot_fence(self.browser)
         key = "fixture-user-direct-key-not-a-real-secret"
-        cache_key = hashlib.sha256(("api_key" + key).encode()).hexdigest()
-        cached = openai_connection._CredentialState(
-            result={"status": "connected", "checked_at": "fixture", "ttl_seconds": 300},
-            checked_at=time.monotonic(),
-            known={"gpt-6.1-sol"},
-            last_verified_at=time.monotonic(),
-        )
         workspace = cloud_workspaces.current()
         assert workspace is not None
         direct_id = opaque_connection_id(
@@ -1175,6 +1168,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(self.registration.router())
         prefix = "/api/ai/providers"
+
         async def discover(token, mode):
             self.assertEqual((token, mode), (key, "api_key"))
             return openai_connection._CatalogResult(
@@ -1183,7 +1177,6 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             )
 
         with (
-            patch.dict(openai_connection._credential_states, {cache_key: cached}),
             patch.object(openai_connection, "_check", side_effect=discover),
             patch.object(cloud_auth, "_raw_session", return_value=self.raw),
         ):
@@ -1210,9 +1203,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(inventory.status_code, 200, inventory.text)
                 dto = inventory.json()
                 self.assertNotIn(key, inventory.text)
-                self.assertEqual(
-                    dto["effective_connection_id"], prior["effective_connection_id"]
-                )
+                self.assertEqual(dto["effective_connection_id"], prior["effective_connection_id"])
                 direct = next(c for c in dto["connections"] if c["connection_id"] == direct_id)
                 self.assertEqual(direct["provider"], "chatgpt")
                 self.assertEqual(direct["connection_method"], "api_key")
@@ -1305,7 +1296,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             settled = await new_route()
-            self.assertEqual((settled.binding.kind, settled.binding.funding), ("api_key", "api_key"))
+            self.assertEqual(
+                (settled.binding.kind, settled.binding.funding), ("api_key", "api_key")
+            )
             self.assertEqual(settled.binding.connection_id, direct_id)
             response = await dispatch_openai(
                 prepared(settled),

@@ -14,7 +14,7 @@ from uuid import uuid4
 from sigma import ai_store, cloud_auth, cloud_workspaces
 from sigma.openai_connection import AuthContext
 from sigma.projects import ProjectError
-from sigma.provider_lifecycle import BrowserAuthority, role_fence
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, role_fence
 from sigma.provider_settings import ProviderSettings
 
 _RECORD = "registered_api_key"
@@ -105,12 +105,24 @@ async def credential_fence(browser: BrowserAuthority) -> AsyncIterator[ApiKeyCre
         raise denial
 
 
+def _require_configuration_allowed(live: FencedRole) -> None:
+    # Match inventory's forced-Sponsored restriction under the live role lock.
+    # This is local only, as checked by _workspace, and does not query a provider.
+    cfg = cloud_auth.config()
+    principal = live.principal
+    if cloud_auth._local_sponsored_test_mode(cfg) and cloud_auth._sponsorship_eligibility_in_db(
+        live.database, cfg, principal.subject, principal.email, principal.role
+    ):
+        raise ProjectError("Direct API-key configuration is unavailable.")
+
+
 async def key_status(browser: BrowserAuthority) -> dict:
     """Safe configuration metadata only, never the key or an entitlement claim."""
     _workspace(browser)
     path = ai_store.personal_directory_for_subject(browser.owner)
     async with ai_store.transaction_at(path) as state:
-        with role_fence(browser):
+        with role_fence(browser) as live:
+            _require_configuration_allowed(live)
             token, revision = _record(state)
             return {"configured": token is not None, "revision": revision}
 
@@ -137,9 +149,10 @@ async def configure_key(
     async with ai_store.transaction_at(path) as state:
         try:
             with (
-                role_fence(browser),
+                role_fence(browser) as live,
                 store.disconnect_revision_fence(browser.owner, expected_revision) as current,
             ):
+                _require_configuration_allowed(live)
                 _, revision = _record(state)
                 if not current or revision != expected_key_revision:
                     raise ProjectError("Provider configuration changed. Refresh and retry.")
