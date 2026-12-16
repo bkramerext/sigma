@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
@@ -226,6 +227,14 @@ async def transaction_at(path: Path):
             from sigma.personal_staged_auth import recover_selection
 
             recover_selection(state_path, value)
+        # Expire private, uncommitted key drafts under the owner lock, even
+        # when the obsolete browser never returns. This never touches ledger
+        # evidence or committed credentials.
+        if "registered_api_key_drafts" in value:
+            from sigma.provider_key_draft import sweep_expired_drafts
+
+            if sweep_expired_drafts(value, now=time.time()):
+                write(state_path, value)
         # Persist a newly allocated host ID even before first authorization.
         sealed = _shared_vault(state_path)
         first_write = (

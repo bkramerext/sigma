@@ -340,52 +340,58 @@ def start_workspace(
             except ValueError as exc:
                 raise ProjectError("Diagnostic model selection changed.") from exc
         locked_job_quota(live, browser.owner, funding)
-        with cloud_research._transaction() as db:
-            _schema(db)
-            _require_no_native_claim(db, operation)
-            previous = db.execute(
-                "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
-                (operation.workspace_id, operation.operation_id),
-            ).fetchone()
-            if previous is not None:
-                return _replay(db, previous, operation, browser.owner)
-            totals = db.execute(
-                "SELECT COUNT(*),COALESCE(SUM(length(marker)+COALESCE(length(result),0)),0) "
-                "FROM admitted_workspace_operations_v1 WHERE workspace_id=?",
-                (operation.workspace_id,),
-            ).fetchone()
-            if totals[0] >= 10000 or totals[1] >= 128_000_000:
-                raise ProjectError("Workspace operation journal is full.")
-            now = cloud_research._now()
-            db.execute(
-                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,created_at,"
-                "updated_at,project_relpath,process_epoch,session_slot,job_kind) "
-                "VALUES(?,?,?,?,'running',?,?,?, ?,0,'workspace')",
-                (
-                    job.job_id,
-                    operation.workspace_id,
-                    operation.scope_key,
-                    key,
-                    now,
-                    now,
-                    operation.scope_key,
-                    cloud_research._PROCESS_EPOCH,
-                ),
-            )
-            db.execute(
-                "INSERT INTO admitted_workspace_operations_v1 "
-                "(workspace_id,operation_id,owner,job_id,attempt_id,marker,call_limit,token_limit,"
-                "cost_scope,cost_limit_units) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (
-                    operation.workspace_id,
-                    operation.operation_id,
-                    browser.owner,
-                    job.job_id,
-                    job.attempt_id,
-                    marker,
-                    *_cap(values),
-                ),
-            )
+        return _reserve_workspace_job(job)
+
+
+def _reserve_workspace_job(job: WorkspaceJob) -> WorkspaceJob | dict[str, Any]:
+    """Shared journal insertion; caller holds verified credential/role/settings fences."""
+    operation, key = job.operation, job.key
+    with cloud_research._transaction() as db:
+        _schema(db)
+        _require_no_native_claim(db, operation)
+        previous = db.execute(
+            "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
+            (operation.workspace_id, operation.operation_id),
+        ).fetchone()
+        if previous is not None:
+            return _replay(db, previous, operation, job.owner)
+        totals = db.execute(
+            "SELECT COUNT(*),COALESCE(SUM(length(marker)+COALESCE(length(result),0)),0) "
+            "FROM admitted_workspace_operations_v1 WHERE workspace_id=?",
+            (operation.workspace_id,),
+        ).fetchone()
+        if totals[0] >= 10000 or totals[1] >= 128_000_000:
+            raise ProjectError("Workspace operation journal is full.")
+        now = cloud_research._now()
+        db.execute(
+            "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,created_at,"
+            "updated_at,project_relpath,process_epoch,session_slot,job_kind) "
+            "VALUES(?,?,?,?,'running',?,?,?, ?,0,'workspace')",
+            (
+                job.job_id,
+                operation.workspace_id,
+                operation.scope_key,
+                key,
+                now,
+                now,
+                operation.scope_key,
+                cloud_research._PROCESS_EPOCH,
+            ),
+        )
+        db.execute(
+            "INSERT INTO admitted_workspace_operations_v1 "
+            "(workspace_id,operation_id,owner,job_id,attempt_id,marker,call_limit,token_limit,"
+            "cost_scope,cost_limit_units) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                operation.workspace_id,
+                operation.operation_id,
+                job.owner,
+                job.job_id,
+                job.attempt_id,
+                job.marker,
+                *_cap(job.budget),
+            ),
+        )
     return job
 
 
