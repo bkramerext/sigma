@@ -124,8 +124,11 @@ def binding_for(
             reasoning_mode=selected.reasoning_mode,
         )
     if selected.kind == "chatgpt":
-        if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt"):
+        if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt", "api_key"):
             raise projects.ProjectError("Selected provider transport changed.")
+        direct_key = selected.transport_mode == "api_key"
+        if direct_key != scope.inference_principal.startswith("cloud_personal_api_key:"):
+            raise projects.ProjectError("Selected provider credential method changed.")
         return InferenceBinding(
             browser.owner,
             request.project_id,
@@ -133,8 +136,8 @@ def binding_for(
             request.attempt_id or uuid4().hex,
             scope.connection_id,
             "openai",
-            "chatgpt",
-            "personal",
+            "api_key" if direct_key else "chatgpt",
+            "api_key" if direct_key else "personal",
             scope.inference_principal,
             None,
             None,
@@ -270,7 +273,15 @@ class RouteResolver:
             and self.sponsored_bound_verifier is None
         ):
             raise projects.ProjectError("No verified Sponsored plan output-bound evidence.")
-        if selected.kind == "chatgpt" and (
+        if selected.kind == "chatgpt" and selected.transport_mode == "api_key":
+            saved_key = (
+                self.store.initialize(self.browser.owner)
+                if selected.slot == "primary"
+                else self.store.selection(self.browser.owner, slot=selected.slot)
+            )
+            if saved_key.requested != selected.connection_id:
+                raise projects.ProjectError("Direct API-key selection must be explicit.")
+        if selected.kind == "chatgpt" and selected.transport_mode != "api_key" and (
             self.personal_source is None
             or not self.personal_source.verifies_scope(
                 selected.scope, project_id, selected.model, selected.effort
