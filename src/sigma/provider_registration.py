@@ -628,9 +628,7 @@ class ProviderRegistration:
         """One registered semantic task in the existing funded research job."""
         resolver = self._resolver(browser)
         task = intent.purpose
-        selected = await self.research_selection(
-            browser, intent.project_id, intent.path, task=task
-        )
+        selected = await self.research_selection(browser, intent.project_id, intent.path, task=task)
         funding = self.funding_for(selected)
         native_allowance = (
             self.managed_local_candidate and self.managed_launch_route(selected) != "registered"
