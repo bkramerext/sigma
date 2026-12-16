@@ -25,7 +25,9 @@ def main():
             def route_request(route):
                 url = urlsplit(route.request.url)
                 origin = urlsplit(UI)
-                if (url.scheme, url.netloc) != (origin.scheme, origin.netloc) or url.path.startswith("/api/"):
+                if (url.scheme, url.netloc) != (
+                    origin.scheme, origin.netloc
+                ) or url.path.startswith("/api/"):
                     escaped.append(url.path)
                     route.abort()
                 else:
@@ -46,7 +48,9 @@ def main():
                 "aria-selected", "true"
             )
             expect(test_model).to_be_disabled()
-            expect(dialog.get_by_text("Model test unavailable. Access unverified.")).to_be_visible()
+            expect(
+                dialog.get_by_text("Model test unavailable. Access unverified.")
+            ).to_be_visible()
             expect(dialog.get_by_text("OpenAI API", exact=True)).to_be_visible()
             expect(dialog.get_by_text("Key staged", exact=True)).to_be_visible()
             expect(actions).to_have_text("")
@@ -65,7 +69,9 @@ def main():
             # No execution or publication even with a reviewed cost bound.
             for scenario in ("recovery", "expired"):
                 page.get_by_role("button", name=f"Open {scenario}").click()
-                expect(dialog.get_by_text("Original model test result is unresolved.")).to_be_visible()
+                expect(
+                    dialog.get_by_text("Original model test result is unresolved.")
+                ).to_be_visible()
                 expect(dialog.get_by_text("Result unresolved", exact=True)).to_be_visible()
                 expect(test_model).to_have_count(0)
                 expect(back).to_have_count(0)
