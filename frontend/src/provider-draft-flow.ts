@@ -32,6 +32,9 @@ export type DraftView = {
   // means an authoritative read found no unresolved test/publication.
   recovery: DraftRecovery | null;
   expired: boolean;
+  // Authoritative publication policy, durable across component lifetimes.
+  // A previously rejected publication is never 'automatic' on reopen.
+  commitPolicy: 'none' | 'automatic' | 'retry_only';
 };
 
 export type DraftRequest = {
@@ -55,16 +58,26 @@ export type DraftFlow = {
   retired: boolean;
 };
 
+function validCommitPolicy(view: DraftView): boolean {
+  if (view.commitPolicy === 'none') return !view.allowed.includes('commit');
+  if (view.commitPolicy !== 'automatic' && view.commitPolicy !== 'retry_only') return false;
+  return view.step === 'commit' && view.test === 'verified' && !!view.original
+    && !view.published && !view.expired && !view.recovery && view.allowed.includes('commit');
+}
+
 export function openDraft(view: DraftView): DraftFlow {
   // On reopen/reload this must be a fresh authorized server read, not a
   // cached local choice. An outstanding receipt outlives draft expiry.
   const recover = view.recovery ?? undefined;
-  const invalid = view.recovery === undefined || typeof view.expired !== 'boolean'
+  const invalid = view.recovery === undefined || typeof view.expired !== 'boolean' || !validCommitPolicy(view)
     || (view.test === 'unknown' && !recover)
     || (!!recover && (!recover.original || recover.original !== view.original))
     || (view.published && (view.step !== 'complete' || view.test !== 'verified' || !view.original || !!recover));
   return {view, serial: 0, retired: false, recover, needsRefresh: invalid,
-    ...(invalid ? {error: {message: 'Draft status is inconsistent. Refresh authoritative status.', retry: null}} : {})};
+    autoCommitSuppressed: view.commitPolicy !== 'automatic',
+    ...(invalid ? {error: {message: 'Draft status is inconsistent. Refresh authoritative status.', retry: null}}
+      : view.commitPolicy === 'retry_only'
+        ? {error: {message: 'The verified test was not published.', retry: 'commit' as const}} : {})};
 }
 
 export function draftActions(flow: DraftFlow): readonly DraftAction[] {
@@ -75,7 +88,7 @@ export function draftActions(flow: DraftFlow): readonly DraftAction[] {
   if (flow.view.published || flow.view.expired || flow.view.test === 'unknown') return [];
   return flow.view.allowed.filter(action => {
     if (action === 'commit') return flow.view.step === 'commit'
-      && flow.view.test === 'verified' && !!flow.view.original;
+      && flow.view.test === 'verified' && !!flow.view.original && flow.view.commitPolicy !== 'none';
     if (action === 'test') return flow.view.step === 'test'
       && !!flow.view.original && (flow.view.test === 'not_tested' || flow.view.test === 'unsubmitted');
     return action !== 'status' || !!flow.view.original;
@@ -87,7 +100,8 @@ export function draftActions(flow: DraftFlow): readonly DraftAction[] {
  * sends the one idempotent server commit for the accepted exact revision.
  */
 export function automaticDraftAction(flow: DraftFlow): 'commit' | null {
-  return !flow.error && !flow.autoCommitSuppressed && draftActions(flow).includes('commit') ? 'commit' : null;
+  return !flow.error && !flow.autoCommitSuppressed && flow.view.commitPolicy === 'automatic'
+    && draftActions(flow).includes('commit') ? 'commit' : null;
 }
 
 export function beginDraftAction(flow: DraftFlow, action: DraftAction): DraftFlow {
@@ -120,7 +134,7 @@ export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: Dr
   if (!matches(flow, request)) return flow;
   const reject = () => rejectDraftView(flow, request);
   if (view.id !== request.id || view.slot !== request.slot || !view.revision
-    || view.recovery === undefined || typeof view.expired !== 'boolean') return reject();
+    || view.recovery === undefined || typeof view.expired !== 'boolean' || !validCommitPolicy(view)) return reject();
   if (view.recovery && (!view.recovery.original || view.recovery.original !== view.original)) return reject();
   if (view.test === 'unknown' && !view.recovery) return reject();
   // A server response to a metadata or Back action cannot publish a draft or
@@ -151,12 +165,16 @@ export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: Dr
     && (view.recovery.action !== request.action || view.recovery.original !== request.original)) return reject();
   const commitNotPublished = (request.action === 'commit' || flow.recover?.action === 'commit')
     && !view.published && !view.recovery;
+  // A rejected/settled-but-unpublished attempt cannot be reclassified
+  // as automatic for the same test by an inconsistent status projection.
+  if (commitNotPublished && view.commitPolicy === 'automatic') return reject();
   const freshVerifiedTest = view.test === 'verified' && !view.recovery
     && (request.action === 'test' || flow.recover?.action === 'test');
   return {...flow, view, pending: undefined, recover: view.recovery ?? undefined, needsRefresh: false,
-    autoCommitSuppressed: commitNotPublished || (!freshVerifiedTest && flow.autoCommitSuppressed),
-    error: commitNotPublished ? {message: 'The verified test was not published.',
-      retry: !view.expired && view.allowed.includes('commit') ? 'commit' : null} : undefined};
+    autoCommitSuppressed: view.commitPolicy !== 'automatic' || commitNotPublished
+      || (!freshVerifiedTest && flow.autoCommitSuppressed),
+    error: commitNotPublished || view.commitPolicy === 'retry_only' ? {message: 'The verified test was not published.',
+      retry: view.commitPolicy === 'retry_only' ? 'commit' : null} : undefined};
 }
 
 function possibleRecovery(request: DraftRequest): DraftRecovery | undefined {
