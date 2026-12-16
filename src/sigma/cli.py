@@ -28,6 +28,14 @@ from sigma.tooling import run_tooling
 from sigma.ui import run_shutdown, run_ui
 
 COMMAND_DETAILS = {
+    "model-test": (
+        "Diagnose the exact saved model in the signed-in local SIGMA account.",
+        "./sigma model-test --slot secondary --diagnose",
+        (
+            "Approve the account in your browser. This checks metadata only; no model generation. "
+            "Use --operation-id to read an original test's status."
+        ),
+    ),
     "score_paper": (
         "Score an existing PDF with SIGMA\u0027s paper rubric, without a project.",
         "./sigma score_paper /path/to/paper.pdf",
@@ -197,6 +205,11 @@ def main() -> None:
         epilog="Use `sigma -h COMMAND` or `sigma COMMAND --help` for detailed command help.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    model_test = add_command(commands, "model-test")
+    model_test.add_argument("--slot", choices=("primary", "secondary"), required=True)
+    model_test.add_argument("--diagnose", action="store_true", required=True)
+    model_test.add_argument("--operation-id", help="Read an original diagnostic status")
+    model_test.add_argument("--window-id", help="Exact SIGMA browser window, if needed")
     score_pdf = add_command(commands, "score_paper")
     score_pdf.add_argument("path", help="Existing PDF to evaluate")
     revise = add_command(commands, "revise_paper")
@@ -403,6 +416,10 @@ def main() -> None:
     if len(argv) == 2 and argv[0] in {"-h", "--help"} and argv[1] in COMMAND_DETAILS:
         argv = [argv[1], "--help"]
     args = parser.parse_args(argv)
+    if args.command == "model-test":
+        from sigma.local_model_test_cli import run
+
+        sys.exit(run(args.slot, args.operation_id, args.window_id))
     if args.command == "score_paper":
         from sigma.standalone_paper_score import run
 
