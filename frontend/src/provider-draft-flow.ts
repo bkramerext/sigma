@@ -5,9 +5,9 @@
 import type { PMTSlot } from './provider-ui-contract';
 
 export type DraftStep = 'provider' | 'method' | 'account' | 'key' | 'project'
-  | 'catalog' | 'model' | 'thinking' | 'mode' | 'test' | 'commit' | 'complete';
+  | 'catalog' | 'model' | 'thinking' | 'mode' | 'test' | 'commit' | 'complete' | 'retired';
 export type DraftAction = 'choose' | 'authorize' | 'verify' | 'test' | 'commit'
-  | 'back' | 'status';
+  | 'back' | 'status' | 'cancel';
 type TestState = 'not_tested' | 'unavailable' | 'unsubmitted' | 'unknown' | 'verified';
 export type DraftRecovery = {
   action: 'test' | 'commit';
@@ -85,7 +85,7 @@ export function draftActions(flow: DraftFlow): readonly DraftAction[] {
   // The recovery handle is authoritative permission to reconcile the
   // original, not permission to test or commit again. It survives expiry.
   if (flow.recover) return ['status'];
-  if (flow.view.published || flow.view.expired || flow.view.test === 'unknown') return [];
+  if (flow.view.published || flow.view.expired || flow.view.step === 'retired' || flow.view.test === 'unknown') return [];
   return flow.view.allowed.filter(action => {
     if (action === 'commit') return flow.view.step === 'commit'
       && flow.view.test === 'verified' && !!flow.view.original && flow.view.commitPolicy !== 'none';
