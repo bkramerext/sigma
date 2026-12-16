@@ -6,7 +6,7 @@ import json
 import os
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -273,7 +273,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(stage["status"], "running")
                         self.assertEqual(
                             slot,
-                            (binding.attempt_id, fixture.owner, project_id, "reference_compiler", 0),
+                            (
+                                binding.attempt_id,
+                                fixture.owner,
+                                project_id,
+                                "reference_compiler",
+                                0,
+                            ),
                         )
                         self.assertFalse(state["steps"])
                         self.assertIn(excerpt, text)
@@ -334,7 +340,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     failures.append(f"{type(exc).__name__}: {exc}")
                     raise
 
-            result = await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+            result = await dispatch_openai(
+                prepared, **kwargs, transport=httpx.MockTransport(handler)
+            )
             if len(sends) == 2:
                 first_role.set()
             return result
@@ -348,7 +356,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             "SIGMA_OBLIGATION_MODEL_CURATION": "false",
         }
         run_id = None
-        with (
+        patches = (
             patch.dict(os.environ, profile),
             patch.dict(openai_connection._credential_states, {cache_key: cached}),
             patch.object(cloud_auth, "current_principal", fixture.real_principal),
@@ -370,7 +378,10 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(rs, "configuration", side_effect=AssertionError("Legacy configuration")),
             patch.object(chat, "respond", side_effect=AssertionError("Legacy supervisor")),
-        ):
+        )
+        with ExitStack() as stack:
+            for manager in patches:
+                stack.enter_context(manager)
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://localhost:9999",
