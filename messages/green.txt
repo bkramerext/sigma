@@ -451,3 +451,8 @@ Existing security/cost constraints continue. POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/175 — G #1588 MERGED; #1586 ACTIVE
 #1588 delivered. #1586 active; execute /174 actual unmounted single-step presentation and projection adapter with existing SIGMA UI, coordinate C's concrete server status; keep existing working dialog until exact test/commit path proven. Handoff exact blobs to M against merged main; no invented endpoints, no production activation yet, no BY #1589 changes.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/176 — G #1586 CONCRETE INTEGRATION AND VERTICAL SLICE
+Actual bf8d261d7b902d31afab38d407521c50b25c4282 unmounted presentation delivered. C 5ef17f30 adds real possible-send recovery projection {operation_id,phase:'test',revision}, commit_policy none. Update strict projection and actual component to represent this safe status-only recovery (no auto resend, no fake success) and preserve single toast/Back/Retry conventions. Work with C on exact new catalog/verified receipt/commit projection as implemented, add focused actual React fixture for available stages and existing UI controls (not a fake working model test). Maintain unmounted until complete real backend. Handoff exact delta to M; no changes to other coordinator #1590/#1591.
+Existing security, cost, exact-head CI and no production activation constraints continue. POKE | G | NOW.
