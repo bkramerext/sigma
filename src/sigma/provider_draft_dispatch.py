@@ -110,7 +110,7 @@ class _StagedKeyAuthority(OpenAIAttemptAuthority):
             or draft.get("session") != self.browser.generation
             or draft.get("workspace") != self.job.operation.workspace_id
             or draft.get("step") != "test_unavailable"
-            or draft.get("admission_state") != "possible_send"
+            or draft.get("admission_state") != "execution_started"
             or draft.get("diagnostic_job_id") != self.job.job_id
             or draft.get("diagnostic_intent") != self.intent
             or not provider_api_key._valid_key(draft.get("token"))
@@ -149,6 +149,22 @@ class _StagedKeyAuthority(OpenAIAttemptAuthority):
         except ValueError:
             raise ProjectError("Staged diagnostic model unavailable.") from None
         return draft
+
+    async def begin_execution(self) -> None:
+        """One invocation owns retirement; a concurrent/replayed call cannot retire it."""
+        provider_api_key._workspace(self.browser)
+        path = ai_store.personal_directory_for_subject(self.browser.owner)
+        async with ai_store.transaction_at(path) as state:
+            with provider_api_key.role_fence(self.browser) as live, self.store._write() as db:
+                drafts = dict(provider_key_draft._drafts(state))
+                old = drafts.get(self.intent["draft_id"])
+                if not isinstance(old, dict) or old.get("admission_state") != "possible_send":
+                    raise ProjectError("Original diagnostic already started.")
+                # Validate the exact prospective state before persisting.
+                proposed = {**old, "admission_state": "execution_started"}
+                drafts[self.intent["draft_id"]] = proposed
+                self._current({**state, provider_key_draft._DRAFTS: drafts}, db, live)
+                provider_key_draft._save(path, state, drafts)
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         if binding != self.binding:
@@ -227,6 +243,7 @@ async def execute_reserved_draft_offline(
     authority = _StagedKeyAuthority(browser, store, job, cache, rows)
     test = prepare_api_key_test(authority.binding)
     observations = []
+    await authority.begin_execution()
     try:
         raw = await dispatch_openai(
             test.prepared,
