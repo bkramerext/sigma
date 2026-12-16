@@ -918,6 +918,17 @@ async def local_browser_only(request: Request, call_next):
     if origin and origin not in allowed_origins:
         return JSONResponse({"error": "Untrusted browser origin"}, status_code=403)
     response = await cloud_auth.middleware(request, call_next)
+    # cloud_auth deliberately gives all authenticated responses no-store.
+    # Restore the stricter private, no-store policy ONLY for the already
+    # authorized, successful, opt-in original compiler diagnostic projection.
+    if (
+        request.method == "GET"
+        and request.url.path.startswith("/api/projects/research-sessions/")
+        and request.url.path.endswith("/log")
+        and request.query_params.get("original_compiler_attempt") == "true"
+        and response.status_code == 200
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
     sponsored_start = request.url.path == "/api/projects/research-sessions/start"
     if (
         cfg.local
