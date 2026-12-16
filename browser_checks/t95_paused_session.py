@@ -604,6 +604,73 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
             expect(fresh_toast).to_contain_text("Distinct recorded provider failure")
             fresh_toast.get_by_role("button", name=re.compile("Dismiss notices")).click()
             expect(fresh_toast).to_have_count(0)
+            # Registered compiler closure records have no HTTP status or
+            # legacy outcome compilation object. Preserve their exact diagnostic.
+            registered = json.loads(json.dumps(fresh))
+            registered_id = str(uuid4())
+            registered.update(
+                {
+                    "id": registered_id,
+                    "session_number": 15,
+                    "status": "paused",
+                    "current_action": "Paused · reference compilation",
+                    "message": (
+                        "Reference compilation failed before guidance was accepted; "
+                        "the cause is unverified. Original delivery or billing is not "
+                        "proved settled. Do not retry or switch providers to replay "
+                        "this attempt. Ask the administrator to reconcile the "
+                        "original attempt and its held allowance."
+                    ),
+                }
+            )
+            registered["outcome"].pop("source_material", None)
+            registered_file = sessions_path / f"{registered_id}.json"
+            registered_file.write_text(json.dumps(registered), encoding="utf-8")
+            registered_bytes = registered_file.read_bytes()
+            denied = json.loads(json.dumps(registered))
+            denied_id = str(uuid4())
+            denied.update(
+                {
+                    "id": denied_id,
+                    "session_number": 16,
+                    "status": "stopped",
+                    "current_action": "Stopped · funding reservation denied",
+                    "message": "Provider-call funding reservation was denied.",
+                }
+            )
+            (sessions_path / f"{denied_id}.json").write_text(
+                json.dumps(denied), encoding="utf-8"
+            )
+            page.reload()
+            registered_row = page.locator(f'li[data-session-id="{registered_id}"]')
+            registered_toast = page.locator(".request-toast-contextual").filter(
+                has_text="Reference compilation failed before guidance was accepted"
+            )
+            expect(registered_row.locator(".session-status")).to_have_text("stopped")
+            expect(registered_toast).to_have_count(1)
+            expect(registered_toast).to_contain_text(re.compile(r"Session #?15\b"))
+            expect(registered_toast).to_contain_text("Original delivery or billing")
+            expect(registered_toast).to_contain_text("Session log")
+            expect(registered_toast).to_contain_text("Do not retry or switch providers")
+            expect(registered_toast).not_to_contain_text("Check the specific funding denial")
+            expect(registered_toast).not_to_contain_text("HTTP 404")
+            expect(registered_row.locator(".stopped-session-guidance")).to_have_count(0)
+            denied_row = page.locator(f'li[data-session-id="{denied_id}"]')
+            expect(denied_row.locator(".stopped-session-guidance")).to_contain_text(
+                "Check the specific funding denial above"
+            )
+            expect(
+                page.locator(".request-toast-contextual").filter(
+                    has_text=re.compile(r"Session #?16\b")
+                )
+            ).to_have_count(0)
+            registered_toast.get_by_role("button", name=re.compile("Dismiss notices")).click()
+            expect(registered_toast).to_have_count(0)
+            page.reload()
+            expect(registered_row.locator(".session-status")).to_have_text("stopped")
+            expect(registered_toast).to_have_count(0)
+            expect(registered_row.locator(".stopped-session-guidance")).to_have_count(0)
+            assert registered_file.read_bytes() == registered_bytes
             assert not unexpected_dispatches, unexpected_dispatches
 
             row = page.locator(f'li[data-session-id="{session["id"]}"]')
