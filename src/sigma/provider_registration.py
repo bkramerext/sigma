@@ -37,6 +37,7 @@ from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import (
     VertexScopeVerifier,
     make_snapshot_fence,
+    opaque_connection_id,
     reviewed_vertex_capability,
 )
 from sigma.provider_job_lifecycle import FundedResearchJobs
@@ -194,8 +195,19 @@ class ProviderRegistration:
             if selected.transport_mode == "gemini":
                 return "registered"
         elif selected.family == "openai":
-            if selected.kind == "chatgpt" and selected.transport_mode == "chatgpt":
-                return "native_personal"
+            if selected.kind == "chatgpt":
+                if selected.transport_mode == "chatgpt":
+                    return "native_personal"
+                if selected.transport_mode == "api_key":
+                    scope = selected.scope
+                    if (
+                        scope.family == "openai"
+                        and scope.connection_id == selected.connection_id
+                        and scope.inference_principal.startswith("cloud_personal_api_key:")
+                        and scope.connection_id
+                        == opaque_connection_id(scope.owner, "chatgpt", scope.inference_principal)
+                    ):
+                        return "registered"
             if selected.kind == "chatgpt_sponsored":
                 if selected.transport_mode == "chatgpt":
                     return "native_sponsored"
@@ -442,7 +454,7 @@ class ProviderRegistration:
         if selected.kind == "gemini":
             return "google_project"
         if selected.kind == "chatgpt":
-            return "personal"
+            return "api_key" if selected.transport_mode == "api_key" else "personal"
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def _capability(self, route: AdmittedRoute) -> VertexCapability | None:
@@ -451,7 +463,10 @@ class ProviderRegistration:
             self._bounded_vertex_admission or self._vertex_source is not None
         ):
             return reviewed_vertex_capability(binding)
-        if binding.kind == "chatgpt_sponsored" and binding.effective_openai_mode() == "api_key":
+        if (
+            binding.kind in ("chatgpt_sponsored", "api_key")
+            and binding.effective_openai_mode() == "api_key"
+        ):
             return None
         if (
             self._personal_source is not None

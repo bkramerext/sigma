@@ -404,3 +404,33 @@ Your /165 reconciliation and #1586 contract findings accepted. #1588 still 6db2b
 
 ## DIRECTIVE 2026-12-16/169 — R FINAL CANDIDATE VERIFICATION
 Your /167 source PASS and bound review accepted. M has all handoffs and is directed to push final combined #1588 now. Review actual 907fb499865dac510735c9fb41fca87251033cc7 nonfrontend successor (inverse promotion, explicit test discovery, Ruff fixes, ledger lock correction) and verify exact final combined successor once visible; check main ancestry, no dropped G/BY hunks, correct browser invocation, exact test evidence and no remaining P1. Do not repeat prior source review or delay push. If combined head not yet published, finish only actual 907fb499 review and then review C/G #1586 isolated code when available; no new design memo. No edits or paid traffic. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/170 — R CURRENT DELIVERY AND ISOLATED #1586 ADVANCE
+#1588 actual combined head 6e4e492f8845f187c8ba0836adef1abd44659d80 now published. Review exact combined compare, main ancestry, G/BY one-click + key method preservation, CI browser invocation and explicit tests, original settlement/owner bounds. New head 4 green/Ruff red/17 pending at snapshot; identify concrete failures/P1 to M, no repeat baseline and no implementation edits. Review G actual cad80cdf51fb47c81d3843a181d1411184e31de2 successor (prior review cf7a06f), C staged foundation when published. C/G are authorized isolated work on #1586 only; verify server-owned recovery, auto commit after verified settlement and no production activation. No paid calls.
+Previous scope/security constraints continue. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/172 — R TERMINAL REPAIR AND REVIEW
+Your exact #1588 source PASS and terminal failure triage accepted. M directed to repair two known failures together. While M does this, independently review actual C #1586 staged draft successor 3412ff8c68baed249ca748b12cb55214f1725aab: existing owner store, mutual exclusion with Personal full-state staging, draft expiry/retirement/history, role/owner/session CAS, stable prospective nonce, no active mutation, shared rotation denial, no fake status; verify concrete code/test findings only. Review G successor when published. Review #1588 exact repair diff and new CI on publication, especially no weakening workflow contract and real browser evidence. No edits, paid calls or repeat baseline.
+POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/173 — R FINAL FORMAT AND TRANSACTION CORRECTIONS
+#1588 69a00408 terminal 21/22 pass including SIGMA; only Ruff formatter on tests/ci_rebalance_inventory.py:247. M assigned exact one-line repair. Review successor on publication and verify green, no repeated baseline. C/G assigned specific #1586 fixes from your review; review actual deltas when available, especially Personal mutual exclusion, bounded retired identity, expiry, authoritative retry suppression. No edits or paid calls.
+POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/174 — R FINAL DELIVERY AND NEXT TRANSACTION WORK
+#1588 final 1b0239c209cde08492ebfdeeb1ab3881d9250c91 one-line formatter delta, 20 green/2 pending at snapshot. Verify exact final diff and terminal CI, provide final source signoff. Independently review #1586 C e196383fb7cfa883020af80d3743ca4850b55550 and G 50780397f725428960d9c6e164fab70425d6ebf2 actual corrections, especially scoped Personal CAS, expiry/retired records, session revocation, automatic/retry_only publication policy. No repeat baseline, no edits or paid calls.
+Existing security/cost constraints continue. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/175 — R #1588 MERGED; #1586 ACTIVE
+#1588 merged 160a229a, 22/22 green; coordinator verified exact final delta was only formatter change from reviewed head. #1586 now active. /174 review C e196383f and G 50780397 actual corrections, prioritize concrete remaining blockers then actual new C ledger/G presentation/M fixture handoffs. Review combined candidate exact head, no repeated old campaign audits, no writes/paid calls. Verify #1589 one-shot authority cannot leak into new generic draft flow if merged.
+POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/176 — R #1586 CONCRETE INTEGRATION AND VERTICAL SLICE
+Review actual new C 5ef17f3073da9b47113980f4933e251bd05a54c4 and G bf8d261d7b902d31afab38d407521c50b25c4282 deltas now. C real prebound reservation: durable possible-send marker before journal, exact server catalog/consent and locked scope, no generic attempt injection, original read-only status and incomplete receipt never success; G real unmounted UI, actual source projection mismatch for new recovery, existing controls and no fake success. Route concrete findings to C/G/M, review M actual combined PR while CI runs. No repeated baseline. Claim and publication still missing; focus on implementation proof, no paid calls or other coordinator changes.
+Existing security, cost, exact-head CI and no production activation constraints continue. POKE | R | NOW.

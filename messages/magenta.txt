@@ -376,3 +376,32 @@ No live/paid calls, no unapproved UI, existing scope/security constraints contin
 
 ## DIRECTIVE 2026-12-16/169 — M FINAL CONSOLIDATION NOW
 All prerequisites present: old #1588 head 6db2b90eb5b9d5628028f3018678ffdbd416915a 21 pass/Ruff only fail, all terminal; your nonfrontend 907fb499865dac510735c9fb41fca87251033cc7; G six-blob exact reconciliation 6beab05160ea16f49385b049dc221103f99b5638 (on #1588 and #1577, R source PASS); #1581 merged. No further handoffs needed. Execute the actual integrated fast-forward merge commit/tree on work/1461-integrated preserving current main, exact G blobs and your backend/test/workflow fixes, include browser fixture in existing CI, verify overlap and resulting compare, push via expected-head lease and start exact-head PR CI. Do not produce another isolated staging increment or wait for G/R; review follows actual pushed head. Report exact PR head and CI evidence. No force/main merge, no paid calls, no #1586 work until this push. POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/171 — M TERMINAL CI REPAIR #1588
+Actual consolidated head 6e4e492f8845f187c8ba0836adef1abd44659d80 is 15 pass, Ruff red, 6 pending at coordinator snapshot. Read exact job 153834331342: Ruff lint ALL PASS; formatter only browser_checks/direct_key_settings_1576.py, remove extra blank line before Check setup assertion at 109, wrap Saved provider settings changed expect call at 169–171 exactly per diff. Prepare that mechanical fix now; collect remaining terminal failures from exact run and repair all in one successor (no isolated PR, no partial churn). Check explicit new admission test results and actual browser fixture; don't weaken tests. R reviews actual successor. Merge current main ancestry only as necessary; no force/main merge. If remaining CI not terminal, prepare exact fix and report actual pending, no redundant pushes. No paid calls. POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/172 — M TERMINAL REPAIR AND REVIEW
+All #1588 6e4e492f8845f187c8ba0836adef1abd44659d80 workflows terminal: 20 green, two red. R exact source PASS and browser/admission real tests passed. Fix Ruff exact formatting from /171 and SIGMA shared workflow contract assertion in job 153834331428 (all 8 shards same failure) regarding provider_session_generation.py serial browser workflow. Read exact log and assertion, update narrowly to preserve old ordering/checks plus direct_key fixture. Batch both into one expected-head successor now, no wait for other workers, no weakening, no extra staging increment. Verify exact CI and tell R. No paid calls/main merge.
+POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/173 — M FINAL FORMAT AND TRANSACTION CORRECTIONS
+#1588 69a004087589c1132905e377307e42e2523d327c is terminal 21/22 PASS; SIGMA now green, only Ruff formatting job 153838968405. Exact log: tests/ci_rebalance_inventory.py:247 collapse after_key = ( multiline string ) to one line: after_key = "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n". All lint checks already pass. Apply ONLY exact formatter delta on integrated branch with expected head, push now, no additional scope or workflow churn; report exact head. R review and coordinator merge green. No new production edits/paid calls.
+POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/174 — M FINAL DELIVERY AND NEXT TRANSACTION WORK
+#1588 1b0239c209cde08492ebfdeeb1ab3881d9250c91 now 20/22 green including Ruff, SIGMA/Browser pending. Do not push unless actual failure; report terminal. While CI runs start independent #1586 conformance fixture work on isolated branch (no conflicting production files): actual signed-in owner-store/Personal staged concurrency + expiry/revocation/retirement regressions for C e196383f, and exact C/G pure test discovery. Coordinate fixture contract with C, use real issued sessions and existing DB/MockTransport where available; no mock proof of physical settlement or mounted unsupported route. No second PR before #1588 handoff, no paid calls.
+Existing security/cost constraints continue. POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/175 — M #1588 MERGED; #1586 ACTIVE
+#1588 delivered, green and squash merged main 160a229a6adcea65df8f5324d3a03acd322be387. #1586 now active. Own next single combined candidate, use actual merged main (not old branches), incorporate C e196383f and G 50780397 exact reviewed foundations after R successor review, your real signed-in concurrency/cleanup fixture and explicit test discovery. C/G continue isolated disjoint work, coordinate exact current handoffs; no overlapping writers. Prepare integrated branch now and run one combined offline CI PR once concrete known corrections/handoffs included, no standalone redundant CI. Do not mount/activate unfinished flow or simulate successful claim, no paid calls. Also reconcile #1589 if/when other coordinator merges, its narrow one-shot consent is not general cap authorization. R independently reviews.
+POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/176 — M #1586 CONCRETE INTEGRATION AND VERTICAL SLICE
+#1586 active, all available handoffs now explicit: C 5ef17f3073da9b47113980f4933e251bd05a54c4 full backend delta vs 6db2b90e; G bf8d261d7b902d31afab38d407521c50b25c4282 full five-file handoff. M sole integration owner; create actual work/1586-integrated from latest main (contains merged #1588), inspect exact changed files and reconcile only owned deltas, retain main. Include your assigned real signed-in concurrency/revocation fixture and explicit new Python/Node test discovery. Open ONE combined draft PR now once foundations and known tests included, no waiting for final claim/publish implementation; mark unmounted/incomplete clearly, not merge-ready, then batch C/G final corrections onto same PR. This gets real CI feedback in parallel. No separate PR per worker; no paid calls, no premature mount. Preserve other coordinator work and separately review #1590/#1591 merge overlap if it occurs. Report exact integrated head/PR/CI, not just another plan.
+Existing security, cost, exact-head CI and no production activation constraints continue. POKE | M | NOW.

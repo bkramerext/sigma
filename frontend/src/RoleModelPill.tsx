@@ -21,7 +21,9 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const available = !stale && inventory.mode !== 'browse' && inventory.model_selection_enabled !== false
     && !!effectiveId && !!connection && connection.connection_id === effectiveId
     && connection.availability === 'available';
+  const keyRevision = connection?.connection_method === 'api_key' ? inventory.api_key_revision : undefined;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [catalogKeyRevision, setCatalogKeyRevision] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Model | null>(null);
@@ -30,18 +32,18 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
     const controller = new AbortController();
     // Preserve the last confirmed model/Thinking display on routine refresh.
     // A disconnect or changed effective connection still clears stale data.
-    setCatalog(previous => available && previous?.connection_id === effectiveId ? previous : null);
+    setCatalog(previous => available && previous?.connection_id === effectiveId && catalogKeyRevision === keyRevision ? previous : null);
     setError(''); setPending(null);
     if (available && effectiveId) {
       void transport.catalog(effectiveId, controller.signal, slot).then(result => {
-        if (!controller.signal.aborted && result.connection_id === effectiveId) setCatalog(result);
+        if (!controller.signal.aborted && result.connection_id === effectiveId) { setCatalog(result); setCatalogKeyRevision(keyRevision); }
       }).catch(() => {
         if (!controller.signal.aborted) setError('Model catalog unavailable; reconnect or retry.');
       });
     }
     return () => controller.abort();
-  }, [available, effectiveId, inventory.revision, slot, transport]);
-  const current = catalog?.connection_id === effectiveId ? catalog : null;
+  }, [available, effectiveId, inventory.revision, keyRevision, slot, transport]);
+  const current = catalog?.connection_id === effectiveId && catalogKeyRevision === keyRevision ? catalog : null;
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && !error && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);

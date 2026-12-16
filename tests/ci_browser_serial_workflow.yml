@@ -283,6 +283,8 @@ jobs:
           uv run --with playwright python browser_checks/provider_session_generation.py
           # Actual two-slot settings UI with independent offline CAS readbacks.
           uv run --with playwright python browser_checks/dual_pmt_settings.py
+          # Real direct-key method/slot and credential-generation UI acceptance.
+          uv run --with playwright python browser_checks/direct_key_settings_1576.py
           # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.
           uv run --with playwright python browser_checks/gemini_recovery.py
       - name: Obligation recovery and public legal pages browser acceptance
