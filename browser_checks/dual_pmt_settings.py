@@ -79,7 +79,9 @@ def main():
                         )
                     elif url.path.startswith("/api/ai/providers/model-test/status/"):
                         assert route.request.method == "GET" and url.path.endswith(test_ids[-1])
-                        route.fulfill(status=404, json={"detail": "Original model test unavailable."})
+                        route.fulfill(
+                            status=404, json={"detail": "Original model test unavailable."}
+                        )
                     else:
                         fixture.route(route)
                 else:
