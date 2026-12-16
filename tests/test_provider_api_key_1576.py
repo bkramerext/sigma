@@ -35,6 +35,7 @@ class RegisteredApiKeyTest(IsolatedAsyncioTestCase):
             with (
                 patch.object(provider_api_key, "_workspace", side_effect=workspace),
                 patch.object(provider_api_key, "role_fence", return_value=nullcontext()),
+                patch.object(provider_api_key, "_require_configuration_allowed"),
                 patch.object(
                     ai_store, "personal_directory_for_subject", side_effect=lambda s: root / s
                 ),
@@ -110,9 +111,7 @@ class RegisteredApiKeyTest(IsolatedAsyncioTestCase):
                     expected_revision=selected.revision,
                     expected_key_revision=removed["revision"],
                 )
-                self.assertNotIn(
-                    restored["revision"], (first["revision"], rotated["revision"])
-                )
+                self.assertNotIn(restored["revision"], (first["revision"], rotated["revision"]))
                 self.assertEqual(store.selection(owner.owner), selected)
                 self.assertEqual(store.selection(other.owner), other_selected)
                 async with ai_store.transaction_at(root / owner.owner) as state:
