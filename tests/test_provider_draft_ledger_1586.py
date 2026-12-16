@@ -524,3 +524,63 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             result = await winner
         self.assertEqual(result["status"], "model_responded")
         self.assertEqual(len(sends), 1)
+
+    async def test_cancel_after_claim_preserves_settlement_but_blocks_commit(self):
+        job = await self.reserve()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        sends = []
+
+        async def respond(request):
+            sends.append(request)
+            entered.set()
+            await release.wait()
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "gpt-6-luna",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "OK"}],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 20,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 2},
+                    },
+                },
+            )
+
+        winner = asyncio.create_task(
+            provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser, self.store, job, self.cache, self.rows,
+                transport=httpx.MockTransport(respond),
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            cancelled = await provider_key_draft.update_key_draft(
+                self.browser, self.store, self.draft["draft_id"],
+                action="cancel", revision=self.draft["revision"],
+            )
+            self.assertEqual(cancelled["step"], "cancelled")
+        finally:
+            release.set()
+            result = await winner
+        self.assertEqual(result["status"], "model_responded")
+        projection = await provider_key_draft.update_key_draft(
+            self.browser, self.store, self.draft["draft_id"]
+        )
+        self.assertEqual(projection["step"], "cancelled")
+        self.assertEqual(projection["commit_policy"], "none")
+        self.assertEqual(projection["original_status"]["status"], "model_responded")
+        with self.assertRaises(ProjectError):
+            await self._publish()
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
+        self.assertEqual(len(sends), 1)
