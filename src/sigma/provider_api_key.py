@@ -136,9 +136,10 @@ async def configure_key(
     result: dict = {}
     async with ai_store.transaction_at(path) as state:
         try:
-            with role_fence(browser), store.disconnect_revision_fence(
-                browser.owner, expected_revision
-            ) as current:
+            with (
+                role_fence(browser),
+                store.disconnect_revision_fence(browser.owner, expected_revision) as current,
+            ):
                 _, revision = _record(state)
                 if not current or revision != expected_key_revision:
                     raise ProjectError("Provider configuration changed. Refresh and retry.")

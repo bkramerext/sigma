@@ -110,9 +110,7 @@ class RegisteredApiKeyTest(IsolatedAsyncioTestCase):
                     expected_revision=selected.revision,
                     expected_key_revision=removed["revision"],
                 )
-                self.assertNotIn(
-                    restored["revision"], (first["revision"], rotated["revision"])
-                )
+                self.assertNotIn(restored["revision"], (first["revision"], rotated["revision"]))
                 self.assertEqual(store.selection(owner.owner), selected)
                 self.assertEqual(store.selection(other.owner), other_selected)
                 async with ai_store.transaction_at(root / owner.owner) as state:

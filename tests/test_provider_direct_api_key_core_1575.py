@@ -81,7 +81,7 @@ class DirectAPIKeyCore(unittest.TestCase):
         )
         browser = BrowserAuthority("owner", "session-generation", "fixture-proof")
         request = AttemptRequest(
-            "project", "path", "job", "operation", 1, 100000, Decimal("1"), "metered"
+            "project", "path", "job", "operation", 1, 100000, Decimal(1), "metered"
         )
         binding = binding_for(browser, selected, request)
         self.assertEqual(

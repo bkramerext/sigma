@@ -1152,6 +1152,12 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         from sigma.provider_api_key import configure_key, key_status
         from sigma.provider_router import read_selection
 
+        # Direct key inventory is enabled only in the explicit registered path.
+        self.registration = ProviderRegistration(
+            self.store._path.parent, bounded_vertex_admission=True
+        )
+        self.store = self.registration.store
+        self.snapshot = self.registration.snapshot_fence(self.browser)
         key = "fixture-user-direct-key-not-a-real-secret"
         cache_key = hashlib.sha256(("api_key" + key).encode()).hexdigest()
         cached = openai_connection._CredentialState(
@@ -1169,8 +1175,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(self.registration.router())
         prefix = "/api/ai/providers"
+        async def discover(token, mode):
+            self.assertEqual((token, mode), (key, "api_key"))
+            return openai_connection._CatalogResult(
+                {"status": "connected", "checked_at": "fixture", "ttl_seconds": 300},
+                {"gpt-6.1-sol"},
+            )
+
         with (
             patch.dict(openai_connection._credential_states, {cache_key: cached}),
+            patch.object(openai_connection, "_check", side_effect=discover),
             patch.object(cloud_auth, "_raw_session", return_value=self.raw),
         ):
             async with httpx.AsyncClient(
@@ -1843,9 +1857,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((direct_binding.kind, direct_binding.funding), ("api_key", "api_key"))
         self.assertEqual(direct_binding.effective_openai_mode(), "api_key")
         self.assertEqual(direct_binding.connection_id, "fixture-direct-key")
-        self.assertEqual(
-            direct_binding.authorization_generation, "fixture-direct-key-generation"
-        )
+        self.assertEqual(direct_binding.authorization_generation, "fixture-direct-key-generation")
         self.assertNotIn("openai_mode", _binding_json(direct_binding))
         self.assertIsNone(read_research_settlement(**direct_unknown))
         self.assertEqual((first.funding, second.funding), ("google_project", "personal"))

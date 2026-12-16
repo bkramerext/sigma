@@ -285,11 +285,17 @@ class RouteResolver:
                 or selected.catalog_current is None
                 or not selected.catalog_current()
             ):
-                raise projects.ProjectError("Direct API-key selection must be explicit and verified.")
-        if selected.kind == "chatgpt" and selected.transport_mode != "api_key" and (
-            self.personal_source is None
-            or not self.personal_source.verifies_scope(
-                selected.scope, project_id, selected.model, selected.effort
+                raise projects.ProjectError(
+                    "Direct API-key selection must be explicit and verified."
+                )
+        if (
+            selected.kind == "chatgpt"
+            and selected.transport_mode != "api_key"
+            and (
+                self.personal_source is None
+                or not self.personal_source.verifies_scope(
+                    selected.scope, project_id, selected.model, selected.effort
+                )
             )
         ):
             # A tagged workspace scope needs its own verified observation.

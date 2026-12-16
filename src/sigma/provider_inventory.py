@@ -23,7 +23,8 @@ from sigma import (
 from sigma.inference_adapter import InferenceBinding
 from sigma.inference_vertex import VertexCapability
 from sigma.openai_connection import AuthContext, models, sponsored_auth_context
-from sigma.provider_api_key import ApiKeyCredential, credential_fence as api_key_fence
+from sigma.provider_api_key import ApiKeyCredential
+from sigma.provider_api_key import credential_fence as api_key_fence
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
@@ -137,9 +138,7 @@ def api_key_scope(owner: str, credential: ApiKeyCredential) -> CatalogScope:
     )
 
 
-async def _api_key_row(
-    authority: BrowserAuthority, *, forced: bool
-) -> DiscoveredConnection:
+async def _api_key_row(authority: BrowserAuthority, *, forced: bool) -> DiscoveredConnection:
     workspace = cloud_workspaces.current()
     if workspace is None or workspace.verified_subject != authority.owner:
         raise ValueError("Verified provider workspace required.")

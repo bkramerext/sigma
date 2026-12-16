@@ -813,7 +813,9 @@ def make_provider_router(
         except (ValueError, RuntimeError, TimeoutError):
             # A failed persistence acknowledgement may be ambiguous. The
             # client must refresh status; never echo the secret or retry.
-            raise HTTPException(409, "API-key configuration not confirmed. Refresh status.") from None
+            raise HTTPException(
+                409, "API-key configuration not confirmed. Refresh status."
+            ) from None
 
     @router.get(_PREFIX + "/operations/{operation_id}")
     async def operation(request: Request, response: Response, operation_id: str):
