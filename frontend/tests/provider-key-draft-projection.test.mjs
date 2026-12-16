@@ -9,7 +9,7 @@ const raw = {
   connection_id: 'direct-key-connection', operation_id: 'original-operation',
   step: 'model_selection', actions: ['choose_model', 'cancel'],
   credential_configured: true, generation_verified: false, committed: false,
-  execution_available: false, model: null, effort: null, mode: 'standard',
+  execution_available: false, recovery: null, commit_policy: 'none', model: null, effort: null, mode: 'standard',
   maximum_reviewed_liability_usd: null,
 };
 const unavailable = {
@@ -64,9 +64,45 @@ test('future receipt states, extra secret fields and inconsistent flags fail clo
     {execution_available: true}, {generation_verified: true}, {committed: true},
     {actions: ['back', 'test']}, {step: 'verified'}, {step: 'constructor'},
     {recovery: {action: 'test', original: raw.operation_id}},
+    {commit_policy: 'automatic'}, {recovery: undefined},
     {token: 'never-accept-or-return-this'},
     {credential_configured: false}, {slot: 'invalid'}, {mode: 'pro'},
   ]) {
     assert.throws(() => projectKeyDraft({...unavailable, ...patch}), /provider draft/);
   }
+});
+
+test('real possible-send recovery permits only original status, including retired draft', () => {
+  const recovery = {operation_id: raw.operation_id, phase: 'test', revision: raw.revision};
+  for (const step of ['test_unavailable', 'cancelled', 'expired', 'stale']) {
+    const active = step === 'test_unavailable';
+    const projected = projectKeyDraft({
+      ...unavailable, step, revision: 'later-revision', recovery,
+      actions: active ? ['cancel'] : [], credential_configured: active,
+    });
+    const flow = openDraft(projected.view);
+    assert.equal(flow.view.test, 'unknown');
+    assert.deepEqual(draftActions(flow), ['status']);
+    assert.equal(automaticDraftAction(flow), null);
+    assert.equal(beginDraftAction(flow, 'test'), flow);
+    assert.equal(beginDraftAction(flow, 'back'), flow);
+    assert.equal(beginDraftAction(flow, 'cancel'), flow);
+    const status = beginDraftAction(flow, 'status');
+    assert.equal(status.pending.original, raw.operation_id);
+    assert.equal(status.pending.revision, raw.revision);
+    const unchanged = acceptDraftView(status, status.pending, projected.view);
+    assert.deepEqual(draftActions(unchanged), ['status']);
+  }
+});
+
+test('recovery cannot carry a different operation or permit a new send', () => {
+  const recovery = {operation_id: raw.operation_id, phase: 'test', revision: raw.revision};
+  const active = {...unavailable, actions: ['cancel'], recovery};
+  for (const patch of [
+    {actions: ['back', 'cancel']},
+    {recovery: {...recovery, operation_id: 'wrong'}},
+    {recovery: {...recovery, phase: 'commit'}},
+    {recovery: {...recovery, revision: ''}},
+    {recovery: {...recovery, secret: 'unknown-field'}},
+  ]) assert.throws(() => projectKeyDraft({...active, ...patch}), /provider draft/);
 });
