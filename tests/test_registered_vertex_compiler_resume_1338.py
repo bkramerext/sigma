@@ -392,7 +392,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaisesRegex(projects.ProjectError, "execution ceiling"):
             await execute_model_test(
-                registration, browser, replace(consent, operation_id=str(uuid4())),
+                registration,
+                browser,
+                replace(consent, operation_id=str(uuid4())),
                 transport=httpx2.MockTransport(forbidden),
             )
 
@@ -410,28 +412,27 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         )
         with patch.dict(VERTEX_MODELS, {selected.model: cheap}):
             test_budget = model_test_budget(selected)
-            self.assertLess(test_budget.cost_limit, Decimal("0.01"))
+            self.assertTrue(test_budget.cost_limit < Decimal("0.01"))
             for scenario in ("ok", "403", "404", "429", "malformed", "timeout", "incomplete"):
                 operation_id = str(uuid4())
                 test_consent = replace(
                     consent,
                     operation_id=operation_id,
                     budget_commitment=budget_commitment(test_budget),
-                    scope_commitment=scope_commitment(
-                        browser, selected, test_budget, operation_id
-                    ),
+                    scope_commitment=scope_commitment(browser, selected, test_budget, operation_id),
                 )
                 sends = []
 
-                async def generate(request, scenario=scenario, sends=sends):
+                async def generate(request, scenario=scenario, sends=sends, operation_id=operation_id):
                     sends.append(request)
                     self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                     self.assertIn("/projects/first-project/locations/global/", request.url.path)
                     self.assertIn(f"/models/{selected.model}:", request.url.path)
                     body = json.loads(request.content)
-                    self.assertEqual(body["contents"], [
-                        {"role": "user", "parts": [{"text": "Reply with exactly OK."}]}
-                    ])
+                    self.assertEqual(
+                        body["contents"],
+                        [{"role": "user", "parts": [{"text": "Reply with exactly OK."}]}],
+                    )
                     self.assertEqual(body["generationConfig"]["maxOutputTokens"], 512)
                     self.assertEqual(
                         body["generationConfig"]["thinkingConfig"], {"thinkingLevel": "HIGH"}
@@ -447,34 +448,46 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             ("intent", hashlib.sha256(request.content).hexdigest(), 1048576, 512),
                         )
                     if scenario in ("403", "404", "429"):
-                        return httpx2.Response(int(scenario), json={"error": {"message": "private"}})
+                        return httpx2.Response(
+                            int(scenario), json={"error": {"message": "private"}}
+                        )
                     if scenario == "malformed":
                         return httpx2.Response(200, content=b"{")
                     if scenario == "timeout":
                         raise httpx2.ReadTimeout("synthetic timeout")
-                    return httpx2.Response(200, json={
-                        "responseId": "fixture-response",
-                        "modelVersion": selected.model,
-                        "candidates": [{
-                            "content": {"role": "model", "parts": [{"text": "OK"}]},
-                            "finishReason": "MAX_TOKENS" if scenario == "incomplete" else "STOP",
-                        }],
-                        "usageMetadata": {
-                            "promptTokenCount": 20,
-                            "candidatesTokenCount": 2,
-                            "thoughtsTokenCount": 8,
-                            "cachedContentTokenCount": 0,
-                            "totalTokenCount": 30,
+                    return httpx2.Response(
+                        200,
+                        json={
+                            "responseId": "fixture-response",
+                            "modelVersion": selected.model,
+                            "candidates": [
+                                {
+                                    "content": {"role": "model", "parts": [{"text": "OK"}]},
+                                    "finishReason": "MAX_TOKENS"
+                                    if scenario == "incomplete"
+                                    else "STOP",
+                                }
+                            ],
+                            "usageMetadata": {
+                                "promptTokenCount": 20,
+                                "candidatesTokenCount": 2,
+                                "thoughtsTokenCount": 8,
+                                "cachedContentTokenCount": 0,
+                                "totalTokenCount": 30,
+                            },
                         },
-                    })
+                    )
 
                 outcome = await execute_model_test(
                     registration, browser, test_consent, transport=httpx2.MockTransport(generate)
                 )
                 self.assertEqual(len(sends), 1, (scenario, outcome))
                 expected = (
-                    "model_responded" if scenario == "ok" else
-                    "incomplete" if scenario == "incomplete" else "unknown_held"
+                    "model_responded"
+                    if scenario == "ok"
+                    else "incomplete"
+                    if scenario == "incomplete"
+                    else "unknown_held"
                 )
                 self.assertEqual(outcome["status"], expected, (scenario, outcome))
                 if scenario in ("403", "404", "429"):
@@ -487,7 +500,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(tuple(db.iterdump()), before)
                     claim = db.execute(
                         "SELECT state,held_units,charged_units FROM provider_attempts_v1 "
-                        "WHERE operation_id=?", (operation_id,)
+                        "WHERE operation_id=?",
+                        (operation_id,),
                     ).fetchone()
                     self.assertGreater(claim["held_units"], 0)
                     if expected == "unknown_held":
@@ -498,15 +512,20 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 if expected == "unknown_held":
                     with self.assertRaises(projects.ProjectError):
                         await execute_model_test(
-                            registration, browser, test_consent,
+                            registration,
+                            browser,
+                            test_consent,
                             transport=httpx2.MockTransport(forbidden),
                         )
                 else:
                     self.assertEqual(
                         await execute_model_test(
-                            registration, browser, test_consent,
+                            registration,
+                            browser,
+                            test_consent,
                             transport=httpx2.MockTransport(forbidden),
-                        ), outcome
+                        ),
+                        outcome,
                     )
                 self.assertEqual(len(sends), 1)
 

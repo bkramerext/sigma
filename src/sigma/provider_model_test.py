@@ -345,22 +345,37 @@ def _original_status(db, tables, row, operation, marker):
     )
     if not calls and not attempts and row["result"] is None:
         return result
-    if len(calls) != 1 or len(attempts) != 1 or not {
-        "provider_binding_evidence_v1",
-        "provider_receipt_evidence_v1",
-        "provider_job_caps_v1",
-    } <= tables:
+    if (
+        len(calls) != 1
+        or len(attempts) != 1
+        or not {
+            "provider_binding_evidence_v1",
+            "provider_receipt_evidence_v1",
+            "provider_job_caps_v1",
+        }
+        <= tables
+    ):
         raise unavailable
     attempt = attempts[0]
     if (
         tuple(calls[0])[:3] != (row["attempt_id"], operation.workspace_id, row["job_id"])
         or (
-            attempt["attempt_id"], attempt["workspace_id"], attempt["job_id"],
-            attempt["operation_id"], attempt["family"], attempt["kind"], attempt["funding"],
+            attempt["attempt_id"],
+            attempt["workspace_id"],
+            attempt["job_id"],
+            attempt["operation_id"],
+            attempt["family"],
+            attempt["kind"],
+            attempt["funding"],
         )
         != (
-            row["attempt_id"], operation.workspace_id, row["job_id"],
-            operation.operation_id, "vertex", "gemini", "google_project",
+            row["attempt_id"],
+            operation.workspace_id,
+            row["job_id"],
+            operation.operation_id,
+            "vertex",
+            "gemini",
+            "google_project",
         )
         or not attempt["claim_id"]
     ):
@@ -380,9 +395,8 @@ def _original_status(db, tables, row, operation, marker):
         or selection["version"] != 2
         or evidence["session_generation"] != selection["session_generation"]
         or cap is None
-        or tuple(cap) != (
-            row["call_limit"], row["token_limit"], row["cost_scope"], row["cost_limit_units"]
-        )
+        or tuple(cap)
+        != (row["call_limit"], row["token_limit"], row["cost_scope"], row["cost_limit_units"])
     ):
         raise unavailable
     binding = InferenceBinding(**json.loads(evidence["binding_json"]))
@@ -390,16 +404,37 @@ def _original_status(db, tables, row, operation, marker):
         _binding_json(binding) != evidence["binding_json"]
         or _digest(binding) != attempt["binding_digest"]
         or (
-            binding.owner, binding.project, binding.operation_id, binding.attempt_id,
-            binding.connection_id, binding.family, binding.kind, binding.funding,
-            binding.model, binding.effort, binding.reasoning_mode, binding.location,
-            binding.inference_principal, binding.billing_project, binding.authorization_generation,
+            binding.owner,
+            binding.project,
+            binding.operation_id,
+            binding.attempt_id,
+            binding.connection_id,
+            binding.family,
+            binding.kind,
+            binding.funding,
+            binding.model,
+            binding.effort,
+            binding.reasoning_mode,
+            binding.location,
+            binding.inference_principal,
+            binding.billing_project,
+            binding.authorization_generation,
         )
         != (
-            row["owner"], operation.scope_key, operation.operation_id, row["attempt_id"],
-            selection["connection_id"], "vertex", "gemini", selection["funding"],
-            selection["model"], selection["effort"], selection["mode"], selection["region"],
-            selection["inference_principal"], selection["billing_project"],
+            row["owner"],
+            operation.scope_key,
+            operation.operation_id,
+            row["attempt_id"],
+            selection["connection_id"],
+            "vertex",
+            "gemini",
+            selection["funding"],
+            selection["model"],
+            selection["effort"],
+            selection["mode"],
+            selection["region"],
+            selection["inference_principal"],
+            selection["billing_project"],
             selection["authorization_generation"],
         )
         or (attempt["model"], attempt["effort"]) != (binding.model, binding.effort)
@@ -415,9 +450,8 @@ def _original_status(db, tables, row, operation, marker):
         or not 0 < attempt["wire_bytes"] <= attempt["input_bound"]
         or attempt["input_bound"] + attempt["output_bound"] > row["token_limit"]
         or tariff is None
-        or attempt["held_units"] != _units(
-            maximum_liability(tariff, attempt["input_bound"], attempt["output_bound"])
-        )
+        or attempt["held_units"]
+        != _units(maximum_liability(tariff, attempt["input_bound"], attempt["output_bound"]))
         or not 0 < attempt["held_units"] <= row["cost_limit_units"]
     ):
         raise unavailable
@@ -429,7 +463,8 @@ def _original_status(db, tables, row, operation, marker):
             not isinstance(saved, dict)
             or semantic_digest(saved) != row["result_sha"]
             or saved.get("status") not in ("model_responded", "response_not_accepted", "incomplete")
-            or saved != {
+            or saved
+            != {
                 **result,
                 "status": saved["status"],
                 "http_status": 200,
@@ -630,7 +665,10 @@ def validate_diagnostic_claim(
     if not isinstance(claim, DiagnosticClaim) or wire is None or wire.binding != binding:
         raise ProjectError("Diagnostic model dispatch is not enabled.")
     browser, selected, budget, consent = (
-        claim.browser, claim.selected, claim.budget, claim.consent
+        claim.browser,
+        claim.selected,
+        claim.budget,
+        claim.consent,
     )
     _require_test_cost(budget)
     selection = diagnostic_selection(browser, selected)
@@ -679,26 +717,61 @@ def validate_diagnostic_claim(
         or policy.token_limit != budget.token_limit
         or policy.cumulative_input_limit is not None
         or (
-            consent.slot, consent.connection_id, consent.model, consent.effort,
-            consent.mode, consent.transport, consent.funding, consent.region,
-            consent.selection_revision, consent.preference_revision,
+            consent.slot,
+            consent.connection_id,
+            consent.model,
+            consent.effort,
+            consent.mode,
+            consent.transport,
+            consent.funding,
+            consent.region,
+            consent.selection_revision,
+            consent.preference_revision,
         )
         != (
-            selected.slot, selected.connection_id, selected.model, selected.effort,
-            selected.reasoning_mode, selected.transport_mode, "google_project",
-            selected.scope.location, selected.selection_revision, selected.preference_revision,
+            selected.slot,
+            selected.connection_id,
+            selected.model,
+            selected.effort,
+            selected.reasoning_mode,
+            selected.transport_mode,
+            "google_project",
+            selected.scope.location,
+            selected.selection_revision,
+            selected.preference_revision,
         )
         or (
-            binding.owner, binding.project, binding.operation_id, binding.attempt_id,
-            binding.connection_id, binding.family, binding.kind, binding.funding,
-            binding.model, binding.effort, binding.reasoning_mode, binding.location,
-            binding.inference_principal, binding.billing_project, binding.authorization_generation,
+            binding.owner,
+            binding.project,
+            binding.operation_id,
+            binding.attempt_id,
+            binding.connection_id,
+            binding.family,
+            binding.kind,
+            binding.funding,
+            binding.model,
+            binding.effort,
+            binding.reasoning_mode,
+            binding.location,
+            binding.inference_principal,
+            binding.billing_project,
+            binding.authorization_generation,
         )
         != (
-            browser.owner, op.scope_key, op.operation_id, job.attempt_id,
-            selected.connection_id, "vertex", "gemini", "google_project",
-            selected.model, selected.effort, "standard", selected.scope.location,
-            selected.scope.inference_principal, selected.scope.billing_project,
+            browser.owner,
+            op.scope_key,
+            op.operation_id,
+            job.attempt_id,
+            selected.connection_id,
+            "vertex",
+            "gemini",
+            "google_project",
+            selected.model,
+            selected.effort,
+            "standard",
+            selected.scope.location,
+            selected.scope.inference_principal,
+            selected.scope.billing_project,
             selected.scope.authorization_generation,
         )
     ):
@@ -711,9 +784,13 @@ def validate_diagnostic_claim(
     if (
         set(body) != {"contents", "generationConfig"}
         or body["contents"] != [{"role": "user", "parts": [{"text": PROMPT}]}]
-        or set(config) - {
-            "maxOutputTokens", "thinkingConfig", "candidateCount",
-            "responseModalities", "responseMimeType",
+        or set(config)
+        - {
+            "maxOutputTokens",
+            "thinkingConfig",
+            "candidateCount",
+            "responseModalities",
+            "responseMimeType",
         }
         or config.get("responseMimeType") not in (None, "text/plain")
         or wire.body_bytes > budget.limits.max_request_bytes
@@ -722,8 +799,7 @@ def validate_diagnostic_claim(
         or policy.input_bound != bounds.input_tokens
         or policy.output_bound != bounds.output_tokens
         or policy.tariff != ordinary_vertex_settlement_tariff(binding, bounds.tariff)
-        or maximum_liability(policy.tariff, policy.input_bound, policy.output_bound)
-        > MAX_TEST_COST
+        or maximum_liability(policy.tariff, policy.input_bound, policy.output_bound) > MAX_TEST_COST
     ):
         raise ProjectError("Diagnostic wire or reviewed liability changed.")
 
