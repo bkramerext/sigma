@@ -129,6 +129,8 @@ export function ProviderKeyDraftDialog({projection, flow, catalogRead, preview, 
         {can('back') && <button type="button" className="text-view-link" onClick={() => onAction('back')}>Back</button>}
         {flow.error?.retry && can(flow.error.retry) && (flow.error.retry !== 'commit' || projection.expiresAt * 1000 > Date.now()) && <button type="button" className="text-view-link" onClick={onRetry}>Retry</button>}
         {!flow.error && can('status') && <button type="button" className="text-view-link" onClick={() => onAction('status')}>Retry</button>}
+        {!flow.error && flow.view.commitPolicy === 'retry_only' && can('commit')
+          && projection.expiresAt * 1000 > Date.now() && <button type="button" className="text-view-link" onClick={() => onAction('commit')}>Retry</button>}
         {can('cancel') && !autoCommit && <button type="button" className="text-view-link" onClick={() => onAction('cancel')}>Cancel</button>}
       </div>
     </div>
