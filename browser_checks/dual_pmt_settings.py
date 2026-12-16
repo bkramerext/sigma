@@ -105,7 +105,9 @@ def main():
             test_connection.click()
             setup = dialog.get_by_role("group", name="Connection setup check")
             expect(setup).to_contain_text("No generation request is sent")
-            expect(setup).to_contain_text("current configured slot is not independently live-verified")
+            expect(setup).to_contain_text(
+                "current configured slot is not independently live-verified"
+            )
             setup.get_by_role("button", name="Check setup (no generation request)").click()
             expect(setup).to_contain_text("Primary: ChatGPT Sponsored · Sol · High")
             expect(setup).to_contain_text("Model generation access not verified")
