@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class ModelTestRequestError extends Error {
@@ -249,17 +249,15 @@ return {
       const saved = journal.diagnostic(slot);
       if (!saved?.attempted) return null;
       const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot);
-      // Original receipts must not be presented as proof for a different PMT.
-      if (saved.selection !== selectionRevision || saved.preference !== preferenceRevision) {
-        // A definitively settled earlier test cannot verify the changed PMT.
-        // The user's new click can test that PMT only after original settlement.
-        if (result.physical_receipt_verified && result.http_status === 200
-          && ['model_responded', 'response_not_accepted', 'incomplete'].includes(result.status)) {
-          journal.finishDiagnostic(slot, saved.id);
-          return null;
-        }
-        throw new ModelTestRequestError('previous_selection');
+      scoped.throwIfAborted();
+      const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision;
+      if (modelTestSettled(result)) {
+        // This click reconciled the original attempt. Release only proven
+        // settlement; a subsequent explicit click may run a new test.
+        journal.finishDiagnostic(slot, saved.id);
+        return matches ? result : null;
       }
+      if (!matches) throw new ModelTestRequestError('previous_selection');
       return result;
     });
   },
@@ -269,7 +267,12 @@ return {
       if (scoped.aborted) throw new OperationUnresolved();
       // Record before POST. Never resend after a timeout, close or ambiguous error.
       journal.markDiagnosticAttempt(preview);
-      return modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot);
+      const result = modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot);
+      scoped.throwIfAborted();
+      // A received, verified terminal result is settled, not an unresolved
+      // attempt. Another explicit Test model click must test present access.
+      if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id);
+      return result;
     });
   },
   async select(connectionId, revision, signal, enabled = true, slot = 'primary') {

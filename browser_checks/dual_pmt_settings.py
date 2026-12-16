@@ -99,7 +99,7 @@ def main():
                         assert consent["budget_commitment"] == "a" * 64
                         assert consent["scope_commitment"] == "b" * 64
                         execute_ids.append(operation_id)
-                        http = 200 if test_scenario == "success" else 404
+                        http = 200 if test_scenario in ("success", "lost_success") else 404
                         result = {
                             "slot": "secondary",
                             "status": "model_responded" if http == 200 else "unknown_held",
@@ -108,7 +108,10 @@ def main():
                             "execution_available": False,
                         }
                         original_results[operation_id] = result
-                        route.fulfill(json=result)
+                        if test_scenario == "lost_success":
+                            route.abort()
+                        else:
+                            route.fulfill(json=result)
                     elif url.path.startswith("/api/ai/providers/model-test/status/"):
                         assert route.request.method == "GET"
                         operation_id = url.path.rsplit("/", 1)[-1]
@@ -360,25 +363,28 @@ def main():
             test_model.click()
             expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
             assert len(execute_ids) == 1 and execute_ids[0] == test_ids[-1]
+            # A known success never substitutes for a fresh entitlement test.
+            test_scenario = "lost_success"
+            test_model.click()
+            expect(toast).to_contain_text("outcome is unknown")
+            assert len(execute_ids) == 2 and execute_ids[0] != execute_ids[1]
             close_dialog()
             open_dialog()
             ready_slot(secondary, start.secondary)
             test_model.click()
             expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
-            assert len(execute_ids) == 1
-            # Reset only the mock journal to exercise a separate provider rejection.
-            page.evaluate(
-                "sessionStorage.removeItem('sigma.model-test.dual-pmt-browser-fixture.secondary')"
-            )
+            assert len(execute_ids) == 2
+            # Reconciled settlement permits a fresh explicit test. Simulate
+            # Google revoking access without any local PMT revision change.
             test_scenario = "rejected"
             test_model.click()
             expect(toast).to_contain_text("configured Google Cloud project (404)")
             expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
-            assert len(execute_ids) == 2
+            assert len(execute_ids) == 3 and len(set(execute_ids)) == 3
             test_model.click()
             expect(toast).to_contain_text("configured Google Cloud project (404)")
             expect(test_model).to_be_enabled()
-            assert len(execute_ids) == 2
+            assert len(execute_ids) == 3
             assert_unchanged(start, fixture.readback())
             body = dialog.locator(".model-provider-fields")
             close_button = dialog.get_by_role("button", name="Close model provider", exact=True)

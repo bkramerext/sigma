@@ -239,6 +239,13 @@ export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestSt
   return value as unknown as ModelTestStatus;
 }
 
+/** Only a proven settled original receipt permits a future explicit new test.
+ * HTTP denial observations can still have an unknown hold; never clear those. */
+export function modelTestSettled(status: ModelTestStatus): boolean {
+  return status.physical_receipt_verified === true && status.http_status === 200
+    && ['model_responded', 'response_not_accepted', 'incomplete'].includes(status.status);
+}
+
 /** Only original physical receipt evidence can make the entitlement test succeed. */
 export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean; message: string } {
   if (status.status === 'model_responded' && status.http_status === 200 && status.physical_receipt_verified) {
