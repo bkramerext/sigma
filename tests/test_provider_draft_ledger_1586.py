@@ -10,12 +10,12 @@ from uuid import uuid4
 import httpx
 
 from sigma import (
-    ai_store,
     cloud_auth,
     cloud_research,
     cloud_workspaces,
     login_sessions,
     provider_api_key,
+    provider_draft_catalog,
     provider_draft_dispatch,
     provider_draft_ledger,
     provider_draft_publication,
@@ -24,9 +24,7 @@ from sigma import (
 from sigma.projects import ProjectError
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability
 from sigma.provider_settings import ProviderSettings
-from sigma.provider_workspace_operations import semantic_digest
 
 
 class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
@@ -92,39 +90,30 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             model="gpt-6-luna",
             effort="low",
         )
-        path = ai_store.personal_directory_for_subject(owner)
-        async with ai_store.transaction_at(path) as state:
-            saved = state[provider_key_draft._DRAFTS][self.draft["draft_id"]]
-            binding = provider_draft_ledger._binding(self.browser, saved)
-            self.commitment = semantic_digest(provider_draft_ledger._intent(self.browser, saved))
-        self.scope = CatalogScope(
-            owner,
-            binding.connection_id,
-            "openai",
-            binding.inference_principal,
-            None,
-            None,
-            binding.authorization_generation,
-            "openai-reviewed-2026-10-23",
-        )
         self.cache = CatalogCache()
 
-        async def load():
-            return (
-                (
-                    ReviewedCapability("gpt-6-luna", "Luna", (("low", "Low"),), True, True),
-                    ModelEvidence(
-                        self.scope,
-                        "gpt-6-luna",
-                        True,
-                        False,
-                        "available",
-                        admission_eligible=True,
-                    ),
-                ),
+        def catalog_response(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(
+                request.headers["Authorization"], "Bearer synthetic-draft-key-never-sent"
+            )
+            return httpx.Response(
+                200, json={"object": "list", "data": [{"id": "gpt-6-luna"}]}
             )
 
-        self.rows = await self.cache.get(self.scope, load)
+        _, self.rows = await provider_draft_catalog.discover_draft_catalog(
+            self.browser, self.store, self.draft["draft_id"],
+            revision=self.draft["revision"], cache=self.cache,
+            transport=httpx.MockTransport(catalog_response),
+        )
+        self.scope = self.rows[0][1].scope
+        preview = await provider_draft_catalog.preview_draft_test(
+            self.browser, self.store, self.draft["draft_id"],
+            revision=self.draft["revision"], cache=self.cache, rows=self.rows,
+        )
+        self.assertFalse(preview["execution_available"])
+        self.draft["revision"] = preview["revision"]
+        self.commitment = preview["scope_commitment"]
 
     async def reserve(self, **changes):
         arguments = {
