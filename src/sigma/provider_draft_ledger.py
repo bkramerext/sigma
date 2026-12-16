@@ -74,6 +74,7 @@ def _intent(browser: BrowserAuthority, draft: dict) -> dict:
         "binding": json.loads(_binding_json(binding)),
         "baseline_digest": semantic_digest(draft["baseline"]),
         "key_revision": draft["key_revision"],
+        "catalog_revision": draft["catalog_revision"],
         "wire_sha": wire.body_sha256,
         "wire_bytes": wire.body_bytes,
         "input_bound": test.bounds.input_tokens,
@@ -194,7 +195,12 @@ async def reserve_draft_diagnostic(
                 binding.authorization_generation,
                 "openai-reviewed-2026-10-23",
             )
-            if not cache.is_current(scope, catalog_rows):
+            from sigma.provider_draft_catalog import catalog_commitment
+
+            if (
+                not cache.is_current(scope, catalog_rows)
+                or draft.get("catalog_revision") != catalog_commitment(catalog_rows)
+            ):
                 raise ProjectError("Draft catalog unavailable.")
             matching = [row for row in catalog_rows if row[0].model_id == binding.model]
             if len(matching) != 1:
@@ -279,7 +285,7 @@ def _original_draft_status_locked(
         test = prepare_api_key_test(binding)
         wire = test.prepared.admission
         if (
-            intent.get("session_generation") != browser.generation
+            marker.get("owner") != browser.owner
             or binding.owner != browser.owner
             or binding.project != op.scope_key
             or binding.operation_id != operation_id
@@ -296,9 +302,38 @@ def _original_draft_status_locked(
         ):
             raise ProjectError("Original draft diagnostic identity changed.")
         if row["result"] is None:
-            # A reserved workspace journal is not proof of a physical claim
-            # or a monetary hold. Do not label a missing claim as held.
-            return {"operation_id": operation_id, "status": "unknown"}
+            # Only a terminal journal with no physical attempt or call proves
+            # no send. A running/missing journal is not sufficient.
+            job = db.execute(
+                "SELECT status FROM jobs WHERE session_id=? AND workspace_id=?",
+                (row["job_id"], workspace.workspace_id),
+            ).fetchone()
+            tables = {
+                entry[0] for entry in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            attempt = (
+                db.execute(
+                    "SELECT state,conflict,held_units FROM provider_attempts_v1 "
+                    "WHERE attempt_id=? AND job_id=? AND workspace_id=?",
+                    (binding.attempt_id, row["job_id"], workspace.workspace_id),
+                ).fetchone()
+                if "provider_attempts_v1" in tables else None
+            )
+            call = db.execute(
+                "SELECT status FROM calls WHERE session_id=?",
+                (row["job_id"],),
+            ).fetchone()
+            status = "unknown"
+            if attempt is None and call is None and job is not None and job["status"] == "terminal":
+                status = "not_dispatched"
+            elif attempt is not None and call is not None:
+                if attempt["state"] in ("intent", "unknown") and attempt["held_units"] is not None:
+                    status = "unknown_held"
+                elif attempt["state"] == "settled" and not attempt["conflict"]:
+                    status = "response_not_verified"
+            return {"operation_id": operation_id, "status": status}
         _settlement(db, row, op, browser.owner)
         saved = json.loads(row["result"])
         attempt = db.execute(

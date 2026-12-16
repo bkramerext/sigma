@@ -191,7 +191,8 @@ export type ModelTestPreview = {
   budget_commitment: string; scope_commitment: string;
   maximum_reviewed_liability_usd: string; maximum_test_liability_usd: string;
   total_token_bound: number; output_token_bound: number; execution_available: boolean;
-  status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready';
+  one_shot?: boolean;
+  status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready' | 'one_shot_used';
   client_execution_attempted?: boolean;
 };
 export type ModelTestStatus = {
@@ -202,18 +203,42 @@ const modelTestRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const decimalUsd = (value: unknown): value is string =>
   typeof value === 'string' && /^\d+(\.\d+)?$/.test(value) && value.length <= 32;
+/** Compare bounded decimal strings exactly, without binary float rounding at the cap. */
+function usdKey(value: string): string {
+  const [whole, fraction = ''] = value.split('.');
+  return whole.padStart(32, '0') + fraction.padEnd(32, '0');
+}
+function modelTestBudgetWithin(preview: Pick<ModelTestPreview, 'one_shot' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
+  const oneShot = preview.one_shot;
+  const amount = preview.maximum_reviewed_liability_usd;
+  const ceiling = preview.maximum_test_liability_usd;
+  if ((oneShot !== undefined && typeof oneShot !== 'boolean')
+    || !decimalUsd(amount) || !decimalUsd(ceiling)) return false;
+  return usdKey(amount) > usdKey('0') && usdKey(amount) <= usdKey(ceiling)
+    && usdKey(ceiling) <= usdKey(oneShot === true ? '1.58' : '0.01');
+}
+export const ONE_SHOT_USED_MESSAGE = 'The one-time Gemini test authorization has already been used. No new model request was sent.';
+export function modelTestBlockedMessage(preview: ModelTestPreview): string {
+  if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
+  if (preview.status === 'cost_bound_unavailable') return preview.one_shot === true
+    ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
+    : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
+  return 'Model test unavailable for this saved model. No model request was sent.';
+}
 export function modelTestPreviewValue(value: unknown, slot: PMTSlot, id: string): ModelTestPreview {
   if (!modelTestRecord(value) || value.operation_id !== id || value.slot !== slot
     || value.transport !== 'gemini' || value.funding !== 'google_project' || value.region !== 'global'
     || !['standard', 'pro'].includes(String(value.mode))
-    || !['cost_bound_unavailable', 'dispatch_disabled', 'ready'].includes(String(value.status))
+    || (value.one_shot !== undefined && typeof value.one_shot !== 'boolean')
+    || !['cost_bound_unavailable', 'dispatch_disabled', 'ready', 'one_shot_used'].includes(String(value.status))
     || typeof value.execution_available !== 'boolean'
     || !decimalUsd(value.maximum_reviewed_liability_usd) || !decimalUsd(value.maximum_test_liability_usd)
     || !['model', 'effort', 'selection_revision', 'preference_revision'].every(k => typeof value[k] === 'string' && !!value[k])
     || !['budget_commitment', 'scope_commitment'].every(k => typeof value[k] === 'string' && /^[a-f0-9]{64}$/.test(value[k] as string))
     || !Number.isSafeInteger(value.total_token_bound) || !Number.isSafeInteger(value.output_token_bound)
     || Number(value.output_token_bound) < 1 || Number(value.total_token_bound) < Number(value.output_token_bound)
-    || (value.execution_available && (value.status !== 'ready' || Number(value.maximum_reviewed_liability_usd) > Number(value.maximum_test_liability_usd)))) {
+    || (value.execution_available && (value.status !== 'ready'
+      || !modelTestBudgetWithin(value as unknown as ModelTestPreview)))) {
     throw new Error('Model test preview unavailable.');
   }
   return value as unknown as ModelTestPreview;
@@ -226,21 +251,21 @@ export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: In
     && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
     && preview.effort === catalog.selected_thinking_id && preview.mode === (catalog.selected_mode_id ?? 'standard');
 }
-/** The production cap remains $0.01. Only a validated server-ready preview
- * and the user's explicit Test model click can construct the public consent body. */
+/** Ordinary tests remain capped at $0.01; only an authenticated server-ready
+ * one-shot preview may use the distinct $1.58 ceiling. The backend owns
+ * the grant and all admission decisions; the client never submits a cap. */
 export function modelTestCanExecute(preview: ModelTestPreview): boolean {
   return preview.execution_available === true && preview.status === 'ready'
     && !preview.client_execution_attempted
-    && Number(preview.maximum_reviewed_liability_usd) > 0
-    && Number(preview.maximum_reviewed_liability_usd) <= Number(preview.maximum_test_liability_usd)
-    && Number(preview.maximum_test_liability_usd) <= 0.01;
+    && modelTestBudgetWithin(preview);
 }
 export function modelTestConsentBody(preview: ModelTestPreview) {
   if (!modelTestCanExecute(preview)) throw new Error('Model test execution unavailable.');
   const { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
     preference_revision, budget_commitment, scope_commitment } = preview;
   return { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
-    preference_revision, budget_commitment, scope_commitment, consented: true as const };
+    preference_revision, budget_commitment, scope_commitment,
+    ...(preview.one_shot === undefined ? {} : { one_shot: preview.one_shot }), consented: true as const };
 }
 export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestStatus {
   if (!modelTestRecord(value) || value.slot !== slot

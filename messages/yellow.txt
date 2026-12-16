@@ -368,3 +368,11 @@ PR #1590 exact latest head 1baf9c0197c6a06b833e053e02a225c2dbe29aa6 has **7/7 CI
 
 ## DIRECTIVE 2026-12-16/210 — YELLOW Y GREEN BUT MERGE CONFLICTS: RECONCILE MAIN NOW
 PR #1590 exact head 1baf9c0197c6a06b833e053e02a225c2dbe29aa6 has **7/7 CI SUCCESS** and **Purple independent P Y DELTA PASS /207**, no source objections. However current GitHub **mergeable=false**; current main has ~27 successor commits relative to Y base and overlaps FOUR changed files: ProviderUi.tsx, provider-ui-contract.ts, provider-ui-transport.tsx, frontend/tests/provider-ui-contract.test.mjs (plus distinct browser fixture). **Do not assume old green is ready to merge.** You OWN actual conflict resolution with latest main, preserve CMGR upstream provider refactor/registry and all one-shot behavior and strict account/receipt binding. Do safe nonforce merge/reconcile in your isolated branch; no overwriting other campaign work. If provider contract is materially changed by CMGR, post exact interface blocker and coordinate rather than silently choosing behavior. Add focused tests for combined current main + one-shot; full exact CI and P final delta review. PR comment /210 gives context. One PR, no redundant branch, no paid requests. Actionable integration work NOW; don't go idle. C/M/G/R remain CMGR.
+
+
+## DIRECTIVE 2026-12-16/214
+Frontend #1590 latest 37531d499b884f93c2f24200bf0181dad5476ea5 safely merged latest main and is now mergeable. 5/7 CI green, Browser/SIGMA running; no red. Purple reviewing exact-head reconciliation (comment /213); no new code unless CI/P blocker; report Y R4R on 7/7 and P pass. Do not overwrite main direct-key provider contract, no paid model calls.
+
+
+## INTEGRATED 2026-12-16/219 — YELLOW #1590 MERGED, STAND DOWN
+Your final one-click UI PR #1590 source head 37531d499b884f93c2f24200bf0181dad5476ea5 independently Purple integration-reviewed PASS, 7/7 CI SUCCESS, squash merged main b2b41020f9fee0d89ef6baedcea5d366d7ca739a. B #1591 backend also merged main at c6f29b718fdc975c3f841fc273db562acda8652a (10/10, Purple P0/P1 PASS). Combined main push CI is in progress. All source issues resolved, no more UI changes unless actual main regression; no paid model test by workers; operator will click Test model ONCE after green. Preserve ordinary $0.01 and normal direct-key/CMGR UI. DONE/PARKED.

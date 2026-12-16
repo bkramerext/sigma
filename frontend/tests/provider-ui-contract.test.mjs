@@ -342,7 +342,7 @@ test('setup checks distinct slot preferences on one connection without inventing
   assert.equal(c.cutoffWarning, true);
 });
 
-import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody, modelTestOutcome, modelTestSettled } from '../src/provider-ui-contract.ts';
+import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody, modelTestOutcome, modelTestSettled, modelTestBlockedMessage } from '../src/provider-ui-contract.ts';
 test('model test preview binds to original UUID, exact saved slot and PMT; status cannot invent success', () => {
   const id = 'a0000000-0000-4000-8000-000000000001';
   const preview = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.576704', maximum_test_liability_usd: '0.01', total_token_bound: 1049088, output_token_bound: 512, execution_available: false, status: 'cost_bound_unavailable'};
@@ -394,4 +394,45 @@ test('only verified terminal original receipts release the diagnostic journal', 
   for (const status of ['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'unknown_held']) {
     assert.equal(modelTestSettled({...original, status}), false);
   }
+});
+
+test('distinct one-shot preview is exact-decimal capped and submits only the server-bound grant flag, not cost', () => {
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  const base = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.58', maximum_test_liability_usd: '1.58', total_token_bound: 1049088, output_token_bound: 512, execution_available: true, status: 'ready', one_shot: true};
+  const ready = modelTestPreviewValue(base, 'secondary', id);
+  assert.equal(modelTestCanExecute(ready), true);
+  assert.equal(modelTestPreviewMatches(ready, setupInventory, 'secondary', setupCatalog), true);
+  assert.equal(modelTestCanExecute({...ready, maximum_reviewed_liability_usd: '1.576704'}), true);
+  for (const amount of ['1.580001', '1.58000000000000000000000000001', '0']) {
+    assert.equal(modelTestCanExecute({...ready, maximum_reviewed_liability_usd: amount}), false);
+    assert.throws(() => modelTestPreviewValue({...ready, maximum_reviewed_liability_usd: amount}, 'secondary', id));
+  }
+  for (const one_shot of [undefined, false, 'true']) {
+    assert.equal(modelTestCanExecute({...ready, one_shot}), false);
+    assert.throws(() => modelTestPreviewValue({...ready, one_shot}, 'secondary', id));
+  }
+  assert.equal(modelTestCanExecute({...ready, maximum_test_liability_usd: '1.580001'}), false);
+  assert.equal(modelTestCanExecute({...ready, client_execution_attempted: true}), false);
+  const consent = modelTestConsentBody(ready);
+  assert.equal(consent.consented, true);
+  assert.equal(consent.one_shot, true);
+  assert.equal('authorization_mode' in consent, false);
+  assert.equal('maximum_test_liability_usd' in consent, false);
+  assert.equal('maximum_reviewed_liability_usd' in consent, false);
+  const used = modelTestPreviewValue({...ready, status: 'one_shot_used', execution_available: false}, 'secondary', id);
+  assert.equal(modelTestCanExecute(used), false);
+  assert.match(modelTestBlockedMessage(used), /already been used/);
+  assert.throws(() => modelTestPreviewValue({...used, execution_available: true}, 'secondary', id));
+  const ordinary = {...base, one_shot: false, maximum_reviewed_liability_usd: '0.01', maximum_test_liability_usd: '0.01'};
+  assert.equal(modelTestCanExecute(modelTestPreviewValue(ordinary, 'secondary', id)), true);
+  assert.equal(modelTestConsentBody(ordinary).one_shot, false);
+  assert.equal(modelTestCanExecute({...ordinary, maximum_reviewed_liability_usd: '0.010001'}), false);
+});
+
+// Combined direct-key and Gemini diagnostic contract: the new direct-key
+// connection method is not authority to spend the exceptional Gemini grant.
+test('one-shot model test cannot match a direct-key ChatGPT saved connection', () => {
+  const inventory = {...setupInventory, connections: setupInventory.connections.map(c => c.connection_id === 'c2' ? {...c, provider: 'chatgpt', method: 'api_key'} : c)};
+  const preview = {slot: 'secondary', selection_revision: inventory.revision, preference_revision: setupCatalog.revision, model: setupCatalog.selected_model_id, effort: setupCatalog.selected_thinking_id, mode: 'standard', one_shot: true};
+  assert.equal(modelTestPreviewMatches(preview, inventory, 'secondary', setupCatalog), false);
 });

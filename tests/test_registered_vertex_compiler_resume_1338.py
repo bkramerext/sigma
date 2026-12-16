@@ -46,6 +46,7 @@ from sigma.provider_admission import _receipt_digest, _receipt_from_row
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_model_test import (
     ModelTestConsent,
+    _require_test_cost,
     budget_commitment,
     diagnose_model_test,
     execute_model_test,
@@ -806,6 +807,139 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             ),
             settings,
         )
+
+        # The prior fixture uses a member, who cannot use the exceptional
+        # local owner grant. Promote the same verified test identity to the
+        # configured local administrator, without changing the saved PMT.
+        with patch.dict(os.environ, {"SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": fixture.email}):
+            principal = cloud_auth.resolve_session(browser.proof)
+            assert principal is not None
+            self.assertEqual(principal.role, "admin")
+            self.assertEqual(budget.cost_limit, Decimal("1.576704"))
+            for amount in ("0.01", "1.58"):
+                _require_test_cost(replace(budget, cost_limit=Decimal(amount)), one_shot=True)
+            with self.assertRaises(projects.ProjectError):
+                _require_test_cost(replace(budget, cost_limit=Decimal("1.580001")), one_shot=True)
+            with self.assertRaises(projects.ProjectError):
+                _require_test_cost(replace(budget, cost_limit=Decimal("0.010001")))
+
+            async def one_preview(slot="secondary"):
+                response = await diagnostic_request(
+                    "POST", "preview", params={"slot": slot, "operation_id": str(uuid4())}
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            with patch(
+                "sigma.provider_model_test.model_test_budget",
+                return_value=replace(budget, cost_limit=Decimal("1.580001")),
+            ):
+                over = await one_preview()
+                self.assertEqual(over["status"], "cost_bound_unavailable")
+                self.assertFalse(over["execution_available"])
+
+            first_preview = await one_preview()
+            second = await one_preview("primary")
+            for candidate in (first_preview, second):
+                self.assertEqual(candidate["status"], "ready")
+                self.assertTrue(candidate["execution_available"])
+                self.assertTrue(candidate["one_shot"])
+                self.assertEqual(candidate["maximum_test_liability_usd"], "1.58")
+
+            first_body = {**execute_body(first_preview), "one_shot": True}
+            second_body = {**execute_body(second), "one_shot": True}
+            invalid = await diagnostic_request(
+                "POST", "execute", json={**first_body, "scope_commitment": "0" * 64}
+            )
+            self.assertEqual(invalid.status_code, 409)
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            sends = []
+
+            async def one_generate(request):
+                sends.append(request)
+                self.assertEqual(
+                    json.loads(request.content)["contents"],
+                    [{"role": "user", "parts": [{"text": "Reply with exactly OK."}]}],
+                )
+                with cloud_research._transaction() as db:
+                    grant = db.execute("SELECT * FROM model_test_one_shot_v1").fetchone()
+                    self.assertEqual(grant["operation_id"], first_preview["operation_id"])
+                    self.assertEqual(grant["owner"], browser.owner)
+                    self.assertEqual(
+                        grant["cost_units"], int(Decimal("1.576704") * cloud_research.USD_UNITS)
+                    )
+                entered.set()
+                await release.wait()
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "one-shot-fixture",
+                        "modelVersion": selected.model,
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": [{"text": "OK"}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 20,
+                            "candidatesTokenCount": 2,
+                            "thoughtsTokenCount": 8,
+                            "cachedContentTokenCount": 0,
+                            "totalTokenCount": 30,
+                        },
+                    },
+                )
+
+            async def one_execute(reg, auth, submitted):
+                return await execute_model_test(
+                    reg, auth, submitted, transport=httpx2.MockTransport(one_generate)
+                )
+
+            with patch("sigma.provider_model_test.execute_model_test", one_execute):
+                winner = asyncio.create_task(diagnostic_request("POST", "execute", json=first_body))
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=10)
+                    losing = await diagnostic_request("POST", "execute", json=second_body)
+                    self.assertEqual(losing.status_code, 409, losing.text)
+                    self.assertEqual(losing.json()["status"], "one_shot_used")
+                    pending = await diagnostic_request("POST", "execute", json=first_body)
+                    self.assertEqual(pending.json()["status"], "unknown_held", pending.text)
+                finally:
+                    release.set()
+                    result = await winner
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["status"], "model_responded")
+                self.assertTrue(result.json()["physical_receipt_verified"])
+                # An original operation already reached the provider. A failed
+                # status read cannot turn its retry into a proven no-send loser.
+                with patch(
+                    "sigma.provider_model_test.model_test_status",
+                    side_effect=projects.ProjectError("Synthetic status read failure"),
+                ):
+                    unreadable = await diagnostic_request("POST", "execute", json=first_body)
+                    self.assertEqual(unreadable.status_code, 409, unreadable.text)
+                    self.assertEqual(unreadable.json(), {"status": "execution_unavailable"})
+                    losing = await diagnostic_request("POST", "execute", json=second_body)
+                    self.assertEqual(losing.status_code, 409, losing.text)
+                    self.assertEqual(losing.json(), {"status": "one_shot_used"})
+                    self.assertEqual(len(sends), 1)
+                with patch.object(cloud_research, "_PROCESS_EPOCH", uuid4().hex):
+                    used = await one_preview()
+                    self.assertEqual(used["status"], "one_shot_used")
+                    self.assertFalse(used["execution_available"])
+                    rejected = await diagnostic_request("POST", "execute", json=second_body)
+                    self.assertEqual(rejected.status_code, 409, rejected.text)
+                    status = await diagnostic_request(
+                        "GET", "status/" + first_preview["operation_id"]
+                    )
+                    self.assertEqual(status.json(), result.json())
+                self.assertEqual(len(sends), 1)
+                with cloud_research._transaction() as db:
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) FROM model_test_one_shot_v1").fetchone()[0], 1
+                    )
 
     async def _exercise_native_compiler(self, *, unknown: bool, second_failure=False):
         """Real signed-in mixed-PMT HTTP Start, with only provider I/O synthetic."""

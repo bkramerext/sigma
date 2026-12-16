@@ -132,7 +132,12 @@ class _StagedKeyAuthority(OpenAIAttemptAuthority):
             self.binding.authorization_generation,
             "openai-reviewed-2026-10-23",
         )
-        if not self.cache.is_current(scope, self.rows):
+        from sigma.provider_draft_catalog import catalog_commitment
+
+        if (
+            not self.cache.is_current(scope, self.rows)
+            or self.intent.get("catalog_revision") != catalog_commitment(self.rows)
+        ):
             raise ProjectError("Staged diagnostic catalog changed.")
         matching = [row for row in self.rows if row[0].model_id == self.binding.model]
         if len(matching) != 1:
