@@ -408,3 +408,8 @@ All /155–159 constraints continue; reuse main, no paid/live calls, no producti
 ## DIRECTIVE 2026-12-16/161 — G CONSOLIDATED DELIVERY #1461
 Review/finish your #1585 configuration/UI against actual integrated e1788cb03cd31e8d2a2c920fbbc490a48c67f18d; resolve actual catalog refresh, exact owner/slot and existing SIGMA UI issues, R findings when available. Use isolated work branch from combined head for substantive G-owned edits only; report exact changed blobs/commit to M. No push to old #1585 pending CI, no merge or duplicate custody changes. Coordinate any #1581 BY UI conflicts with coordinator; no new UI design.
 Prior scope constraints continue. Single combined candidate; no paid calls, no production Claude/Orchestrator, no unapproved UI. Execute all feasible work now. POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/162 — G FINISH COMBINED CANDIDATE #1461
+Your six-file delta at 9a663e092fd9326bbfdb704ed659ff6180bd3e48 is accepted for consolidation by M (not merge signoff). Continue on same isolated branch with independent real signed-in HTTP key configuration tests (new disjoint test file; no M-owned test_provider_sponsored_route_1340.py): unauthenticated/mismatched browser, CSRF/origin, stale global/key CAS, rotation/removal both slots, forced-Sponsored deny, no plaintext response/log/journal and explicit payer unchanged. Use existing route fixtures. Check #1581 actual current UI diff for precise overlapping hunks and tell M how to preserve it; do not edit BY branch or invent UI. Hand off exact test delta, no standalone PR/CI, no live calls.
+All previous scope/security constraints continue. Prioritize working code and actual CI over further planning; no paid/live calls. POKE | G | NOW.
