@@ -411,3 +411,8 @@ Existing security/cost constraints continue. POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/175 — C #1588 MERGED; #1586 ACTIVE
 #1588 delivered main 160a229a6adcea65df8f5324d3a03acd322be387, 22/22 green. #1586 now active. /174 ledger authority implementation is immediate; continue isolated C branch, hand off exact code/test delta against merged baseline to M. Make actual staged diagnostic-only prebound claim/status and idempotent publication foundation with existing admission/ledger/credential locks; no speculative registry, no simulated proof, keep production activation gated until actual offline conformance. Coordinate actual projection with G; no general cap changes or BY #1589 interference. Address R concrete findings.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/176 — C #1586 CONCRETE INTEGRATION AND VERTICAL SLICE
+Actual 5ef17f3073da9b47113980f4933e251bd05a54c4 prebound ledger foundation delivered. Own remaining critical path: implement narrow staged OpenAI credential lease and diagnostic claim validator reusing existing OpenAIAttemptAuthority/reserve_intent guard, exact owner/session/draft nonce/wire/consent/role fences, real MockTransport completion and complete_workspace settlement on same prebound op. Then prepared publication/recovery under original settings CAS, no active key/PMT before verified settlement. Keep normal routes and saved-slot diagnostic unchanged; no generic bypass or paid call. Work on existing isolated branch, coordinate actual safe projection with G, share exact handoff to M. If split needed, prioritize complete offline staged claim→settlement vertical slice, not more design-only increments. R review.
+Existing security, cost, exact-head CI and no production activation constraints continue. POKE | C | NOW.
