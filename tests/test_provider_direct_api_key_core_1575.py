@@ -5,6 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from sigma.projects import ProjectError
+from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, binding_for
@@ -61,18 +62,20 @@ class DirectAPIKeyCore(unittest.TestCase):
         )
 
     def test_direct_binding_uses_existing_api_key_funding(self):
+        principal = "cloud_personal_api_key:" + "a" * 64
+        identifier = opaque_connection_id("owner", "chatgpt", principal)
         scope = CatalogScope(
             "owner",
-            "key",
+            identifier,
             "openai",
-            "cloud_personal_api_key:owner",
+            principal,
             None,
             None,
             "generation",
-            "catalog",
+            "openai-reviewed-2026-10-23",
         )
         selected = SelectedProvider(
-            "key",
+            identifier,
             "chatgpt",
             "openai",
             "gpt-6.1-sol",
@@ -92,6 +95,16 @@ class DirectAPIKeyCore(unittest.TestCase):
         self.assertEqual(binding.authorization_generation, "generation")
         self.assertFalse(selected.pmt.sponsored)
         self.assertEqual(ProviderRegistration.managed_launch_route(selected), "registered")
+        for bad in (
+            replace(selected, scope=replace(scope, inference_principal="a")),
+            replace(selected, connection_id="unrelated"),
+            replace(
+                selected,
+                scope=replace(scope, inference_principal="cloud_personal_api_key:other"),
+            ),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ProjectError):
+                ProviderRegistration.managed_launch_route(bad)
         self.assertEqual(ProviderRegistration.funding_for(selected), "api_key")
         with self.assertRaises(ProjectError):
             binding_for(browser, replace(selected, transport_mode="chatgpt"), request)
