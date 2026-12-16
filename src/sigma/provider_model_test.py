@@ -21,7 +21,15 @@ from sigma import cloud_auth, cloud_research, gemini_connection
 from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
 from sigma.projects import ProjectError
 from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
-from sigma.provider_admission import AdmissionPolicy, _units
+from sigma.provider_admission import (
+    AdmissionPolicy,
+    _binding_json,
+    _digest,
+    _read_tariff,
+    _receipt_digest,
+    _receipt_from_row,
+    _units,
+)
 from sigma.provider_inventory import _gemini_rows_locked
 from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority, role_fence
 from sigma.provider_pricing import reviewed_vertex_bounds
@@ -31,6 +39,7 @@ from sigma.provider_vertex_models import VERTEX_MODELS
 from sigma.provider_workspace_operations import (
     WorkspaceJob,
     WorkspaceOperation,
+    _settlement,
     complete_workspace,
     finish_workspace,
     semantic_digest,
@@ -237,11 +246,7 @@ async def model_test_preview(
 
 
 def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
-    """Read only a dormant original diagnostic intent; never consult selection.
-
-    Physical receipt projection is deliberately unavailable until physical
-    diagnostic dispatch is reviewed. Unexpected physical rows fail closed.
-    """
+    """Read only original diagnostic intent and receipt; never consult selection."""
     workspace = verified_workspace(browser)
     unavailable = ProjectError("Original model test unavailable or access denied.")
     try:
@@ -282,7 +287,6 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     or selection["funding"] != "google_project"
                     or selection["version"] not in (1, 2)
                     or row["call_limit"] != 1
-                    or row["result"] is not None
                     or job is None
                     or tuple(job)[:6]
                     != (
@@ -295,19 +299,6 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     )
                 ):
                     raise unavailable
-                if db.execute(
-                    "SELECT 1 FROM calls WHERE session_id=? OR call_id=?",
-                    (row["job_id"], row["attempt_id"]),
-                ).fetchone():
-                    raise unavailable
-                if (
-                    "provider_attempts_v1" in tables
-                    and db.execute(
-                        "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? OR attempt_id=?",
-                        (row["job_id"], row["attempt_id"]),
-                    ).fetchone()
-                ):
-                    raise unavailable
                 if (
                     "native_workspace_claims_v1" in tables
                     and db.execute(
@@ -316,13 +307,7 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     ).fetchone()
                 ):
                     raise unavailable
-                return {
-                    "status": "dispatch_disabled",
-                    "slot": operation.resource_id,
-                    "http_status": None,
-                    "physical_receipt_verified": False,
-                    "execution_available": False,
-                }
+                return _original_status(db, tables, row, operation, marker)
     except (
         sqlite3.Error,
         cloud_research.CloudResearchUnavailable,
@@ -333,6 +318,150 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
         AttributeError,
     ) as exc:
         raise unavailable from exc
+
+
+def _original_status(db, tables, row, operation, marker):
+    """Project the uniquely joined original receipt without schema writes or refresh."""
+    unavailable = ProjectError("Original model test unavailable or access denied.")
+    result = {
+        "status": "dispatch_disabled",
+        "slot": operation.resource_id,
+        "http_status": None,
+        "physical_receipt_verified": False,
+        "execution_available": False,
+    }
+    calls = db.execute(
+        "SELECT call_id,workspace_id,session_id,status FROM calls "
+        "WHERE session_id=? OR call_id=? LIMIT 2",
+        (row["job_id"], row["attempt_id"]),
+    ).fetchall()
+    attempts = (
+        db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE job_id=? OR attempt_id=? LIMIT 2",
+            (row["job_id"], row["attempt_id"]),
+        ).fetchall()
+        if "provider_attempts_v1" in tables
+        else []
+    )
+    if not calls and not attempts and row["result"] is None:
+        return result
+    if len(calls) != 1 or len(attempts) != 1 or not {
+        "provider_binding_evidence_v1",
+        "provider_receipt_evidence_v1",
+        "provider_job_caps_v1",
+    } <= tables:
+        raise unavailable
+    attempt = attempts[0]
+    if (
+        tuple(calls[0])[:3] != (row["attempt_id"], operation.workspace_id, row["job_id"])
+        or (
+            attempt["attempt_id"], attempt["workspace_id"], attempt["job_id"],
+            attempt["operation_id"], attempt["family"], attempt["kind"], attempt["funding"],
+        )
+        != (
+            row["attempt_id"], operation.workspace_id, row["job_id"],
+            operation.operation_id, "vertex", "gemini", "google_project",
+        )
+        or not attempt["claim_id"]
+    ):
+        raise unavailable
+    evidence = db.execute(
+        "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+        (row["attempt_id"],),
+    ).fetchone()
+    cap = db.execute(
+        "SELECT call_limit,token_limit,cost_scope,cost_limit_units FROM provider_job_caps_v1 "
+        "WHERE job_id=? AND workspace_id=?",
+        (row["job_id"], operation.workspace_id),
+    ).fetchone()
+    selection = marker["model_test"]
+    if (
+        evidence is None
+        or selection["version"] != 2
+        or evidence["session_generation"] != selection["session_generation"]
+        or cap is None
+        or tuple(cap) != (
+            row["call_limit"], row["token_limit"], row["cost_scope"], row["cost_limit_units"]
+        )
+    ):
+        raise unavailable
+    binding = InferenceBinding(**json.loads(evidence["binding_json"]))
+    if (
+        _binding_json(binding) != evidence["binding_json"]
+        or _digest(binding) != attempt["binding_digest"]
+        or (
+            binding.owner, binding.project, binding.operation_id, binding.attempt_id,
+            binding.connection_id, binding.family, binding.kind, binding.funding,
+            binding.model, binding.effort, binding.reasoning_mode, binding.location,
+            binding.inference_principal, binding.billing_project, binding.authorization_generation,
+        )
+        != (
+            row["owner"], operation.scope_key, operation.operation_id, row["attempt_id"],
+            selection["connection_id"], "vertex", "gemini", selection["funding"],
+            selection["model"], selection["effort"], selection["mode"], selection["region"],
+            selection["inference_principal"], selection["billing_project"],
+            selection["authorization_generation"],
+        )
+        or (attempt["model"], attempt["effort"]) != (binding.model, binding.effort)
+        or selection["owner"] != row["owner"]
+        or selection["transport"] != "gemini"
+    ):
+        raise unavailable
+    tariff = _read_tariff(attempt["tariff"])
+    if (
+        not isinstance(attempt["wire_sha"], str)
+        or len(attempt["wire_sha"]) != 64
+        or any(c not in "0123456789abcdef" for c in attempt["wire_sha"])
+        or not 0 < attempt["wire_bytes"] <= attempt["input_bound"]
+        or attempt["input_bound"] + attempt["output_bound"] > row["token_limit"]
+        or tariff is None
+        or attempt["held_units"] != _units(
+            maximum_liability(tariff, attempt["input_bound"], attempt["output_bound"])
+        )
+        or not 0 < attempt["held_units"] <= row["cost_limit_units"]
+    ):
+        raise unavailable
+    if attempt["conflict"]:
+        return {**result, "status": "receipt_conflict"}
+    if row["result"] is not None:
+        saved = json.loads(row["result"])
+        if (
+            not isinstance(saved, dict)
+            or semantic_digest(saved) != row["result_sha"]
+            or saved.get("status") not in ("model_responded", "response_not_accepted", "incomplete")
+            or saved != {
+                **result,
+                "status": saved["status"],
+                "http_status": 200,
+                "physical_receipt_verified": True,
+            }
+        ):
+            raise unavailable
+        _settlement(db, row, operation, row["owner"])
+        return saved
+    receipts = db.execute(
+        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? LIMIT 17",
+        (row["attempt_id"],),
+    ).fetchall()
+    if len(receipts) > 16:
+        raise unavailable
+    statuses = set()
+    for evidence_row in receipts:
+        receipt = _receipt_from_row(evidence_row)
+        if _receipt_digest(receipt) != evidence_row["digest"]:
+            raise unavailable
+        if receipt.http_status is not None:
+            statuses.add(receipt.http_status)
+    http = next(iter(statuses)) if len(statuses) == 1 else None
+    if http not in (200, 403, 404, 429):
+        http = None
+    if attempt["state"] == "settled":
+        # Settlement is not proof that the model returned the expected text.
+        _settlement(db, row, operation, row["owner"])
+        return {**result, "status": "response_not_verified", "http_status": http}
+    if attempt["state"] not in ("intent", "unknown"):
+        raise unavailable
+    return {**result, "status": "unknown_held", "http_status": http}
 
 
 def _operation(
@@ -686,7 +815,7 @@ async def execute_model_test(
                 transport=transport,
                 on_observation=observations.append,
             )
-            status = "model_responded" if answer.strip() == "OK" else "response_not_accepted"
+            status = "model_responded" if answer == "OK" else "response_not_accepted"
         except IncompleteInference:
             status = "incomplete"
         if len(observations) != 1 or observations[0].receipt.http_status != 200:
@@ -710,6 +839,10 @@ async def execute_model_test(
             },
             observation,
         )
+    except Exception:  # noqa: BLE001 - Never return raw provider exceptions.
+        # Read-only original status distinguishes a committed unknown hold
+        # from a pre-claim rejection. The winning operation is never replayed.
+        return model_test_status(browser, consent.operation_id)
     finally:
         finish_workspace(job)
 
