@@ -912,6 +912,19 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(result.json()["status"], "model_responded")
                 self.assertTrue(result.json()["physical_receipt_verified"])
+                # An original operation already reached the provider. A failed
+                # status read cannot turn its retry into a proven no-send loser.
+                with patch(
+                    "sigma.provider_model_test.model_test_status",
+                    side_effect=projects.ProjectError("Synthetic status read failure"),
+                ):
+                    unreadable = await diagnostic_request("POST", "execute", json=first_body)
+                    self.assertEqual(unreadable.status_code, 409, unreadable.text)
+                    self.assertEqual(unreadable.json(), {"status": "execution_unavailable"})
+                    losing = await diagnostic_request("POST", "execute", json=second_body)
+                    self.assertEqual(losing.status_code, 409, losing.text)
+                    self.assertEqual(losing.json(), {"status": "one_shot_used"})
+                    self.assertEqual(len(sends), 1)
                 with patch.object(cloud_research, "_PROCESS_EPOCH", uuid4().hex):
                     used = await one_preview()
                     self.assertEqual(used["status"], "one_shot_used")

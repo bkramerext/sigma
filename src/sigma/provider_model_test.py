@@ -100,6 +100,45 @@ def _one_shot_used() -> bool:
         raise ProjectError("One-shot authorization ledger unavailable.") from None
 
 
+def _one_shot_lost(browser: BrowserAuthority, operation_id: str) -> bool:
+    """Prove a distinct operation consumed the grant; never infer no send."""
+    workspace = verified_workspace(browser)
+    try:
+        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            grant = db.execute(
+                "SELECT * FROM model_test_one_shot_v1 WHERE grant_id=?", (_ONE_SHOT_GRANT,)
+            ).fetchone()
+            if grant is None:
+                return False
+            original = db.execute(
+                "SELECT * FROM admitted_workspace_operations_v1 "
+                "WHERE workspace_id=? AND operation_id=?",
+                (grant["workspace_id"], grant["operation_id"]),
+            ).fetchone()
+            if original is None:
+                return False
+            _require_original_grant(
+                db,
+                original["workspace_id"],
+                original["operation_id"],
+                original["owner"],
+                original["job_id"],
+                original["attempt_id"],
+                original["marker"],
+                original["cost_limit_units"],
+            )
+            return (
+                grant["workspace_id"],
+                grant["owner"],
+                grant["operation_id"],
+            ) != (workspace.workspace_id, browser.owner, operation_id)
+    except (OSError, sqlite3.Error, cloud_research.CloudResearchUnavailable, ProjectError):
+        return False
+
+
 def consume_one_shot(db, job: WorkspaceJob, principal: cloud_auth.Principal) -> None:
     """Consume once in the SAME durable transaction as original reservation."""
     cost = job.budget[3]
@@ -1322,6 +1361,7 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                     "execution_available": False,
                     "maximum_reviewed_liability_usd": str(budget.cost_limit),
                     "maximum_test_liability_usd": str(ceiling),
+                    "one_shot": consent.one_shot,
                 },
                 status_code=409,
                 headers=headers,
@@ -1335,12 +1375,8 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                 result = model_test_status(browser, consent.operation_id)
             except (ProjectError, ValueError):
                 status = "execution_unavailable"
-                if consent.one_shot:
-                    try:
-                        if _one_shot_used():
-                            status = "one_shot_used"
-                    except ProjectError:
-                        pass
+                if consent.one_shot and _one_shot_lost(browser, consent.operation_id):
+                    status = "one_shot_used"
                 return JSONResponse({"status": status}, status_code=409, headers=headers)
         return JSONResponse(result, headers=headers)
 
