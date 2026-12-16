@@ -7,7 +7,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestCanExecute, modelTestOutcome, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -430,9 +430,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
           return;
         }
         if (!modelTestCanExecute(preview)) {
-          if (!controller.signal.aborted) setError(preview.status === 'cost_bound_unavailable'
-            ? 'Model test unavailable: cannot safely run within the $0.01 cost limit.'
-            : 'Model test unavailable for this saved model. No model request was sent.');
+          if (!controller.signal.aborted) setError(modelTestBlockedMessage(preview));
           return;
         }
         signal.throwIfAborted();
@@ -457,7 +455,10 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
       if (request.current === controller) { request.current = null; setBusy(false); }
     }
   }
+  const gemini = inventory.connections.some(connection => connection.connection_id === setupConnectionId(inventory, slot)
+    && connection.provider === 'gemini');
   return <div>
+    {gemini && !disabled && <p className="settings-hint">If available, the authorized one-time Gemini test may cost up to $1.58. Ordinary tests remain limited to $0.01.</p>}
     <button type="button" className="text-view-link" disabled={disabled || busy || !catalog
       || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
       onClick={() => void test()}>Test model</button>

@@ -2,15 +2,19 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class ModelTestRequestError extends Error {
-  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection') { super('Model test unavailable'); }
+  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection' | 'one_shot_used',
+    readonly oneShot = false) { super('Model test unavailable'); }
 }
 export function modelTestRequestFailure(cause: unknown): string | undefined {
   if (!(cause instanceof ModelTestRequestError)) return undefined;
-  if (cause.kind === 'cost_bound_unavailable') return 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
+  if (cause.kind === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
+  if (cause.kind === 'cost_bound_unavailable') return cause.oneShot
+    ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
+    : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
   if (cause.kind === 'consent_unavailable') return 'Saved model settings changed or the test is unavailable. No new model request was sent.';
   return 'The original test belongs to different saved model settings. Its result cannot verify this model.';
 }
@@ -90,8 +94,8 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     }
     if (path === 'providers/model-test/execute' && response.status === 409) {
       const value: unknown = await response.json().catch(() => null);
-      if (record(value) && (value.status === 'cost_bound_unavailable' || value.status === 'consent_unavailable')) {
-        throw new ModelTestRequestError(value.status);
+      if (record(value) && (value.status === 'cost_bound_unavailable' || value.status === 'consent_unavailable' || value.status === 'one_shot_used')) {
+        throw new ModelTestRequestError(value.status, value.authorization_mode === 'one_shot');
       }
     }
     throw new ProviderRequestError(response.status);
