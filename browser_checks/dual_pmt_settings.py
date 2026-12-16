@@ -24,6 +24,7 @@ UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/
 def main():
     fixture = SettingsFixture()
     escaped = []
+    api_requests = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get(
@@ -43,6 +44,7 @@ def main():
                     escaped.append(route.request.url)
                     route.abort()
                 elif url.path.startswith("/api/"):
+                    api_requests.append((route.request.method, url.path, url.query))
                     fixture.route(route)
                 else:
                     route.continue_()
@@ -99,12 +101,17 @@ def main():
             visible_pair(start.primary)
             expect(swap_primary).to_be_disabled()
             test_connection = dialog.get_by_role("button", name="Test connection", exact=True)
+            request_count = len(api_requests)
             test_connection.click()
             setup = dialog.get_by_role("group", name="Connection setup check")
             expect(setup).to_contain_text("No generation request is sent")
+            expect(setup).to_contain_text("current configured slot is not independently live-verified")
             setup.get_by_role("button", name="Check setup (no generation request)").click()
             expect(setup).to_contain_text("Primary: ChatGPT Sponsored · Sol · High")
             expect(setup).to_contain_text("Model generation access not verified")
+            assert api_requests[request_count:] == [
+                ("GET", f"/api/ai/providers/{SPONSORED}/models", "")
+            ]
             assert not fixture.mutations
             secondary.click()
             expect(setup).to_have_count(0)
@@ -144,10 +151,14 @@ def main():
             assert_slot_edit(before, fixture.readback(), "secondary", same_connection)
             before_check = fixture.readback()
             count = len(fixture.mutations)
+            request_count = len(api_requests)
             test_connection.click()
             setup.get_by_role("button", name="Check setup (no generation request)").click()
             expect(setup).to_contain_text("Secondary: ChatGPT Sponsored · Luna · Low")
             expect(setup).to_contain_text("Model generation access not verified")
+            assert api_requests[request_count:] == [
+                ("GET", f"/api/ai/providers/{SPONSORED}/models", "slot=secondary")
+            ]
             assert_unchanged(before_check, fixture.readback())
             assert len(fixture.mutations) == count
             test_connection.click()

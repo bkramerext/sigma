@@ -411,7 +411,7 @@ function ProviderSetupCheckPanel({ inventory, slot, catalog, transport, disabled
     request.current = controller;
     setBusy(true); setResult(null); setError('');
     try {
-      const next = await checkProviderSetup(transport, inventory, slot, catalog, controller.signal);
+      const next = await checkProviderSetup({ catalog: transport.catalog }, inventory, slot, catalog, controller.signal);
       if (!controller.signal.aborted) setResult(next);
     } catch {
       if (!controller.signal.aborted) setError('Setup check unavailable or saved settings changed. Close and reopen the dialog to check current status.');
@@ -425,12 +425,12 @@ function ProviderSetupCheckPanel({ inventory, slot, catalog, transport, disabled
     <button type="button" className="text-view-link" disabled={disabled} aria-expanded={open}
       onClick={() => { if (open) { request.current?.abort(); request.current = null; setBusy(false); setResult(null); setError(''); } setOpen(!open); }}>Test connection</button>
     {open && !disabled && <div role="group" aria-label="Connection setup check">
-      <p className="settings-hint">Catalog/setup check only. No generation request is sent; generation access is not verified by this check. A real model test is not yet available.</p>
+      <p className="settings-hint">Catalog snapshot / setup check only. The current configured slot is not independently live-verified. No generation request is sent; generation access is not verified by this check. A real model test is not yet available.</p>
       <button type="button" className="text-view-link" disabled={busy} onClick={() => void check()}>Check setup (no generation request)</button>
-      {busy && <p className="settings-hint" role="status">Checking saved setup…</p>}
+      {busy && <p className="settings-hint" role="status">Checking catalog for this snapshot…</p>}
       {result && <div role="status">
         <p className="settings-hint">{slot === 'primary' ? 'Primary' : 'Secondary'}: {result.provider} · {result.model} · {result.effort} · Mode: {result.mode}. Funding: {result.payer}.</p>
-        <p className="settings-hint">{result.available ? 'Saved configuration is available in the catalog.' : 'Saved configuration unavailable or incomplete; check model settings or reconnect.'} {result.generationPreviouslyVerified ? 'Catalog reports prior generation verification; no current generation request was made.' : 'Model generation access not verified.'}</p>
+        <p className="settings-hint">{result.available ? 'Snapshot configuration is available in the catalog.' : 'Snapshot configuration unavailable or incomplete; check model settings or reconnect.'} {result.generationPreviouslyVerified ? 'Catalog reports prior generation verification; no current generation request was made.' : 'Model generation access not verified.'}</p>
         {result.cutoffWarning && <p className="settings-hint">Google restricted Gemini 3.6 Flash for new and inactive Cloud projects on November 19, 2026. Previously active projects retain access until January 28, 2027.</p>}
       </div>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
@@ -878,7 +878,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
       {enabled && master && activeCatalog && !catalogSelectionUsable(activeCatalog) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Google sign-in alone is not a usable model connection.</p>}
       <ProviderSetupCheckPanel
-        key={JSON.stringify([slot, inventory.revision, currentInventory.revision, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
+        key={JSON.stringify([slot, inventory.revision, currentInventory.revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)

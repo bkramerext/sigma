@@ -238,11 +238,11 @@ const setupInventory = { revision: '1', mode: 'explicit', requested_connection_i
   secondary: { configured: true, requested_connection_id: 'c2', effective_connection_id: 'c2', unavailable_reason: null } };
 const setupCatalog = { connection_id: 'c2', revision: 'p1', selected_model_id: 'gemini-3.6-flash', selected_thinking_id: 'high', selected_mode_id: 'standard',
   models: [{ id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', availability: 'available', generation_verified: false, efforts: [{ id: 'high', label: 'High' }] }] };
-test('setup check uses only reads, exact Secondary, and never infers generation access from availability', async () => {
+test('setup check uses only one catalog GET, exact Secondary, and never infers generation access from availability', async () => {
   const calls = [];
-  const reads = { inventory: async () => { calls.push('inventory'); return setupInventory; }, catalog: async (id, signal, slot) => { calls.push([id, slot]); return setupCatalog; } };
+  const reads = { inventory: async () => assert.fail('setup must never read inventory'), catalog: async (id, signal, slot) => { calls.push([id, slot]); return setupCatalog; } };
   const result = await checkProviderSetup(reads, setupInventory, 'secondary', setupCatalog, new AbortController().signal);
-  assert.deepEqual(calls, ['inventory', ['c2', 'secondary'], 'inventory']);
+  assert.deepEqual(calls, [['c2', 'secondary']]);
   assert.equal(result.provider, 'Gemini');
   assert.equal(result.model, 'Gemini 3.6 Flash');
   assert.equal(result.effort, 'High');
@@ -254,12 +254,16 @@ test('setup check uses only reads, exact Secondary, and never infers generation 
   const absent = { ...setupInventory, secondary: { configured: false, requested_connection_id: null, effective_connection_id: null, unavailable_reason: 'secondary_unconfigured' } };
   assert.equal(setupConnectionId(absent, 'secondary'), null);
   await assert.rejects(checkProviderSetup(reads, absent, 'secondary', undefined, new AbortController().signal), /No committed provider/);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 1);
 });
-test('setup check rejects changed inventory, preference, failed read and aborted response', async () => {
+test('setup check rejects wrong connection, changed preference, failed read and aborted response', async () => {
   const signal = new AbortController().signal;
-  const reads = { inventory: async () => setupInventory, catalog: async () => setupCatalog };
-  await assert.rejects(checkProviderSetup({ ...reads, inventory: async () => ({ ...setupInventory, revision: '2' }) }, setupInventory, 'secondary', setupCatalog, signal), /settings changed/);
+  const reads = { inventory: async () => assert.fail('setup must never read inventory'), catalog: async () => setupCatalog };
+  await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => ({ ...setupCatalog, connection_id: 'c1' }) }, setupInventory, 'secondary', setupCatalog, signal), /settings changed/);
+  await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => assert.fail('wrong snapshot must not be probed') }, setupInventory, 'secondary', { ...setupCatalog, connection_id: 'c1' }, signal), /settings changed/);
+  for (const [field, value] of [['selected_model_id', 'other'], ['selected_thinking_id', 'low'], ['selected_mode_id', 'pro']]) {
+    await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => ({ ...setupCatalog, [field]: value }) }, setupInventory, 'secondary', setupCatalog, signal), /settings changed/);
+  }
   await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => ({ ...setupCatalog, revision: 'p2' }) }, setupInventory, 'secondary', setupCatalog, signal), /settings changed/);
   await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => { throw new Error('GET failed'); } }, setupInventory, 'secondary', setupCatalog, signal), /GET failed/);
   const controller = new AbortController();
@@ -271,8 +275,30 @@ test('setup check rejects changed inventory, preference, failed read and aborted
 test('setup check reports unavailable without substituting another slot', async () => {
   const unavailable = { ...setupInventory, secondary: { ...setupInventory.secondary, effective_connection_id: null },
     connections: [personal, { ...gemini, availability: 'unavailable' }] };
-  const result = await checkProviderSetup({ inventory: async () => unavailable, catalog: async () => assert.fail('unavailable connection must not be probed') }, unavailable, 'secondary', undefined, new AbortController().signal);
+  const result = await checkProviderSetup({ inventory: async () => assert.fail('setup must never read inventory'), catalog: async () => assert.fail('unavailable connection must not be probed') }, unavailable, 'secondary', undefined, new AbortController().signal);
   assert.equal(result.provider, 'Gemini');
   assert.equal(result.available, false);
   assert.equal(result.generationPreviouslyVerified, false);
+});
+
+test('setup checks distinct slot preferences on one connection without inventing generation verification', async () => {
+  const same = { ...setupInventory, requested_connection_id: 'c2', effective_connection_id: 'c2' };
+  const primary = { ...setupCatalog, revision: 'p2', selected_thinking_id: 'medium',
+    models: [{ ...setupCatalog.models[0], generation_verified: true, efforts: [{ id: 'medium', label: 'Medium' }] }] };
+  const calls = [];
+  const reads = { inventory: async () => assert.fail('setup must never read inventory'),
+    catalog: async (id, signal, slot) => { calls.push([id, slot]); return slot === 'primary' ? primary : setupCatalog; } };
+  const signal = new AbortController().signal;
+  const a = await checkProviderSetup(reads, same, 'primary', primary, signal);
+  const b = await checkProviderSetup(reads, same, 'secondary', setupCatalog, signal);
+  assert.deepEqual(calls, [['c2', 'primary'], ['c2', 'secondary']]);
+  assert.equal(a.effort, 'Medium');
+  assert.equal(a.generationPreviouslyVerified, true);
+  assert.equal(a.cutoffWarning, false);
+  assert.equal(b.effort, 'High');
+  assert.equal(b.cutoffWarning, true);
+  const absentProof = { ...setupCatalog, models: [{ ...setupCatalog.models[0], generation_verified: undefined }] };
+  const c = await checkProviderSetup({ catalog: async () => absentProof }, same, 'secondary', setupCatalog, signal);
+  assert.equal(c.generationPreviouslyVerified, false);
+  assert.equal(c.cutoffWarning, true);
 });

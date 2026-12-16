@@ -125,42 +125,33 @@ export type SetupCheck = {
   available: boolean; generationPreviouslyVerified: boolean; cutoffWarning: boolean;
 };
 type SetupReads = {
-  inventory: (signal: AbortSignal) => Promise<Inventory>;
   catalog: (id: string, signal: AbortSignal, slot: PMTSlot) => Promise<Catalog>;
 };
 
-/** This performs only existing inventory/model reads. A successful catalog
- * cannot prove a model responded to a generation request. */
+/** Check the dialog's frozen selection against its slot-specific catalog only.
+ * Inventory GET can initialize/promote selections; never call it here.
+ * This does not independently verify the current committed slot or generation. */
 export async function checkProviderSetup(
   reads: SetupReads, expected: Inventory, slot: PMTSlot, expectedCatalog: Catalog | undefined, signal: AbortSignal,
 ): Promise<SetupCheck> {
   const id = setupConnectionId(expected, slot);
   if (!id) throw new Error('No committed provider for this slot.');
-  const requireCurrent = (inventory: Inventory) => {
-    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (inventory.revision !== expected.revision || setupConnectionId(inventory, slot) !== id)
-      throw new Error('Saved provider settings changed. Reopen the dialog to check setup.');
-    const connection = inventory.connections.find(row => row.connection_id === id);
-    if (!connection) throw new Error('Saved connection unavailable.');
-    return connection;
-  };
-  const inventory = await reads.inventory(signal);
-  const connection = requireCurrent(inventory);
-  const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  const connection = expected.connections.find(row => row.connection_id === id);
+  if (!connection) throw new Error('Saved connection unavailable.');
+  const effective = slot === 'secondary' ? expected.secondary?.effective_connection_id : expected.effective_connection_id;
   const payer = connection.provider === 'gemini' ? 'Google Cloud project' : connection.provider === 'chatgpt_sponsored' ? 'Sponsored allowance' : 'Personal allowance';
   const unavailable = { provider: providerLabels[connection.provider], payer, model: 'Unavailable', effort: 'Unavailable', mode: 'Unavailable',
     available: false, generationPreviouslyVerified: false, cutoffWarning: false };
   if (connection.availability !== 'available' || effective !== id) return unavailable;
+  if (!expectedCatalog || expectedCatalog.connection_id !== id)
+    throw new Error('Saved model settings changed. Reopen the dialog to check setup.');
   const catalog = await reads.catalog(id, signal, slot);
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (!expectedCatalog || catalog.connection_id !== id || expectedCatalog.connection_id !== id
+  if (catalog.connection_id !== id
     || catalog.revision !== expectedCatalog.revision || catalog.selected_model_id !== expectedCatalog.selected_model_id
     || catalog.selected_thinking_id !== expectedCatalog.selected_thinking_id || catalog.selected_mode_id !== expectedCatalog.selected_mode_id)
     throw new Error('Saved model settings changed. Reopen the dialog to check setup.');
-  const final = await reads.inventory(signal);
-  const finalConnection = requireCurrent(final);
-  const finalEffective = slot === 'secondary' ? final.secondary?.effective_connection_id : final.effective_connection_id;
-  if (finalConnection.availability !== 'available' || finalEffective !== id) return unavailable;
   const model = catalog.models.find(row => row.id === catalog.selected_model_id);
   const effort = model?.efforts.find(row => row.id === catalog.selected_thinking_id);
   return { ...unavailable, model: model?.label ?? 'Not selected', effort: effort?.label ?? 'Not selected',
