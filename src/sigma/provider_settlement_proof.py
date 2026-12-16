@@ -254,27 +254,25 @@ def _read(
         "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
         (attempt_id,),
     ).fetchone()
-    if row is None and auxiliary is not None:
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='native_session_attempts_v1'"
-        ).fetchone():
-            return _read_native_compiler(
-                db,
-                workspace_id=workspace_id,
-                owner=owner,
-                locator=locator,
-                project_id=project_id,
-                session_id=session_id,
-                attempt_id=attempt_id,
-                claim_id=claim_id,
-                wire_sha256=wire_sha256,
-                family=family,
-                model=model,
-                effort=effort,
-                cap=cap,
-                auxiliary=auxiliary,
-            )
+    if row is None and auxiliary is not None and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+    ).fetchone():
+        return _read_native_compiler(
+            db,
+            workspace_id=workspace_id,
+            owner=owner,
+            locator=locator,
+            project_id=project_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+            claim_id=claim_id,
+            wire_sha256=wire_sha256,
+            family=family,
+            model=model,
+            effort=effort,
+            cap=cap,
+            auxiliary=auxiliary,
+        )
     if (
         row is None
         or row["workspace_id"] != workspace_id
