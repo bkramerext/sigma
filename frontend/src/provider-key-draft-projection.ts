@@ -26,7 +26,7 @@ const steps = {
 
 const fields = new Set(['draft_id', 'revision', 'slot', 'connection_id', 'operation_id', 'step',
   'actions', 'credential_configured', 'generation_verified', 'committed', 'execution_available',
-  'model', 'effort', 'mode', 'maximum_reviewed_liability_usd', 'recovery', 'commit_policy', 'publication_receipt']);
+  'model', 'effort', 'mode', 'maximum_reviewed_liability_usd', 'recovery', 'commit_policy', 'publication_receipt', 'expires_at']);
 
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -40,6 +40,7 @@ export function projectKeyDraft(value: unknown): KeyDraftProjection {
     || !text(value.operation_id) || (value.slot !== 'primary' && value.slot !== 'secondary')
     || value.mode !== 'standard' || value.commit_policy !== 'none'
     || value.execution_available !== false
+    || typeof value.expires_at !== 'number' || !Number.isFinite(value.expires_at) || value.expires_at <= 0
     || !nullableText(value.model) || !nullableText(value.effort)
     || !(value.maximum_reviewed_liability_usd === null
       || (typeof value.maximum_reviewed_liability_usd === 'string' && /^\d+(\.\d+)?$/.test(value.maximum_reviewed_liability_usd)))) {
