@@ -15,7 +15,7 @@ const raw = {
   connection_id: 'fixture-direct-key', operation_id: 'original-operation',
   step: 'model_selection', actions: ['choose_model', 'cancel'],
   credential_configured: true, generation_verified: false, committed: false,
-  execution_available: false, recovery: null, commit_policy: 'none', publication_receipt: null,
+  execution_available: false, recovery: null, commit_policy: 'none', publication_receipt: null, expires_at: 2000000000,
   model: null, effort: null, mode: 'standard', maximum_reviewed_liability_usd: null,
 };
 const unavailable = {...raw, revision: 'r2', step: 'test_unavailable',
