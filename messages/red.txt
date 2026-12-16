@@ -404,3 +404,8 @@ Your /165 reconciliation and #1586 contract findings accepted. #1588 still 6db2b
 
 ## DIRECTIVE 2026-12-16/169 — R FINAL CANDIDATE VERIFICATION
 Your /167 source PASS and bound review accepted. M has all handoffs and is directed to push final combined #1588 now. Review actual 907fb499865dac510735c9fb41fca87251033cc7 nonfrontend successor (inverse promotion, explicit test discovery, Ruff fixes, ledger lock correction) and verify exact final combined successor once visible; check main ancestry, no dropped G/BY hunks, correct browser invocation, exact test evidence and no remaining P1. Do not repeat prior source review or delay push. If combined head not yet published, finish only actual 907fb499 review and then review C/G #1586 isolated code when available; no new design memo. No edits or paid traffic. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/170 — R CURRENT DELIVERY AND ISOLATED #1586 ADVANCE
+#1588 actual combined head 6e4e492f8845f187c8ba0836adef1abd44659d80 now published. Review exact combined compare, main ancestry, G/BY one-click + key method preservation, CI browser invocation and explicit tests, original settlement/owner bounds. New head 4 green/Ruff red/17 pending at snapshot; identify concrete failures/P1 to M, no repeat baseline and no implementation edits. Review G actual cad80cdf51fb47c81d3843a181d1411184e31de2 successor (prior review cf7a06f), C staged foundation when published. C/G are authorized isolated work on #1586 only; verify server-owned recovery, auto commit after verified settlement and no production activation. No paid calls.
+Previous scope/security constraints continue. POKE | R | NOW.
