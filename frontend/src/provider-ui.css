@@ -39,7 +39,17 @@
 
 /* Stable worst-case envelope for authorization, project discovery and feedback. */
 .project-settings-dialog.model-provider-dialog[open] { display: flex; flex-direction: column; }
-.project-settings-dialog.model-provider-dialog .model-provider-fields { flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start; scrollbar-gutter: stable; overflow-wrap: anywhere; }
+/* Reserve the remaining block space for the scrollport, independent of its
+   content size. The header, slot tabs and swap action remain outside it. */
+.project-settings-dialog.model-provider-dialog > :is(.model-provider-heading, .settings-tabs, .model-provider-swap-footer) { flex: 0 0 auto; }
+.project-settings-dialog.model-provider-dialog > .model-provider-fields {
+  box-sizing: border-box; flex: 1 1 0; min-height: 0; min-width: 0;
+  grid-template-columns: minmax(0, 1fr); align-content: start;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain;
+  scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #80503e #091521;
+  overflow-wrap: anywhere;
+}
+.project-settings-dialog.model-provider-dialog > .model-provider-fields > * { min-width: 0; max-width: 100%; }
 .project-settings-dialog.model-provider-dialog .model-provider-error-toast { box-sizing: border-box; width: 100%; max-width: 100%; flex: 0 0 auto; }
 .project-settings-dialog.model-provider-dialog .model-provider-error-toast .request-toast-dismiss { text-decoration: none; }
 
