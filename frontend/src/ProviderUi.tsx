@@ -15,7 +15,7 @@ import type { createGeminiSetupRequest } from './provider-session-fence';
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
-  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, fresh?: boolean) => Promise<ModelTestPreview>;
+  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string) => Promise<ModelTestPreview>;
   modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal) => Promise<ModelTestStatus>;
   modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string) => Promise<ModelTestStatus | null>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
@@ -424,7 +424,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
       const recovered = result !== null;
       if (!result) {
         phase = 'preview';
-        const preview = await transport.modelTestPreview(slot, signal);
+        const preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision);
         if (!modelTestPreviewMatches(preview, inventory, slot, catalog)) {
           if (!controller.signal.aborted) setError('Saved model settings changed. Reopen the dialog and test the current model.');
           return;
@@ -449,7 +449,9 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
       if (!controller.signal.aborted) {
         setError(modelTestRequestFailure(cause) ?? (phase === 'preview'
           ? 'Model test unavailable for this saved provider. No model request was sent.'
-          : 'The original model test outcome is unknown or unavailable. No new test was sent; do not retry.'));
+          : phase === 'execute'
+            ? 'The model test timed out or its outcome is unknown. Click Test model to check the original result; no request will be resent.'
+            : 'The original model test outcome is unknown or unavailable. No new test was sent.'));
       }
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); }

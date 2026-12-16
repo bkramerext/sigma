@@ -192,14 +192,21 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   function storeDiagnostic(slot: PMTSlot, value: Diagnostic) {
     window.sessionStorage.setItem(diagnosticKey(slot), JSON.stringify(value));
   }
-  function modelTestId(slot: PMTSlot, fresh = false): string {
+  function modelTestId(slot: PMTSlot, selection: string, preference: string): string {
     const saved = diagnostic(slot);
-    if (saved && !fresh && !saved.blocked) return saved.id;
     // A previous possible physical send can only be reconciled by original GET.
     if (saved?.attempted) throw new OperationUnresolved();
+    // A new explicit click may replace a conclusively unsubmitted preview.
+    // Preserve an unresolved preview ID across timeout/reopen.
+    if (saved && !saved.blocked && (!saved.scope
+      || (saved.selection === selection && saved.preference === preference))) return saved.id;
     const id = crypto.randomUUID();
     storeDiagnostic(slot, { id, attempted: false });
     return id;
+  }
+  function finishDiagnostic(slot: PMTSlot, id: string) {
+    if (diagnostic(slot)?.id !== id) throw new OperationUnresolved();
+    window.sessionStorage.removeItem(diagnosticKey(slot));
   }
   function bindPreview(preview: ModelTestPreview, signal: AbortSignal): ModelTestPreview {
     const saved = diagnostic(preview.slot);
@@ -216,7 +223,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment) throw new OperationUnresolved();
     storeDiagnostic(preview.slot, { ...saved, attempted: true, blocked: false });
   }
-  return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt };
+  return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt, finishDiagnostic };
 }
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
@@ -229,9 +236,9 @@ return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
-  async modelTestPreview(slot, signal, fresh = false) {
+  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision) {
     return fence.run(signal, async scoped => {
-      const id = journal.modelTestId(slot, fresh);
+      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision);
       const query = new URLSearchParams({ slot, operation_id: id });
       const preview = modelTestPreviewValue(await request('providers/model-test/preview?' + query, scoped, 'POST'), slot, id);
       return journal.bindPreview(preview, scoped);
@@ -243,7 +250,16 @@ return {
       if (!saved?.attempted) return null;
       const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot);
       // Original receipts must not be presented as proof for a different PMT.
-      if (saved.selection !== selectionRevision || saved.preference !== preferenceRevision) throw new ModelTestRequestError('previous_selection');
+      if (saved.selection !== selectionRevision || saved.preference !== preferenceRevision) {
+        // A definitively settled earlier test cannot verify the changed PMT.
+        // The user's new click can test that PMT only after original settlement.
+        if (result.physical_receipt_verified && result.http_status === 200
+          && ['model_responded', 'response_not_accepted', 'incomplete'].includes(result.status)) {
+          journal.finishDiagnostic(slot, saved.id);
+          return null;
+        }
+        throw new ModelTestRequestError('previous_selection');
+      }
       return result;
     });
   },

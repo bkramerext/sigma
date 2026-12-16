@@ -57,7 +57,9 @@ def main():
                         operation_id = query["operation_id"][0]
                         test_ids.append(operation_id)
                         if fixture.selected[slot] != GEMINI:
-                            route.fulfill(status=404, json={"detail": "Model test preview unavailable."})
+                            route.fulfill(
+                                status=404, json={"detail": "Model test preview unavailable."}
+                            )
                             return
                         catalog = fixture.catalog(GEMINI, slot)
                         ready = test_scenario != "blocked"
@@ -89,7 +91,9 @@ def main():
                         operation_id = consent["operation_id"]
                         assert operation_id == test_ids[-1] and operation_id not in execute_ids
                         assert consent["slot"] == "secondary" and consent["consented"] is True
-                        assert consent["model"] == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
+                        assert (
+                            consent["model"] == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
+                        )
                         assert consent["effort"] == "high" and consent["mode"] == "standard"
                         assert consent["budget_commitment"] == "a" * 64
                         assert consent["scope_commitment"] == "b" * 64
@@ -361,8 +365,10 @@ def main():
             test_model.click()
             expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
             assert len(execute_ids) == 1
-            # Use a separate mock browser session to test an actual provider rejection.
-            page.evaluate("sessionStorage.removeItem('sigma.model-test.dual-pmt-browser-fixture.secondary')")
+            # Reset only the mock journal to exercise a separate provider rejection.
+            page.evaluate(
+                "sessionStorage.removeItem('sigma.model-test.dual-pmt-browser-fixture.secondary')"
+            )
             test_scenario = "rejected"
             test_model.click()
             expect(toast).to_contain_text("configured Google Cloud project (404)")
@@ -370,6 +376,7 @@ def main():
             assert len(execute_ids) == 2
             test_model.click()
             expect(toast).to_contain_text("configured Google Cloud project (404)")
+            expect(test_model).to_be_enabled()
             assert len(execute_ids) == 2
             assert_unchanged(start, fixture.readback())
             body = dialog.locator(".model-provider-fields")
