@@ -24,6 +24,7 @@ class ConnectionOption:
     authorized: bool
     account_label: str | None = None
     project_id: str | None = None
+    connection_method: Literal["account", "api_key"] | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,8 @@ def resolve_selection(
             or not option.connection_id
             or option.connection_id in by_id
             or option.kind not in _ORDER
+            or option.connection_method not in (None, "account", "api_key")
+            or (option.connection_method is not None and option.kind != "chatgpt")
             or option.health not in ("available", "unavailable", "temporarily_throttled")
         ):
             raise ValueError("Invalid connection inventory")
@@ -72,7 +75,9 @@ def resolve_selection(
         return Selection(requested, None, "explicit_connection_unavailable")
     for kind in _ORDER:
         ids = sorted(
-            option.connection_id for option in options if option.kind == kind and eligible(option)
+            option.connection_id
+            for option in options
+            if option.kind == kind and option.connection_method != "api_key" and eligible(option)
         )
         if ids:
             preferred = last_selected.get(kind)
@@ -113,6 +118,8 @@ def inventory_dto(
             "provider": option.kind,
             "availability": option.health if available else "unavailable",
         }
+        if option.connection_method is not None:
+            row["connection_method"] = option.connection_method
         if option.account_label is not None:
             row["account_label"] = option.account_label
         if option.kind == "gemini" and option.project_id is not None:
