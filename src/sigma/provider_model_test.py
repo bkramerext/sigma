@@ -1204,12 +1204,17 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             action = escape("?" + urlencode(params), quote=True)
             account = escape(principal.email)
             slot = escape(data["slot"])
+            purpose = (
+                f"Read previous status for the {slot} model."
+                if data["status_only"]
+                else f"Diagnose the saved {slot} model (metadata only)."
+            )
         except (ProjectError, OSError, ValueError, KeyError, TypeError):
             raise HTTPException(404, "Local diagnostic unavailable.") from None
         return HTMLResponse(
             "<!doctype html><meta charset='utf-8'><title>SIGMA model diagnosis</title>"
             f"<h1>Confirm SIGMA account</h1><p>Signed in as {account}.</p>"
-            f"<p>Diagnose the saved {slot} model. No model generation.</p>"
+            f"<p>{purpose} No model generation.</p>"
             f"<form method='post' action='{action}'><button>Diagnose</button></form>",
             headers=cli_headers,
         )
@@ -1220,6 +1225,7 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             browser, data, expected = cli_handoff(request, state)
             if confirmation != expected:
                 raise ProjectError("Diagnostic confirmation changed.")
+            local_model_test_cli.claim(state)
             if data["status_only"]:
                 result = model_test_status(browser, data["operation_id"])
                 if result["slot"] != data["slot"]:

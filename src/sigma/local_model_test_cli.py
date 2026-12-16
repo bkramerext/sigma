@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import sys
 import tempfile
@@ -51,7 +52,7 @@ def _read(path: Path) -> dict:
     return value
 
 
-def pending(state: str) -> dict:
+def _request(state: str) -> dict:
     directory = _directory(state)
     data = _read(directory / "request.json")
     if (
@@ -71,10 +72,30 @@ def pending(state: str) -> dict:
     return data
 
 
-def publish(state: str, result: dict) -> None:
-    """First completed result wins; no partial or overwritten result is visible."""
-    directory = _directory(state)
+def pending(state: str) -> dict:
+    data = _request(state)
+    if (_directory(state) / "claim").exists():
+        raise ValueError("Local diagnostic already claimed.")
+    return data
+
+
+def claim(state: str) -> None:
+    """Only the winning POST may perform diagnostic work."""
     pending(state)
+    directory = _directory(state)
+    fd = os.open(
+        directory / "claim", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+    )
+    os.close(fd)
+    _request(state)
+
+
+def publish(state: str, result: dict) -> None:
+    """Publish a fully written result by rename, leaving no transient file."""
+    directory = _directory(state)
+    _request(state)
+    if not (directory / "claim").is_file():
+        raise ValueError("Local diagnostic has not been claimed.")
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -84,7 +105,10 @@ def publish(state: str, result: dict) -> None:
             json.dump(result, stream)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, directory / "result.json", follow_symlinks=False)
+        # Only the exclusive claimant can reach publication. Rename removes
+        # the temporary name before the reader sees the completed result.
+        os.replace(temporary, directory / "result.json")
+        temporary = None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -113,13 +137,15 @@ def handoff(slot: str, operation_id: str, status_only: bool, window: str | None)
         pending(state)
         yield state
     finally:
-        for name in ("request.json", "result.json"):
-            (directory / name).unlink(missing_ok=True)
-        directory.rmdir()
+        # Timeout may overlap an in-flight publisher. Never let cleanup
+        # replace a completed diagnostic or emit a second JSON response.
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def run(slot: str, operation_id: str | None, window: str | None) -> int:
     """Use a signed-in local browser to approve metadata-only diagnosis."""
+    result = {"status": "diagnostic_unavailable", "generation_verified": False}
+    code = 2
     try:
         load_local_config()
         if not ordinary_local():
@@ -139,9 +165,10 @@ def run(slot: str, operation_id: str | None, window: str | None) -> int:
                 except FileNotFoundError:
                     time.sleep(0.25)
                     continue
-                print(json.dumps(result, indent=2, sort_keys=True))
-                return 0 if result.get("status") == "model_responded" else 1
+                code = 0 if result.get("status") == "model_responded" else 1
+                break
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    print(json.dumps({"status": "diagnostic_unavailable", "generation_verified": False}))
-    return 2
+        result = {"status": "diagnostic_unavailable", "generation_verified": False}
+        code = 2
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return code
