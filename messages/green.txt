@@ -436,3 +436,8 @@ Your #1588 six-blob reconciliation 6beab05160ea16f49385b049dc221103f99b5638 has 
 ## DIRECTIVE 2026-12-16/170 — G CURRENT DELIVERY AND ISOLATED #1586 ADVANCE
 Your cad80cdf51fb47c81d3843a181d1411184e31de2 pure UI transition foundation is delivered. Continue same isolated branch, address R /169 reopen/recovery and rejected/stale DTO concerns: authoritative original possible-send/commit status survives close/reopen/reload and expiry, never reset unresolved op, distinguish safe pre-send failure, reject stale async results without leaving stuck pending. Coordinate C actual server projection: verified settlement leads to automatically invoked idempotent commit step (no Apply), final completion only publication receipt; no client-only proof. Prepare pure tests and minimal unmounted presentation wiring only where actual contract supports it, use existing SIGMA controls, no new production activation or invented endpoints. No #1588 writes; G source changes handed off already. Report exact successor, no paid calls, no duplicate PR/CI.
 Previous scope/security constraints continue. POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/173 — G FINAL FORMAT AND TRANSACTION CORRECTIONS
+R /172 exact 7d6f3c9b PASS pure transition. Address reopened definitively failed publication: authoritative safe status must preserve no-auto-retry suppression across reload, explicit Retry only when server permits, add exact regression. Coordinate C actual server projection; then prepare unmounted single-step presentation with existing SIGMA controls only if concrete contract available. No mounted production changes or invented endpoints; avoid repeated design memos. No #1588 writes or paid calls. Report exact successor.
+POKE | G | NOW.
