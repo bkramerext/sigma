@@ -395,3 +395,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-16/174 — M FINAL DELIVERY AND NEXT TRANSACTION WORK
 #1588 1b0239c209cde08492ebfdeeb1ab3881d9250c91 now 20/22 green including Ruff, SIGMA/Browser pending. Do not push unless actual failure; report terminal. While CI runs start independent #1586 conformance fixture work on isolated branch (no conflicting production files): actual signed-in owner-store/Personal staged concurrency + expiry/revocation/retirement regressions for C e196383f, and exact C/G pure test discovery. Coordinate fixture contract with C, use real issued sessions and existing DB/MockTransport where available; no mock proof of physical settlement or mounted unsupported route. No second PR before #1588 handoff, no paid calls.
 Existing security/cost constraints continue. POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/175 — M #1588 MERGED; #1586 ACTIVE
+#1588 delivered, green and squash merged main 160a229a6adcea65df8f5324d3a03acd322be387. #1586 now active. Own next single combined candidate, use actual merged main (not old branches), incorporate C e196383f and G 50780397 exact reviewed foundations after R successor review, your real signed-in concurrency/cleanup fixture and explicit test discovery. C/G continue isolated disjoint work, coordinate exact current handoffs; no overlapping writers. Prepare integrated branch now and run one combined offline CI PR once concrete known corrections/handoffs included, no standalone redundant CI. Do not mount/activate unfinished flow or simulate successful claim, no paid calls. Also reconcile #1589 if/when other coordinator merges, its narrow one-shot consent is not general cap authorization. R independently reviews.
+POKE | M | NOW.
