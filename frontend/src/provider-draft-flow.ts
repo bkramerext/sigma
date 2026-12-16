@@ -51,6 +51,7 @@ export type DraftFlow = {
   // A possibly submitted test or commit requires authoritative status.
   recover?: DraftRecovery;
   needsRefresh?: boolean;
+  autoCommitSuppressed?: boolean;
   retired: boolean;
 };
 
@@ -58,7 +59,8 @@ export function openDraft(view: DraftView): DraftFlow {
   // On reopen/reload this must be a fresh authorized server read, not a
   // cached local choice. An outstanding receipt outlives draft expiry.
   const recover = view.recovery ?? undefined;
-  const invalid = (view.test === 'unknown' && !recover)
+  const invalid = view.recovery === undefined || typeof view.expired !== 'boolean'
+    || (view.test === 'unknown' && !recover)
     || (!!recover && (!recover.original || recover.original !== view.original))
     || (view.published && (view.step !== 'complete' || view.test !== 'verified' || !view.original || !!recover));
   return {view, serial: 0, retired: false, recover, needsRefresh: invalid,
@@ -85,7 +87,7 @@ export function draftActions(flow: DraftFlow): readonly DraftAction[] {
  * sends the one idempotent server commit for the accepted exact revision.
  */
 export function automaticDraftAction(flow: DraftFlow): 'commit' | null {
-  return !flow.error && draftActions(flow).includes('commit') ? 'commit' : null;
+  return !flow.error && !flow.autoCommitSuppressed && draftActions(flow).includes('commit') ? 'commit' : null;
 }
 
 export function beginDraftAction(flow: DraftFlow, action: DraftAction): DraftFlow {
@@ -117,7 +119,8 @@ function matches(flow: DraftFlow, request: DraftRequest): boolean {
 export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: DraftView): DraftFlow {
   if (!matches(flow, request)) return flow;
   const reject = () => rejectDraftView(flow, request);
-  if (view.id !== request.id || view.slot !== request.slot || !view.revision) return reject();
+  if (view.id !== request.id || view.slot !== request.slot || !view.revision
+    || view.recovery === undefined || typeof view.expired !== 'boolean') return reject();
   if (view.recovery && (!view.recovery.original || view.recovery.original !== view.original)) return reject();
   if (view.test === 'unknown' && !view.recovery) return reject();
   // A server response to a metadata or Back action cannot publish a draft or
@@ -146,7 +149,14 @@ export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: Dr
       || view.recovery.revision !== flow.recover.revision)) return reject();
   if ((request.action === 'test' || request.action === 'commit') && view.recovery
     && (view.recovery.action !== request.action || view.recovery.original !== request.original)) return reject();
-  return {...flow, view, pending: undefined, error: undefined, recover: view.recovery ?? undefined, needsRefresh: false};
+  const commitNotPublished = (request.action === 'commit' || flow.recover?.action === 'commit')
+    && !view.published && !view.recovery;
+  const freshVerifiedTest = view.test === 'verified' && !view.recovery
+    && (request.action === 'test' || flow.recover?.action === 'test');
+  return {...flow, view, pending: undefined, recover: view.recovery ?? undefined, needsRefresh: false,
+    autoCommitSuppressed: commitNotPublished || (!freshVerifiedTest && flow.autoCommitSuppressed),
+    error: commitNotPublished ? {message: 'The verified test was not published.',
+      retry: !view.expired && view.allowed.includes('commit') ? 'commit' : null} : undefined};
 }
 
 function possibleRecovery(request: DraftRequest): DraftRecovery | undefined {
@@ -175,7 +185,9 @@ export function failDraftAction(
   // without billing. Refresh rather than replay it against stale authority.
   const needsRefresh = outcome === 'unknown' && !recover && request.action !== 'verify';
   const retry = recover ? 'status' : needsRefresh ? null : request.action;
-  return {...flow, pending: undefined, recover, needsRefresh, error: {message, retry}};
+  return {...flow, pending: undefined, recover, needsRefresh,
+    autoCommitSuppressed: request.action === 'commit' || flow.autoCommitSuppressed,
+    error: {message, retry}};
 }
 
 export function dismissDraftError(flow: DraftFlow): DraftFlow {
