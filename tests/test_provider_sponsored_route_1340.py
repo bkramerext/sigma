@@ -1503,7 +1503,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         path, project_id = self.view.path, self.view.project.id
         locator = execution_locator(self.browser, path)
         execution = ExecutionIdentity("session", self.run_id)
-        budget = ExecutionBudget(4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        budget = ExecutionBudget(6, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
         record = {
             "id": self.run_id,
             "idempotency_key": "mixed-settlement-proof",
@@ -1543,6 +1543,17 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     inference_principal="fixture-personal-subject",
                     openai_mode=None,
                 )
+            elif funding == "api_key":
+                binding = replace(
+                    route.binding,
+                    attempt_id=uuid4().hex,
+                    kind="api_key",
+                    funding=funding,
+                    connection_id="fixture-direct-key",
+                    inference_principal="cloud_personal_api_key:owner-hash",
+                    authorization_generation="fixture-direct-key-generation",
+                    openai_mode=None,
+                )
             else:
                 assert intent is not None
                 binding = replace(route.binding, attempt_id=intent.attempt_id)
@@ -1552,7 +1563,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 "workspace",
                 100,
                 50,
-                4,
+                6,
                 100000,
                 Decimal("0.25"),
                 None if funding == "personal" else tariff,
@@ -1592,6 +1603,8 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         google = claim("google_project")
         personal = claim("personal")
         unknown = claim("google_project", incomplete=True)
+        direct = claim("api_key")
+        direct_unknown = claim("api_key", incomplete=True)
         compiler = ResearchAuxiliaryIntent(
             path, project_id, self.run_id, "compiler.1", uuid4().hex, "reference_compiler", "a" * 64
         )
@@ -1605,7 +1618,21 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             auxiliary = claim("sponsored", intent=compiler)
         first = read_research_settlement(**google)
         second = read_research_settlement(**personal)
-        assert first is not None and second is not None
+        direct_proof = read_research_settlement(**direct)
+        assert first is not None and second is not None and direct_proof is not None
+        self.assertEqual(direct_proof.funding, "api_key")
+        self.assertGreater(direct_proof.charged_units or 0, 0)
+        self.assertEqual(direct_proof.usage, first.usage)
+        direct_binding = historical_binding(direct["attempt_id"])
+        assert direct_binding is not None
+        self.assertEqual((direct_binding.kind, direct_binding.funding), ("api_key", "api_key"))
+        self.assertEqual(direct_binding.effective_openai_mode(), "api_key")
+        self.assertEqual(direct_binding.connection_id, "fixture-direct-key")
+        self.assertEqual(
+            direct_binding.authorization_generation, "fixture-direct-key-generation"
+        )
+        self.assertNotIn("openai_mode", _binding_json(direct_binding))
+        self.assertIsNone(read_research_settlement(**direct_unknown))
         self.assertEqual((first.funding, second.funding), ("google_project", "personal"))
         self.assertGreater(first.charged_units or 0, 0)
         self.assertIsNone(second.charged_units)
@@ -1629,13 +1656,19 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 "WHERE p.job_id=? ORDER BY p.funding,p.state",
                 (self.run_id,),
             ).fetchall()
-            self.assertEqual(len(rows), 4)
+            self.assertEqual(len(rows), 6)
+            direct_rows = [row for row in rows if row["funding"] == "api_key"]
+            self.assertEqual({row["state"] for row in direct_rows}, {"settled", "unknown"})
+            self.assertEqual(len(direct_rows), 2)
             for row in rows:
                 if row["funding"] != "sponsored":
                     self.assertEqual(tuple(row)[2:], (0, 0))
         lifecycle.finish(path, record)
         self.assertEqual(read_research_settlement(**google), first)
         self.assertEqual(read_research_settlement(**personal), second)
+        self.assertEqual(read_research_settlement(**direct), direct_proof)
+        self.assertEqual(historical_binding(direct["attempt_id"]), direct_binding)
+        self.assertIsNone(read_research_settlement(**direct_unknown))
 
     async def test_registered_funded_unknown_hold_on_worker_exit(self):
         lifecycle = self.registration.research_jobs(
