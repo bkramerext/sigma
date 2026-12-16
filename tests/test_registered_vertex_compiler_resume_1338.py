@@ -260,7 +260,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     state = read(binding.operation_id)
                     stage = state["reference_compilation"]
                     native, calls, cap, slot = physical(binding.operation_id)
-                    self.assertEqual(cap, ("metered", 4000000, 8, 20000000))
+                    self.assertEqual(cap, ("metered", 4000000000, 8, 20000000))
                     self.assertEqual(native[-1]["attempt_id"], binding.attempt_id)
                     self.assertEqual(native[-1]["wire_sha"], wire)
                     self.assertEqual(native[-1]["state"], "intent")
@@ -445,7 +445,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(stage["attempts"]), 1)
                     entry = stage["attempts"][0]
                     native, calls, cap, slot = physical(run_id)
-                    self.assertEqual(cap, ("metered", 4000000, 8, 20000000))
+                    self.assertEqual(cap, ("metered", 4000000000, 8, 20000000))
                     self.assertEqual(slot[-1], 1)
                     self.assertEqual(entry["attempt_id"], sends[0][0])
                     self.assertEqual(
