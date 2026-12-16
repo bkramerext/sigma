@@ -69,7 +69,9 @@ def main():
                         ready = test_scenario != "blocked" and not used
                         amount = "1.58" if one_shot else ("0.005" if ready else "1.576704")
                         status = (
-                            "one_shot_used" if used else ("ready" if ready else "cost_bound_unavailable")
+                            "one_shot_used"
+                            if used
+                            else ("ready" if ready else "cost_bound_unavailable")
                         )
                         ceiling = "1.58" if one_shot and not used else "0.01"
                         route.fulfill(
@@ -508,9 +510,7 @@ def main():
             expect(toast).to_contain_text("authorization has already been used")
             expect(test_model).to_be_enabled()
             assert len(execute_ids) == 4
-            assert sum(
-                path.endswith("/model-test/execute") for _, path, _ in api_requests
-            ) == 5
+            assert sum(path.endswith("/model-test/execute") for _, path, _ in api_requests) == 5
             close_dialog()
             assert_unchanged(start, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
