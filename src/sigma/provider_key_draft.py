@@ -130,6 +130,9 @@ def _project(draft: dict) -> dict:
         "expired": [],
         "stale": [],
     }[step]
+    possible_send = draft.get("admission_state") != _NEVER_ADMITTED
+    if possible_send:
+        actions = [action for action in actions if action == "cancel"]
     return {
         "draft_id": draft["draft_id"],
         "revision": draft["revision"],
@@ -142,6 +145,16 @@ def _project(draft: dict) -> dict:
         "generation_verified": False,
         "committed": False,
         "execution_available": False,
+        "recovery": (
+            {
+                "operation_id": draft["operation_id"],
+                "phase": "test",
+                "revision": draft.get("diagnostic_intent", {}).get("revision", draft["revision"]),
+            }
+            if possible_send
+            else None
+        ),
+        "commit_policy": "none",
         "model": draft.get("model"),
         "effort": draft.get("effort"),
         "mode": "standard",
