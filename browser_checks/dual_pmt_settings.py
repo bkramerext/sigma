@@ -92,7 +92,8 @@ def main():
                         assert operation_id == test_ids[-1] and operation_id not in execute_ids
                         assert consent["slot"] == "secondary" and consent["consented"] is True
                         assert (
-                            consent["model"] == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
+                            consent["model"]
+                            == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
                         )
                         assert consent["effort"] == "high" and consent["mode"] == "standard"
                         assert consent["budget_commitment"] == "a" * 64
