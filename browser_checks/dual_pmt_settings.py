@@ -65,7 +65,7 @@ def main():
                             return
                         catalog = fixture.catalog(GEMINI, slot)
                         one_shot = test_scenario.startswith("one_shot")
-                        used = one_shot and one_shot_spent
+                        used = one_shot and one_shot_spent and test_scenario != "one_shot_race"
                         ready = test_scenario != "blocked" and not used
                         amount = "1.58" if one_shot else ("0.005" if ready else "1.576704")
                         status = (
@@ -86,7 +86,7 @@ def main():
                                 "preference_revision": catalog["revision"],
                                 "budget_commitment": "a" * 64,
                                 "scope_commitment": "b" * 64,
-                                "one_shot": one_shot,
+                                "one_shot": one_shot and not used,
                                 "maximum_reviewed_liability_usd": amount,
                                 "maximum_test_liability_usd": ceiling,
                                 "total_token_bound": 1049088,
@@ -100,10 +100,11 @@ def main():
                         consent = route.request.post_data_json
                         operation_id = consent["operation_id"]
                         assert operation_id == test_ids[-1] and operation_id not in execute_ids
-                        assert consent["slot"] == "secondary" and consent["consented"] is True
+                        assert consent["slot"] in ("primary", "secondary")
+                        assert consent["consented"] is True
                         assert (
                             consent["model"]
-                            == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
+                            == fixture.catalog(GEMINI, consent["slot"])["selected_model_id"]
                         )
                         assert consent["effort"] == "high" and consent["mode"] == "standard"
                         assert consent["budget_commitment"] == "a" * 64
@@ -112,7 +113,10 @@ def main():
                         assert "authorization_mode" not in consent
                         assert "maximum_test_liability_usd" not in consent
                         if test_scenario.startswith("one_shot"):
-                            assert not one_shot_spent
+                            if one_shot_spent:
+                                assert test_scenario == "one_shot_race"
+                                route.fulfill(status=409, json={"status": "one_shot_used"})
+                                return
                             one_shot_spent = True
                         execute_ids.append(operation_id)
                         http = (
@@ -497,6 +501,16 @@ def main():
             test_model.click()
             expect(toast).to_contain_text("authorization has already been used")
             assert len(execute_ids) == 4
+            # A stale ready preview may race with another window's consumption.
+            # The server's 409 must be truthful, not another physical dispatch.
+            test_scenario = "one_shot_race"
+            test_model.click()
+            expect(toast).to_contain_text("authorization has already been used")
+            expect(test_model).to_be_enabled()
+            assert len(execute_ids) == 4
+            assert sum(
+                path.endswith("/model-test/execute") for _, path, _ in api_requests
+            ) == 5
             close_dialog()
             assert_unchanged(start, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
