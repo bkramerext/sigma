@@ -1,5 +1,6 @@
 /** Browser-only fixture, not a production mount. No endpoint is called,
- * and no fixture state represents successful generation or publication.
+ * and no fixture performs generation or publication; committed is an exact
+ * synthetic server receipt projection used solely for presentation coverage.
  */
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -14,7 +15,7 @@ const raw = {
   connection_id: 'fixture-direct-key', operation_id: 'original-operation',
   step: 'model_selection', actions: ['choose_model', 'cancel'],
   credential_configured: true, generation_verified: false, committed: false,
-  execution_available: false, recovery: null, commit_policy: 'none',
+  execution_available: false, recovery: null, commit_policy: 'none', publication_receipt: null,
   model: null, effort: null, mode: 'standard', maximum_reviewed_liability_usd: null,
 };
 const unavailable = {...raw, revision: 'r2', step: 'test_unavailable',
@@ -23,7 +24,11 @@ const unavailable = {...raw, revision: 'r2', step: 'test_unavailable',
 const recovery = {operation_id: raw.operation_id, phase: 'test', revision: 'r2'};
 const unresolved = {...unavailable, revision: 'r3', recovery, actions: ['cancel']};
 const expired = {...unresolved, step: 'expired', actions: [], credential_configured: false};
-const cases = {catalog: raw, blocked: unavailable, recovery: unresolved, expired};
+const committed = {...unavailable, revision: 'r5', step: 'committed',
+  actions: [], credential_configured: false, generation_verified: true, committed: true,
+  publication_receipt: {operation_id: raw.operation_id, status: 'applied', revision: 'settings-r5',
+    connection_id: raw.connection_id}};
+const cases = {catalog: raw, blocked: unavailable, recovery: unresolved, expired, committed};
 type Scenario = keyof typeof cases;
 
 function Fixture() {
