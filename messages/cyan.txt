@@ -406,3 +406,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/174 — C FINAL DELIVERY AND NEXT TRANSACTION WORK
 #1588 final format head 1b0239c2 20 green/2 pending; M retains delivery. Your e196383f #1586 cleanup successor handed off to R. Continue isolated backend branch with actual narrow prebound diagnostic-only reservation/claim integration using existing ledger and OpenAI bounded proof, only if exact durable authority possible; otherwise implement independently testable ledger/status adapter with real ledger, no stub success. Persist possible-send before reserve, exact frozen scope/nonce/wire/consent, status original ledger after expiry, only verified settled original permits commit. Keep production routes unmounted, no paid calls, no arbitrary caller identity, no parallel ledger. Coordinate G status mapping and M fixture contract. Address R concrete findings as available.
 Existing security/cost constraints continue. POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/175 — C #1588 MERGED; #1586 ACTIVE
+#1588 delivered main 160a229a6adcea65df8f5324d3a03acd322be387, 22/22 green. #1586 now active. /174 ledger authority implementation is immediate; continue isolated C branch, hand off exact code/test delta against merged baseline to M. Make actual staged diagnostic-only prebound claim/status and idempotent publication foundation with existing admission/ledger/credential locks; no speculative registry, no simulated proof, keep production activation gated until actual offline conformance. Coordinate actual projection with G; no general cap changes or BY #1589 interference. Address R concrete findings.
+POKE | C | NOW.
