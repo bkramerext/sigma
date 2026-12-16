@@ -6,6 +6,7 @@ atomicity assertions are independent of the dialog's own local state.
 """
 
 import os
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from dual_pmt_assertions import (
@@ -273,6 +274,72 @@ def main():
             assert len(fixture.mutations) == count
             assert not fixture.errors, fixture.errors
             assert not escaped, escaped
+            # Reopen the actual dialog at short viewport sizes with the full
+            # shared settings CSS (the standalone Vite fixture omits it).
+            close_dialog()
+            fixture = SettingsFixture(configured=True)
+            fixture.models[GEMINI] += (("gemini-3.6-flash", "Gemini 3.6 Flash"),)
+            fixture.preferences["secondary", GEMINI] = ("gemini-3.6-flash", "high", 1)
+            start = fixture.readback()
+            page.reload()
+            page.add_style_tag(
+                path=Path(__file__).resolve().parents[1] / "frontend/src/project-settings.css"
+            )
+            open_dialog()
+            ready_slot(secondary, start.secondary)
+            test_connection.click()
+            setup.get_by_role("button", name="Check setup (no generation request)").click()
+            warning = setup.get_by_text("Previously active projects retain access", exact=False)
+            expect(warning).to_be_visible()
+            body = dialog.locator(".model-provider-fields")
+            close_button = dialog.get_by_role("button", name="Close model provider", exact=True)
+            for width, height in ((600, 400), (390, 540), (390, 360)):
+                page.set_viewport_size({"width": width, "height": height})
+                body.evaluate("element => { element.scrollTop = 0; }")
+                geometry = body.evaluate(
+                    """element => ({
+                        height: element.clientHeight,
+                        content: element.scrollHeight,
+                        width: element.clientWidth,
+                        contentWidth: element.scrollWidth,
+                        overflow: getComputedStyle(element).overflowY,
+                        basis: getComputedStyle(element).flexBasis
+                    })"""
+                )
+                assert geometry["height"] > 0, geometry
+                assert geometry["contentWidth"] <= geometry["width"] + 1, geometry
+                assert geometry["overflow"] == "auto" and geometry["basis"] == "0px", geometry
+                if height == 360 or width == 600:
+                    assert geometry["content"] > geometry["height"], geometry
+                if geometry["content"] > geometry["height"]:
+                    body.hover()
+                    page.mouse.wheel(0, 900)
+                    page.wait_for_function(
+                        "document.querySelector('.model-provider-fields').scrollTop > 0"
+                    )
+                    test_connection.focus()
+                    body.evaluate("element => { element.scrollTop = 0; }")
+                    page.keyboard.press("End")
+                    page.wait_for_function(
+                        """() => {
+                            const e = document.querySelector('.model-provider-fields');
+                            return e.scrollTop > 0 &&
+                                e.scrollTop + e.clientHeight >= e.scrollHeight - 2;
+                        }"""
+                    )
+                bounds = body.bounding_box()
+                last = warning.bounding_box()
+                footer = swap_secondary.bounding_box()
+                header = close_button.bounding_box()
+                assert bounds and last and footer and header
+                assert last["y"] + last["height"] <= bounds["y"] + bounds["height"] + 1
+                assert footer["y"] >= bounds["y"] + bounds["height"] - 1
+                assert header["y"] + header["height"] <= bounds["y"] + 1
+                expect(close_button).to_be_in_viewport()
+                expect(swap_secondary).to_be_in_viewport()
+            assert_unchanged(start, fixture.readback())
+            assert not fixture.mutations and not fixture.errors and not escaped
+            close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)
         finally:
             browser.close()
