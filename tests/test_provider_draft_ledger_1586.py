@@ -1,5 +1,6 @@
 """Real offline workspace journal, no provider dispatch or simulated receipt."""
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -322,3 +323,204 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
                 revision=self.draft["revision"], operation_id=job.operation.operation_id,
             )
         self.assertEqual(self.store.selection(self.browser.owner), self.selection)
+
+    async def _complete(self, *, text="OK", status="completed", callback=None):
+        job = await self.reserve()
+
+        def respond(request):
+            if callback is not None:
+                callback(request)
+            raw = {
+                "status": status,
+                "model": "gpt-6-luna",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "status": status,
+                        "content": [{"type": "output_text", "text": text}],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 20,
+                    "output_tokens": 4,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens_details": {"reasoning_tokens": 2},
+                },
+            }
+            if status == "incomplete":
+                raw["incomplete_details"] = {"reason": "max_output_tokens"}
+            return httpx.Response(200, json=raw)
+
+        await provider_draft_dispatch.execute_reserved_draft_offline(
+            self.browser, self.store, job, self.cache, self.rows,
+            transport=httpx.MockTransport(respond),
+        )
+        return job
+
+    async def _publish(self):
+        return await provider_draft_publication.publish_verified_draft(
+            self.browser, self.store, self.draft["draft_id"],
+            revision=self.draft["revision"], operation_id=self.draft["operation_id"],
+        )
+
+    async def test_crash_after_applied_cas_recovers_exact_receipt(self):
+        job = await self._complete()
+        with patch.object(
+            provider_draft_publication, "recover_direct_key_selection",
+            side_effect=RuntimeError("fixture after CAS"),
+        ):
+            with self.assertRaises(RuntimeError):
+                await self._publish()
+        # The settings receipt is durable, but the owner-store prepare has
+        # not yet been published. The next normal credential read recovers.
+        self.assertEqual(
+            self.store.selection(self.browser.owner).requested, self.draft["connection_id"]
+        )
+        async with provider_api_key.credential_fence(self.browser) as credential:
+            assert credential is not None
+            self.assertEqual(credential.generation, self.scope.authorization_generation)
+            self.assertEqual(credential.context["token"], "synthetic-draft-key-never-sent")
+        committed = await provider_key_draft.update_key_draft(
+            self.browser, self.store, self.draft["draft_id"]
+        )
+        self.assertTrue(committed["committed"])
+        self.assertEqual(committed["publication_receipt"], await self._publish())
+        self.assertEqual(committed["publication_receipt"]["operation_id"], job.operation.operation_id)
+
+    async def test_expired_verified_draft_retains_status_without_publication(self):
+        job = await self._complete()
+        with patch.object(provider_key_draft.time, "time", return_value=10**12):
+            projection = await provider_key_draft.update_key_draft(
+                self.browser, self.store, self.draft["draft_id"]
+            )
+        self.assertEqual(projection["step"], "expired")
+        self.assertEqual(projection["commit_policy"], "none")
+        self.assertEqual(projection["original_status"]["status"], "model_responded")
+        with self.assertRaises(ProjectError):
+            await self._publish()
+        self.assertEqual(
+            provider_draft_ledger.original_draft_status(self.browser, job.operation.operation_id)[
+                "status"
+            ],
+            "model_responded",
+        )
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
+
+    async def test_new_real_session_can_read_original_but_not_publish(self):
+        job = await self._complete()
+        cfg = cloud_auth.config()
+        raw = uuid4().hex
+        with cloud_auth._db(cfg) as db:
+            login_sessions.issue(
+                db, raw, self.browser.owner, self.workspace.email,
+                cloud_auth._now(), persistent=True,
+            )
+            db.execute(
+                "DELETE FROM sessions WHERE token_hash=?",
+                (login_sessions.selector_hash(self.browser.proof),),
+            )
+        renewed = BrowserAuthority.verify(raw)
+        self.assertNotEqual(renewed.generation, self.browser.generation)
+        self.assertEqual(
+            provider_draft_ledger.original_draft_status(renewed, job.operation.operation_id)[
+                "status"
+            ],
+            "model_responded",
+        )
+        with self.assertRaises(ProjectError):
+            await provider_draft_publication.publish_verified_draft(
+                renewed, self.store, self.draft["draft_id"],
+                revision=self.draft["revision"], operation_id=job.operation.operation_id,
+            )
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
+
+    async def test_other_slot_change_rejects_publication(self):
+        await self._complete()
+        changed = self.store.mutate(
+            self.browser.owner, self.browser.generation, "other-slot-fixture",
+            action="select", expected_revision=self.selection.revision,
+            connection_id="other-connection", verified_connections={"other-connection": "chatgpt"},
+            slot="secondary",
+        )
+        self.assertEqual(changed["status"], "applied")
+        # Even without an intervening status read, settings CAS must reject.
+        rejected = await self._publish()
+        self.assertEqual(rejected["status"], "rejected")
+        projection = await provider_key_draft.update_key_draft(
+            self.browser, self.store, self.draft["draft_id"]
+        )
+        self.assertEqual(projection["step"], "stale")
+        self.assertEqual(projection["commit_policy"], "none")
+        async with provider_api_key.credential_fence(self.browser) as credential:
+            self.assertIsNone(credential)
+
+    async def test_wrong_output_never_authorizes_publication(self):
+        with self.assertRaises(ProjectError):
+            await self._complete(text="NOT OK")
+        status = provider_draft_ledger.original_draft_status(
+            self.browser, self.draft["operation_id"]
+        )
+        self.assertEqual(status["status"], "response_not_verified")
+        with self.assertRaises(ProjectError):
+            await self._publish()
+
+    async def test_partial_output_never_authorizes_publication(self):
+        with self.assertRaises(ProjectError):
+            await self._complete(status="incomplete")
+        status = provider_draft_ledger.original_draft_status(
+            self.browser, self.draft["operation_id"]
+        )
+        self.assertEqual(status["status"], "response_not_verified")
+        with self.assertRaises(ProjectError):
+            await self._publish()
+
+    async def test_competing_execution_cannot_retire_winning_claim(self):
+        job = await self.reserve()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        sends = []
+
+        async def respond(request):
+            sends.append(request)
+            entered.set()
+            await release.wait()
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "gpt-6-luna",
+                    "output": [{
+                        "type": "message", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": "OK"}],
+                    }],
+                    "usage": {
+                        "input_tokens": 20, "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 2},
+                    },
+                },
+            )
+
+        async def run():
+            return await provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser, self.store, job, self.cache, self.rows,
+                transport=httpx.MockTransport(respond),
+            )
+
+        winner = asyncio.create_task(run())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            with self.assertRaises(ProjectError):
+                await run()
+            self.assertEqual(
+                provider_draft_ledger.original_draft_status(
+                    self.browser, job.operation.operation_id
+                )["status"],
+                "unknown_held",
+            )
+        finally:
+            release.set()
+            result = await winner
+        self.assertEqual(result["status"], "model_responded")
+        self.assertEqual(len(sends), 1)
