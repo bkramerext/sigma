@@ -42,7 +42,7 @@ export function ProviderKeyDraftDialog({projection, flow, onAction, onRetry, onD
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div>
       <div className="settings-hint" aria-label="Billing and connection status">
         <div>OpenAI API</div>
-        <div role="status">{projection.credentialConfigured && sameView ? 'Key staged' : 'Draft inactive'}</div>
+        <div role="status">{sameView && flow.recover ? 'Result unresolved' : projection.credentialConfigured && sameView ? 'Key staged' : 'Draft inactive'}</div>
       </div>
       <DialogDismissButton label="Close model provider" onClick={onClose}/>
     </div>
@@ -59,9 +59,9 @@ export function ProviderKeyDraftDialog({projection, flow, onAction, onRetry, onD
             <button className="request-toast-dismiss" type="button" aria-label="Dismiss request error"
               onClick={onDismissError}>×</button>
           </div>
-          : flow.pending ? <p className="settings-hint" role="status">Checking draft status…</p>
+          : flow.pending ? <p className="settings-hint" role="status">Checking original status…</p>
           : flow.needsRefresh ? <p className="settings-hint" role="status">Draft status unavailable.</p>
-          : flow.recover ? <p className="settings-hint" role="status">Original result is unresolved.</p>
+          : flow.recover ? <p className="settings-hint" role="status">Original model test result is unresolved.</p>
           : terminal ? <p className="settings-hint" role="status">Draft {projection.step}.</p>
           : projection.step === 'model_selection' ? <p className="settings-hint" role="status">
             Model catalog unavailable.</p>
