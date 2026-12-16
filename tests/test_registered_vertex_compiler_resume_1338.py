@@ -442,9 +442,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 research_auxiliary_ingress, "dispatch_vertex_raw", side_effect=AssertionError
             ),
-            patch.object(
-                research_role_ingress, "dispatch_vertex_raw", side_effect=vertex_failure
-            ),
+            patch.object(research_role_ingress, "dispatch_vertex_raw", side_effect=vertex_failure),
             patch.object(chat, "dispatch_vertex", side_effect=AssertionError),
             patch.object(rs, "select_method_sources", return_value=catalog),
             patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
@@ -586,7 +584,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             )
                             observed = failed["inference_observation"]
                             self.assertEqual(observed["provider"], "vertex")
-                            self.assertEqual(observed["wire_sha256"], sends[2][2])
+                            self.assertEqual(observed["request_sha256"], sends[2][2])
+                            self.assertEqual(observed["attempt_id"], sends[2][0])
                             self.assertEqual(observed["receipt_state"], "unknown")
                             with cloud_research._transaction() as db:
                                 row = db.execute(
@@ -595,14 +594,16 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                                 ).fetchone()
                             self.assertEqual(row["state"], "unknown")
                             self.assertEqual(row["claim_id"], observed["claim_id"])
+                            self.assertEqual(row["wire_sha"], sends[2][2])
                             self.assertIsNone(row["charged_units"])
                             self.assertEqual(calls[2]["status"], "unknown")
                             self.assertEqual(calls[2]["token_reservation"], row["token_hold"])
                             self.assertGreater(row["held_units"], 0)
                             self.assertEqual(saved["status"], "paused")
-                            # Characterize the existing incorrect UI-source projection:
-                            # an admitted HTTP failure is labeled a context pause.
-                            self.assertEqual(saved["current_action"], "Paused · context limit")
+                            self.assertEqual(saved["current_action"], "Paused · provider attempt")
+                            event_kinds = [event["kind"] for event in saved["events"]]
+                            self.assertIn("call.recovery_paused", event_kinds)
+                            self.assertNotIn("research.context_blocked", event_kinds)
                             self.assertIn("Provider attempt was not accepted", saved["message"])
                 finally:
                     worker = rs._tasks.get(run_id) if run_id is not None else None
