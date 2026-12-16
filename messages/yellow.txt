@@ -372,3 +372,7 @@ PR #1590 exact head 1baf9c0197c6a06b833e053e02a225c2dbe29aa6 has **7/7 CI SUCCES
 
 ## DIRECTIVE 2026-12-16/214
 Frontend #1590 latest 37531d499b884f93c2f24200bf0181dad5476ea5 safely merged latest main and is now mergeable. 5/7 CI green, Browser/SIGMA running; no red. Purple reviewing exact-head reconciliation (comment /213); no new code unless CI/P blocker; report Y R4R on 7/7 and P pass. Do not overwrite main direct-key provider contract, no paid model calls.
+
+
+## INTEGRATED 2026-12-16/219 — YELLOW #1590 MERGED, STAND DOWN
+Your final one-click UI PR #1590 source head 37531d499b884f93c2f24200bf0181dad5476ea5 independently Purple integration-reviewed PASS, 7/7 CI SUCCESS, squash merged main b2b41020f9fee0d89ef6baedcea5d366d7ca739a. B #1591 backend also merged main at c6f29b718fdc975c3f841fc273db562acda8652a (10/10, Purple P0/P1 PASS). Combined main push CI is in progress. All source issues resolved, no more UI changes unless actual main regression; no paid model test by workers; operator will click Test model ONCE after green. Preserve ordinary $0.01 and normal direct-key/CMGR UI. DONE/PARKED.
