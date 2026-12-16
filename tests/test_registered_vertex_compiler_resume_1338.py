@@ -6,10 +6,13 @@ import json
 import os
 import time
 import unittest
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -28,6 +31,7 @@ from sigma import (
     cloud_personal,
     cloud_research,
     cloud_workspaces,
+    local_model_test_cli,
     openai_connection,
     projects,
     research_auxiliary_ingress,
@@ -43,6 +47,7 @@ from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_model_test import (
     ModelTestConsent,
     budget_commitment,
+    diagnose_model_test,
     execute_model_test,
     model_test_budget,
     model_test_status,
@@ -220,6 +225,106 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         ):
             if private:
                 self.assertNotIn(private, preview.text)
+
+        diagnosis = await diagnose_model_test(registration, browser, "secondary", str(uuid4()))
+        self.assertEqual(diagnosis["model"], selected.model)
+        self.assertEqual(diagnosis["effort"], "high")
+        self.assertEqual(diagnosis["project_access"]["iam"], "verified")
+        self.assertEqual(diagnosis["status"], "cost_bound_unavailable")
+        self.assertFalse(diagnosis["generation_verified"])
+        self.assertFalse(diagnosis["execution_available"])
+        for private in (
+            selected.scope.billing_project,
+            selected.scope.inference_principal,
+            browser.owner,
+            selected.connection_id,
+        ):
+            self.assertNotIn(private, json.dumps(diagnosis))
+
+        with (
+            TemporaryDirectory() as root,
+            patch.object(local_model_test_cli, "auth_root", return_value=Path(root)),
+        ):
+            operation_id = str(uuid4())
+            with local_model_test_cli.handoff("secondary", operation_id, False, None) as state:
+                page = await diagnostic_request("GET", "cli-diagnose", params={"state": state})
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("Confirm SIGMA account", page.text)
+                invalid = await diagnostic_request(
+                    "POST", "cli-diagnose", params={"state": state, "confirmation": "wrong"}
+                )
+                self.assertEqual(invalid.status_code, 404)
+                confirmation = semantic_digest((state, browser.owner, browser.generation))
+                entered = asyncio.Event()
+                release = asyncio.Event()
+
+                async def blocked_diagnosis(*args):
+                    entered.set()
+                    await release.wait()
+                    return await diagnose_model_test(*args)
+
+                params = {"state": state, "confirmation": confirmation}
+                with patch(
+                    "sigma.provider_model_test.diagnose_model_test",
+                    side_effect=blocked_diagnosis,
+                ) as diagnose:
+                    first = asyncio.create_task(
+                        diagnostic_request("POST", "cli-diagnose", params=params)
+                    )
+                    try:
+                        await asyncio.wait_for(entered.wait(), timeout=5)
+                        concurrent = await diagnostic_request("POST", "cli-diagnose", params=params)
+                        self.assertEqual(concurrent.status_code, 404)
+                    finally:
+                        release.set()
+                        completed = await first
+                    diagnose.assert_awaited_once()
+                self.assertEqual(completed.status_code, 200, completed.text)
+                result = local_model_test_cli._read(
+                    local_model_test_cli._directory(state) / "result.json"
+                )
+                self.assertEqual(result["operation_id"], operation_id)
+                self.assertEqual(result["slot"], "secondary")
+                self.assertEqual(result["status"], "cost_bound_unavailable")
+                self.assertFalse(result["generation_verified"])
+                duplicate = await diagnostic_request(
+                    "POST", "cli-diagnose", params={"state": state, "confirmation": confirmation}
+                )
+                self.assertEqual(duplicate.status_code, 404)
+                self.assertEqual(
+                    {entry.name for entry in local_model_test_cli._directory(state).iterdir()},
+                    {"request.json", "claim", "result.json"},
+                )
+            self.assertEqual(list(Path(root).iterdir()), [])
+
+            with local_model_test_cli.handoff("secondary", operation_id, True, None) as state:
+                page = await diagnostic_request("GET", "cli-diagnose", params={"state": state})
+                self.assertIn("Read previous status", page.text)
+                with patch.object(
+                    local_model_test_cli.time, "time", return_value=time.time() + 121
+                ):
+                    expired = await diagnostic_request(
+                        "GET", "cli-diagnose", params={"state": state}
+                    )
+                    self.assertEqual(expired.status_code, 404)
+
+            def complete_cli(url, **_kwargs):
+                state = url.split("state=", 1)[1]
+                local_model_test_cli.claim(state)
+                local_model_test_cli.publish(state, diagnosis)
+                return True
+
+            stdout = StringIO()
+            with (
+                patch.object(local_model_test_cli, "load_local_config"),
+                patch.object(local_model_test_cli, "ordinary_local", return_value=True),
+                patch.object(local_model_test_cli.webbrowser, "open", side_effect=complete_cli),
+                redirect_stdout(stdout),
+            ):
+                code = local_model_test_cli.run("secondary", None, None)
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(stdout.getvalue()), diagnosis)
+            self.assertEqual(list(Path(root).iterdir()), [])
 
         def execute_body(preview_data):
             keys = (
