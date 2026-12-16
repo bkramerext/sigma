@@ -19,6 +19,7 @@ from sigma import (
     cloud_workspaces,
     gemini_connection,
     model_catalog,
+    openai_connection,
 )
 from sigma.inference_adapter import InferenceBinding
 from sigma.inference_vertex import VertexCapability
@@ -509,14 +510,39 @@ async def discover_catalog(
     async def load() -> CatalogRows:
         context = await context_for_selected()
         require_scope(context)
-        response = await models(refresh=direct_key, context=context)
+        if direct_key:
+            # CatalogCache already coalesces and bounds this read using the
+            # exact owner/connection/credential nonce. The legacy OpenAI
+            # cache keys by bearer token, not owner or credential generation;
+            # even refresh=True can reuse its cooldown after same-key rotation.
+            response = await openai_connection._check(context["token"], "api_key")
+            status = response.result["status"]
+            rows = [
+                (
+                    identifier,
+                    status == "connected" and identifier in response.known,
+                    status,
+                )
+                for identifier in model_catalog.CATALOG
+            ]
+        else:
+            response_models = await models(context=context)
+            rows = [
+                (row["id"], row["availability"] == "available", "connected")
+                for row in response_models["models"]
+            ]
         result: list[tuple[ReviewedCapability, ModelEvidence]] = []
-        for row in response["models"]:
-            model = row["id"]
+        for model, available, status in rows:
             reviewed = model_catalog.CATALOG.get(model)
             if reviewed is None:
                 continue
-            available = row["availability"] == "available"
+            health: Health = (
+                "temporarily_throttled"
+                if status == "limited"
+                else "available"
+                if available
+                else "unavailable"
+            )
             capability = ReviewedCapability(
                 model,
                 str(reviewed["label"]),
@@ -533,7 +559,7 @@ async def discover_catalog(
                         model,
                         available,
                         available and not direct_key,
-                        "available" if available else "unavailable",
+                        health,
                         admission_eligible=direct_key and available,
                     ),
                 )
