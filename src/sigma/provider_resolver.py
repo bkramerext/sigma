@@ -304,6 +304,8 @@ class RouteResolver:
         workspace_job = request.workspace_job
         if workspace_job is not None:
             op = workspace_job.operation
+            if op.kind == "test_model":
+                raise projects.ProjectError("Diagnostic model dispatch is not enabled.")
             if (
                 request.execution is not None
                 or auxiliary_job is not None

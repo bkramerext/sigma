@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
@@ -39,8 +39,9 @@ if TYPE_CHECKING:
     from sigma.provider_admission import AdmissionPolicy
     from sigma.provider_registration import ExecutionBudget
     from sigma.provider_router import SelectedProvider
+    from sigma.provider_settings import ProviderSettings
 
-WorkspaceKind = Literal["chat_turn", "chat_supervisor", "lean_analysis"]
+WorkspaceKind = Literal["chat_turn", "chat_supervisor", "lean_analysis", "test_model"]
 MAX_RESULT_BYTES = 2_000_000
 
 
@@ -82,7 +83,14 @@ class WorkspaceOperation:
         except (ValueError, AttributeError, TypeError) as exc:
             raise ProjectError("Invalid workspace operation UUID.") from exc
         if (
-            self.kind not in ("chat_turn", "chat_supervisor", "lean_analysis")
+            self.kind not in ("chat_turn", "chat_supervisor", "lean_analysis", "test_model")
+            or (
+                self.kind == "test_model"
+                and (
+                    self.resource_id not in ("primary", "secondary")
+                    or self.semantic_v2_sha256 is not None
+                )
+            )
             or not isinstance(self.resource_id, str)
             or not 1 <= len(self.resource_id) <= 128
             or not re.fullmatch(r"[0-9a-f]{64}", self.input_sha256)
@@ -183,13 +191,16 @@ def _same_operation(saved: dict[str, Any], operation: WorkspaceOperation) -> boo
 
 
 def _marker(operation, browser, selected):
-    return _encode(
-        {
-            "operation": _operation_record(operation),
-            "owner": browser.owner,
-            "selection": _selection(selected),
-        }
-    )
+    marker = {
+        "operation": _operation_record(operation),
+        "owner": browser.owner,
+        "selection": _selection(selected),
+    }
+    if operation.kind == "test_model":
+        from sigma.provider_model_test import diagnostic_selection
+
+        marker["model_test"] = diagnostic_selection(browser, selected)
+    return _encode(marker)
 
 
 def require_selection(job: WorkspaceJob, selected: SelectedProvider) -> None:
@@ -263,10 +274,17 @@ def start_workspace(
     *,
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
     replay_resource_fence: Callable[[], AbstractContextManager[None]] | None = None,
+    model_test_store: ProviderSettings | None = None,
 ) -> WorkspaceJob | dict[str, Any]:
     workspace = verified_workspace(browser)
     if workspace.workspace_id != operation.workspace_id or selected.scope.owner != browser.owner:
         raise ProjectError("Workspace operation authority changed.")
+    if operation.kind == "test_model":
+        from sigma.provider_model_test import validate_reservation
+
+        validate_reservation(browser, operation, selected, budget, model_test_store)
+    elif model_test_store is not None:
+        raise ProjectError("Diagnostic authority cannot admit another operation.")
     funding = {
         "chatgpt": "personal",
         "chatgpt_sponsored": "sponsored",
@@ -303,7 +321,12 @@ def start_workspace(
     # A saved-result hit during reservation must recheck authored source
     # freshness, but actual provider claim/publication retains its own fence.
     admission_fence = replay_resource_fence or resource_fence
-    with admission_fence(), role_fence(browser) as live:
+    with admission_fence(), role_fence(browser) as live, ExitStack() as stack:
+        if model_test_store is not None:
+            try:
+                stack.enter_context(selected.dispatch_fence(model_test_store, browser.owner))
+            except ValueError as exc:
+                raise ProjectError("Diagnostic model selection changed.") from exc
         locked_job_quota(live, browser.owner, funding)
         with cloud_research._transaction() as db:
             _schema(db)
@@ -401,6 +424,10 @@ def check_workspace_claim(db, policy: AdmissionPolicy, binding: InferenceBinding
             raise ProjectError("Workspace claim requires exact registered authority.")
         return
     op = job.operation
+    if op.kind == "test_model":
+        # Phase A reserves an immutable intent only. No general chat or
+        # workspace adapter may turn it into a physical claim.
+        raise ProjectError("Diagnostic model dispatch is not enabled.")
     if (
         not scoped
         or policy.job_kind != "workspace"
