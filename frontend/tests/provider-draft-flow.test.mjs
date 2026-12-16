@@ -211,3 +211,20 @@ test('status may establish definitive no-send, but transport errors cannot clear
   assert.equal(unsubmitted.recover, undefined);
   assert.deepEqual(draftActions(unsubmitted), ['test', 'back']);
 });
+
+test('failed publication cannot auto-replay when the toast is dismissed', () => {
+  const sending = beginDraftAction(ready(), 'test');
+  const proven = acceptDraftView(sending, sending.pending, projection('commit', {
+    test: 'verified', original: 'original-operation', allowed: ['commit', 'status'],
+  }));
+  const committing = beginDraftAction(proven, 'commit');
+  const failed = failDraftAction(committing, committing.pending, 'Commit not sent', 'not_sent');
+  assert.equal(automaticDraftAction(dismissDraftError(failed)), null);
+  assert.equal(retryDraftAction(failed).pending.action, 'commit');
+  const uncertain = failDraftAction(committing, committing.pending, 'Commit unknown');
+  const status = retryDraftAction(uncertain);
+  const notPublished = acceptDraftView(status, status.pending, proven.view);
+  assert.equal(notPublished.recover, undefined);
+  assert.equal(automaticDraftAction(dismissDraftError(notPublished)), null);
+  assert.equal(retryDraftAction(notPublished).pending.action, 'commit');
+});
