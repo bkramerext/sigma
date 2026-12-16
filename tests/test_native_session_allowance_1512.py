@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -163,7 +164,12 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         ).fetchone()
         assert settled["state"] == "settled"
         assert settled["receipt_sha"] is not None
-        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='11111111111111111111111111111111'").fetchone()[0] == 1
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM calls WHERE call_id='11111111111111111111111111111111'"
+            ).fetchone()[0]
+            == 1
+        )
     intent = ResearchAuxiliaryIntent(
         "path",
         "project",
@@ -173,37 +179,49 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         "reference_compiler",
         "a" * 64,
     )
-    proof_args = dict(
-        workspace_id="workspace",
-        owner="owner",
-        locator="locator",
-        project_id="project",
-        session_id="run",
-        attempt_id=binding.attempt_id,
-        claim_id="claim-1",
-        wire_sha256=wire.body_sha256,
-        family="openai",
-        model=binding.model,
-        effort=binding.effort,
-        cap=("metered", cloud_research._ceiling_units(dollars), 6, 2000000),
-        auxiliary=intent,
-    )
+    def read_case(
+        db: sqlite3.Connection,
+        *,
+        claim_id: str = "claim-1",
+        owner: str = "owner",
+        auxiliary: ResearchAuxiliaryIntent | None = intent,
+    ):
+        return read_proof(
+            db,
+            workspace_id="workspace",
+            owner=owner,
+            locator="locator",
+            project_id="project",
+            session_id="run",
+            attempt_id=binding.attempt_id,
+            claim_id=claim_id,
+            wire_sha256=wire.body_sha256,
+            family="openai",
+            model=binding.model,
+            effort=binding.effort,
+            cap=("metered", cloud_research._ceiling_units(dollars), 6, 2000000),
+            auxiliary=auxiliary,
+        )
+
     with cloud_research._transaction() as db:
-        assert db.execute(
-            "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?", (binding.attempt_id,)
-        ).fetchone() is None
+        assert (
+            db.execute(
+                "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?", (binding.attempt_id,)
+            ).fetchone()
+            is None
+        )
         before = tuple(db.execute("SELECT * FROM calls").fetchone())
-        proof = read_proof(db, **proof_args)
+        proof = read_case(db)
         assert proof is not None
         assert proof.usage == receipt.usage
         assert proof.funding == "personal"
         assert proof.charged_units is None
-        assert read_proof(db, **{**proof_args, "claim_id": "wrong"}) is None
-        assert read_proof(db, **{**proof_args, "owner": "wrong"}) is None
-        assert read_proof(db, **{**proof_args, "auxiliary": None}) is None
-        assert read_proof(
-            db, **{**proof_args, "auxiliary": replace(intent, context_sha256="b" * 64)}
-        ) is None
+        assert read_case(db, claim_id="wrong") is None
+        assert read_case(db, owner="wrong") is None
+        assert read_case(db, auxiliary=None) is None
+        assert (
+            read_case(db, auxiliary=replace(intent, context_sha256="b" * 64)) is None
+        )
         assert tuple(db.execute("SELECT * FROM calls").fetchone()) == before
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
