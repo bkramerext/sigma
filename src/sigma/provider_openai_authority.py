@@ -14,7 +14,6 @@ import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import replace
 
 from sigma import (
     ai_store,
@@ -36,7 +35,7 @@ from sigma.inference_adapter import (
 from sigma.openai_connection import AuthContext, sponsored_auth_context
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
-from sigma.provider_inventory import opaque_connection_id, openai_scope
+from sigma.provider_inventory import api_key_scope, opaque_connection_id, openai_scope
 from sigma.provider_lifecycle import (
     BrowserAuthority,
     PersonalCompetitionFence,
@@ -95,8 +94,7 @@ async def _direct_key_fence(
         context = credential.context
         if context["mode"] != "api_key" or context["status"] != "connected":
             raise ProjectError("Direct API-key credential unavailable.")
-        scope = context_scope(browser, "chatgpt", context)
-        yield context, replace(scope, authorization_generation=credential.generation)
+        yield context, api_key_scope(browser.owner, credential)
 
 
 @asynccontextmanager
@@ -522,8 +520,18 @@ class OpenAIAttemptAuthority:
                     policy.cost_scope != "metered" or policy.tariff is not None
                 ):
                     raise ProjectError("Subscription dollar liability is unknown.")
-                if binding.kind == "api_key" and policy.tariff is None:
-                    raise ProjectError("Direct API-key metered tariff is unavailable.")
+                if binding.kind == "api_key":
+                    from sigma.provider_pricing import reviewed_openai_bounds
+
+                    reviewed = reviewed_openai_bounds(wire)
+                    if (
+                        reviewed.tariff is None
+                        or policy.tariff != reviewed.tariff
+                        or policy.input_bound != reviewed.input_tokens
+                        or policy.output_bound != reviewed.output_tokens
+                        or not policy.complete_billable_bounds
+                    ):
+                        raise ProjectError("Direct API-key reviewed metered bounds changed.")
                 if native_plan and kind == "chatgpt_sponsored" and policy.tariff is None:
                     raise ProjectError("Sponsored internal allowance tariff is unavailable.")
                 if policy.session_generation != self.browser.generation:
