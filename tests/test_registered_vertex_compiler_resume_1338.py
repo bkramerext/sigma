@@ -636,7 +636,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             "http_status": 404,
             "receipt_state": "unknown",
             "ledger_state": "unknown",
-            "original_allowance_retained": True,
+            "per_attempt_hold_recorded": True,
             "usage_known": False,
             "conflict": False,
         }
@@ -664,6 +664,33 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
 
         await check(200, expected)
         self.assertEqual(read(run_id), saved)
+        # The interrupted claim fits this forged ceiling alone, but the original
+        # mixed native/registered reservations no longer fit together.
+        with cloud_research._transaction() as db:
+            cap_args = (physical["workspace_id"], run_id)
+            cap_token_limit = db.execute(
+                "SELECT token_limit FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                cap_args,
+            ).fetchone()[0]
+            aggregate_tokens = db.execute(
+                "SELECT SUM(token_reservation) FROM calls WHERE workspace_id=? AND session_id=?",
+                cap_args,
+            ).fetchone()[0]
+            self.assertGreater(aggregate_tokens, physical["token_hold"])
+            db.execute(
+                "UPDATE provider_job_caps_v1 SET token_limit=? WHERE workspace_id=? AND job_id=?",
+                (physical["token_hold"], *cap_args),
+            )
+        try:
+            await check(404)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "UPDATE provider_job_caps_v1 SET token_limit=? "
+                    "WHERE workspace_id=? AND job_id=?",
+                    (cap_token_limit, *cap_args),
+                )
+        await check(200, expected)
         for field, forged in (("owner", "wrong-owner"), ("project_id", "wrong-project")):
             with cloud_research._transaction() as db:
                 original = db.execute(

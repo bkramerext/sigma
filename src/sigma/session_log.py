@@ -2080,6 +2080,7 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
 
     The saved role is descriptive session metadata. The ledger authenticates
     the physical claim, not an independent historical role/semantic commitment.
+    A recorded per-attempt hold is not proof of the entire historical budget.
     """
     import sqlite3
     from contextlib import closing
@@ -2301,10 +2302,35 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
                 ):
                     raise deny()
                 cap = db.execute(
-                    "SELECT cost_limit_units,token_limit FROM provider_job_caps_v1 "
-                    "WHERE workspace_id=? AND job_id=?",
+                    "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                    "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
                     (workspace.workspace_id, session_id),
                 ).fetchone()
+                count, reserved = db.execute(
+                    "SELECT COUNT(*),COALESCE(SUM(token_reservation),0) FROM calls "
+                    "WHERE workspace_id=? AND session_id=?",
+                    (workspace.workspace_id, session_id),
+                ).fetchone()
+                if cap is None or count > cap["call_limit"] or reserved > cap["token_limit"]:
+                    raise deny()
+                # Match the mixed-history admission rule without granting new authority.
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='native_session_attempts_v1'"
+                ).fetchone():
+                    native = db.execute(
+                        "SELECT n.state,c.status FROM native_session_attempts_v1 n "
+                        "LEFT JOIN calls c ON c.call_id=n.attempt_id "
+                        "AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
+                        "WHERE n.workspace_id=? AND n.job_id=?",
+                        (workspace.workspace_id, session_id),
+                    ).fetchall()
+                    if native and (
+                        cap["cost_scope"] != "metered"
+                        or original.cumulative_input_limit is not None
+                        or any(tuple(item) != ("settled", "usage_estimated") for item in native)
+                    ):
+                        raise deny()
                 call = db.execute(
                     "SELECT workspace_id,session_id,status,token_reservation,input_tokens,"
                     "output_tokens,amount_usd,maximum_liability_usd FROM calls WHERE call_id=?",
@@ -2313,8 +2339,7 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
                 held, tokens = row["held_units"], row["token_hold"]
                 incoming, outgoing = row["input_bound"], row["output_bound"]
                 if (
-                    cap is None
-                    or type(held) is not int
+                    type(held) is not int
                     or type(cap["cost_limit_units"]) is not int
                     or not 0 < held <= cap["cost_limit_units"]
                     or type(tokens) is not int
@@ -2375,7 +2400,7 @@ def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) ->
                     "http_status": status,
                     "receipt_state": "unknown",
                     "ledger_state": "unknown",
-                    "original_allowance_retained": True,
+                    "per_attempt_hold_recorded": True,
                     "usage_known": False,
                     "conflict": conflict,
                 }
