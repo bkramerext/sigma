@@ -61,6 +61,7 @@ function catalogValue(value: unknown, id: string): Catalog {
     || !Array.isArray(value.models) || !value.models.every(m => record(m) && typeof m.id === 'string'
       && typeof m.label === 'string' && ['available', 'advertised', 'unavailable', 'temporarily_throttled'].includes(String(m.availability))
       && (m.relative_cost === undefined || typeof m.relative_cost === 'string')
+      && (m.generation_verified === undefined || typeof m.generation_verified === 'boolean')
       && (m.modes === undefined || (Array.isArray(m.modes) && m.modes.every(mode => record(mode)
         && (mode.id === 'standard' || mode.id === 'pro') && typeof mode.label === 'string')
         && new Set(m.modes.map(mode => mode.id)).size === m.modes.length))
