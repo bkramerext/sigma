@@ -1,8 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
+test('ChatGPT connection method never substitutes another payer or slot', () => {
+  const direct = { connection_id: 'key', provider: 'chatgpt', connection_method: 'api_key', availability: 'available' };
+  const base = { revision: 'r1', mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [direct, personal, gemini],
+    secondary: { configured: true, requested_connection_id: 'key', effective_connection_id: 'key', unavailable_reason: null } };
+  assert.equal(connectionMethod(personal), 'account');
+  assert.equal(connectionMethod(direct), 'api_key');
+  assert.equal(connectionForMethod(base, 'chatgpt', 'account', 'primary'), personal);
+  assert.equal(connectionForMethod(base, 'chatgpt', 'api_key', 'secondary'), direct);
+  assert.equal(connectionForMethod(base, 'chatgpt', 'api_key', 'primary'), direct);
+  assert.equal(connectionForMethod({ ...base, connections: [direct, gemini] }, 'chatgpt', 'account', 'primary'), undefined);
+  const removed = { ...direct, availability: 'unavailable' };
+  const after = { ...base, connections: [removed, personal, gemini], secondary: { ...base.secondary, effective_connection_id: null } };
+  assert.equal(connectionForMethod(after, 'chatgpt', 'api_key', 'secondary'), removed);
+  assert.equal(secondaryPillVisible(after), false);
+  assert.equal(effectiveConnection(after), personal);
+  assert.equal(connectionForMethod({ ...base, connections: [personal, gemini] }, 'chatgpt', 'api_key', 'primary'), undefined);
+});
 test('server selection is authoritative, explicit mismatch never falls back', () => {
   const base = { revision: 'r1', mode: 'auto', requested_connection_id: null, effective_connection_id: 'c2', connections: [personal, gemini] };
   assert.equal(effectiveConnection(base), gemini);

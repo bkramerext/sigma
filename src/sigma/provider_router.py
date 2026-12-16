@@ -7,6 +7,7 @@ Browser input cannot provide credential identity, owner, generation or price.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field, replace
@@ -93,6 +94,7 @@ class ProviderSnapshot:
     catalog_current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
     inventory_complete: bool = True
     connection_scopes: tuple[CatalogScope, ...] = ()
+    api_key_configuration_available: bool = False
 
 
 SnapshotFence = Callable[
@@ -180,6 +182,7 @@ def _mode_transport(snapshot: ProviderSnapshot) -> SelectedTransportMode | None:
         return snapshot.transport_mode
     if kind == "chatgpt" and snapshot.transport_mode == "chatgpt":
         return "chatgpt"
+    # Direct key currently exposes Standard only, until separately reviewed Pro bounds.
     return None
 
 
@@ -469,6 +472,7 @@ async def read_selection(
                     # Native managed selection uses its separate credential/claim path.
                     if (
                         kind == "chatgpt"
+                        and snapshot.transport_mode == "chatgpt"
                         and personal_pair_authorized is not None
                         and not personal_pair_authorized(
                             snapshot.scope, selected.model, selected.effort
@@ -484,7 +488,9 @@ async def read_selection(
                         require_streaming=True,
                         pair_authorized=(
                             None
-                            if kind != "chatgpt" or personal_pair_authorized is None
+                            if kind != "chatgpt"
+                            or snapshot.transport_mode != "chatgpt"
+                            or personal_pair_authorized is None
                             else partial(personal_pair_authorized, snapshot.scope)
                         ),
                     )
@@ -636,6 +642,14 @@ def make_provider_router(
             revision = primary["revision"]
             primary_pref = store.preference(session.owner, old_primary) if old_primary else None
             primary_state = connection_state(snapshot, old_primary)
+            # Direct user-paid keys require explicit payer selection. Never
+            # promote into or out of this connection on loss/removal.
+            if any(
+                option.connection_method == "api_key"
+                and option.connection_id in (old_primary, secondary_id)
+                for option in snapshot.options
+            ):
+                return
             if primary_state[0] is not None and primary_state[0].health == "temporarily_throttled":
                 return
 
@@ -722,11 +736,84 @@ def make_provider_router(
                 connection["sponsored"] = connection["provider"] == "chatgpt_sponsored"
             if getattr(request.app.state, "provider_registration_enabled", False) is True:
                 result["provider_ui_version"] = 1
+            if snapshot.api_key_configuration_available and store.explicit_only:
+                result["api_key_configuration_available"] = True
+                result["api_key_revision"] = next(
+                    (
+                        scope.authorization_generation
+                        for scope in snapshot.connection_scopes
+                        if scope.inference_principal.startswith("cloud_personal_api_key:")
+                    ),
+                    None,
+                )
             if store.explicit_only:
                 result["personal_staging_available"] = (
                     getattr(request.app.state, "personal_staging_available", False) is True
                 )
             return result
+
+    def key_browser(request: Request):
+        from sigma.provider_lifecycle import BrowserAuthority
+
+        session = _verified(request)
+        if (
+            not store.explicit_only
+            or not cloud_auth.config().local
+            or getattr(request.app.state, "provider_registration_enabled", False) is not True
+        ):
+            raise HTTPException(404, "Direct API-key configuration is unavailable.")
+        browser = BrowserAuthority.verify(cloud_auth._raw_session(request, cloud_auth.config()))
+        if (browser.owner, browser.generation) != (session.owner, session.generation):
+            raise HTTPException(401, "Verified SIGMA session changed.")
+        return browser
+
+    @router.get(_PREFIX + "/api-key")
+    async def direct_key_status(request: Request, response: Response):
+        from sigma.provider_api_key import key_status
+
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await key_status(key_browser(request))
+        except (ValueError, RuntimeError, TimeoutError):
+            raise HTTPException(403, "Direct API-key configuration is unavailable.") from None
+
+    @router.put(_PREFIX + "/api-key")
+    async def direct_key_configure(request: Request, response: Response):
+        from sigma.provider_api_key import configure_key
+
+        response.headers["Cache-Control"] = "no-store"
+        # Parse manually: ordinary Pydantic validation errors echo invalid
+        # input values, which must never happen for a write-only secret.
+        browser = key_browser(request)
+        try:
+            raw = await request.body()
+            if len(raw) > 8192:
+                raise ValueError()
+            body = json.loads(raw)
+            if (
+                not isinstance(body, dict)
+                or set(body) != {"key", "expected_revision", "expected_key_revision"}
+                or (body["key"] is not None and not isinstance(body["key"], str))
+                or any(
+                    not isinstance(body[field], str) or not 1 <= len(body[field]) <= 128
+                    for field in ("expected_revision", "expected_key_revision")
+                )
+            ):
+                raise ValueError()
+        except (ValueError, UnicodeError, TypeError):
+            raise HTTPException(422, "Invalid API-key configuration request.") from None
+        try:
+            return await configure_key(
+                browser,
+                store,
+                key=body["key"],
+                expected_revision=body["expected_revision"],
+                expected_key_revision=body["expected_key_revision"],
+            )
+        except (ValueError, RuntimeError, TimeoutError):
+            # A failed persistence acknowledgement may be ambiguous. The
+            # client must refresh status; never echo the secret or retry.
+            raise HTTPException(409, "API-key configuration not confirmed. Refresh status.") from None
 
     @router.get(_PREFIX + "/operations/{operation_id}")
     async def operation(request: Request, response: Response, operation_id: str):
