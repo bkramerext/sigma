@@ -97,10 +97,14 @@ class DirectKeyCatalogTest(IsolatedAsyncioTestCase):
             upstream.return_value = openai_connection._CatalogResult({"status": "limited"})
             after = await provider_inventory.discover_catalog(owner, rotated, cache)
             self.assertEqual(upstream.await_count, 2)
-            self.assertTrue(all(evidence.health == "temporarily_throttled" for _, evidence in after))
+            self.assertTrue(
+                all(evidence.health == "temporarily_throttled" for _, evidence in after)
+            )
             self.assertFalse(any(evidence.admission_eligible for _, evidence in after))
             current.return_value = workspace(other)
-            upstream.return_value = openai_connection._CatalogResult({"status": "connected"}, {"gpt-6.1-sol"})
+            upstream.return_value = openai_connection._CatalogResult(
+                {"status": "connected"}, {"gpt-6.1-sol"}
+            )
             other_rows = await provider_inventory.discover_catalog(
                 other, row(other, active[other.owner]), cache
             )

@@ -103,9 +103,7 @@ class RegisteredKeyHttpTests(unittest.IsolatedAsyncioTestCase):
         async def catalog(key: str, mode: str = "api_key"):
             if key != _KEY or mode != "api_key":
                 raise AssertionError("Unexpected upstream catalog attempt")
-            return openai_connection._CatalogResult(
-                {"status": "connected"}, {"gpt-6.1-sol"}
-            )
+            return openai_connection._CatalogResult({"status": "connected"}, {"gpt-6.1-sol"})
 
         fixture = patch.object(openai_connection, "_check", side_effect=catalog)
         fixture.start()

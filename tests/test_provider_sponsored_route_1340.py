@@ -1391,11 +1391,13 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((row["funding"], row["state"]), ("api_key", "settled"))
                     self.assertGreater(row["charged_units"], 0)
                     self.assertEqual(row["amount_usd"], 0)
-                    binding = historical_binding(row["attempt_id"])
-                    assert binding is not None
-                    self.assertEqual(binding.connection_id, direct_id)
-                    self.assertEqual(binding.authorization_generation, configured["revision"])
                 self.assertNotIn(key, "\n".join(db.iterdump()))
+            # historical_binding opens its own ledger transaction.
+            for row in rows:
+                binding = historical_binding(row["attempt_id"])
+                assert binding is not None
+                self.assertEqual(binding.connection_id, direct_id)
+                self.assertEqual(binding.authorization_generation, configured["revision"])
 
     async def test_registered_direct_key_dispatch_rotation_and_unknown(self):
         # Integration fixture: real owner custody, inventory, explicit slot
@@ -1584,9 +1586,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotEqual(rotated["revision"], configured["revision"])
             with self.assertRaises(projects.ProjectError):
-                await stale.authority.before_dispatch(
-                    prepared(stale).admission, lease, "stale-key"
-                )
+                await stale.authority.before_dispatch(prepared(stale).admission, lease, "stale-key")
             removed = await configure_key(
                 self.browser,
                 self.store,
