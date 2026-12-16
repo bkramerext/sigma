@@ -452,28 +452,16 @@ def _original_status(db, tables, row, operation, marker):
         or tariff is None
         or attempt["held_units"]
         != _units(maximum_liability(tariff, attempt["input_bound"], attempt["output_bound"]))
-        or not 0 < attempt["held_units"] <= row["cost_limit_units"]
+        or row["cost_scope"] != "metered"
+        or row["call_limit"] != 1
+        or attempt["output_bound"] != LIMITS.output_tokens
+        or attempt["wire_bytes"] > LIMITS.max_request_bytes
+        or attempt["input_bound"] + attempt["output_bound"] != row["token_limit"]
+        or not 0 < attempt["held_units"] <= row["cost_limit_units"] <= _units(MAX_TEST_COST)
     ):
         raise unavailable
     if attempt["conflict"]:
         return {**result, "status": "receipt_conflict"}
-    if row["result"] is not None:
-        saved = json.loads(row["result"])
-        if (
-            not isinstance(saved, dict)
-            or semantic_digest(saved) != row["result_sha"]
-            or saved.get("status") not in ("model_responded", "response_not_accepted", "incomplete")
-            or saved
-            != {
-                **result,
-                "status": saved["status"],
-                "http_status": 200,
-                "physical_receipt_verified": True,
-            }
-        ):
-            raise unavailable
-        _settlement(db, row, operation, row["owner"])
-        return saved
     receipts = db.execute(
         "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? LIMIT 17",
         (row["attempt_id"],),
@@ -481,20 +469,77 @@ def _original_status(db, tables, row, operation, marker):
     if len(receipts) > 16:
         raise unavailable
     statuses = set()
+    canonical = None
     for evidence_row in receipts:
         receipt = _receipt_from_row(evidence_row)
         if _receipt_digest(receipt) != evidence_row["digest"]:
             raise unavailable
         if receipt.http_status is not None:
             statuses.add(receipt.http_status)
-    http = next(iter(statuses)) if len(statuses) == 1 else None
+        if evidence_row["digest"] == attempt["receipt_digest"]:
+            canonical = receipt
+    if len(statuses) > 1:
+        raise unavailable
+    http = next(iter(statuses)) if statuses else None
     if http not in (200, 403, 404, 429):
         http = None
     if attempt["state"] == "settled":
-        # Settlement is not proof that the model returned the expected text.
         _settlement(db, row, operation, row["owner"])
-        return {**result, "status": "response_not_verified", "http_status": http}
-    if attempt["state"] not in ("intent", "unknown"):
+        if row["result"] is None:
+            # A billing receipt alone does not attest to accepted output.
+            return {**result, "status": "response_not_verified", "http_status": http}
+        saved = json.loads(row["result"])
+        if (
+            not isinstance(saved, dict)
+            or set(saved) != {"proof"}
+            or semantic_digest(saved) != row["result_sha"]
+            or not isinstance(saved["proof"], dict)
+            or canonical is None
+            or canonical.state != "terminal"
+            or canonical.http_status != 200
+            or canonical.usage.invalid
+        ):
+            raise unavailable
+        proof = saved["proof"]
+        reason, exact_ok = proof.get("terminal_reason"), proof.get("exact_ok")
+        if (
+            type(exact_ok) is not bool
+            or reason not in ("STOP", "MAX_TOKENS")
+            or (reason == "MAX_TOKENS" and exact_ok)
+            or proof != {
+                "version": 1,
+                "claim_id": attempt["claim_id"],
+                "wire_sha": attempt["wire_sha"],
+                "wire_bytes": attempt["wire_bytes"],
+                "binding_digest": attempt["binding_digest"],
+                "receipt_digest": attempt["receipt_digest"],
+                "terminal_reason": reason,
+                "exact_ok": exact_ok,
+            }
+        ):
+            raise unavailable
+        return {
+            **result,
+            "status": (
+                "incomplete"
+                if reason == "MAX_TOKENS"
+                else "model_responded"
+                if exact_ok
+                else "response_not_accepted"
+            ),
+            "http_status": 200,
+            "physical_receipt_verified": True,
+        }
+    if (
+        attempt["state"] not in ("intent", "unknown")
+        or row["result"] is not None
+        or attempt["charged_units"] is not None
+        or attempt["receipt_digest"] is not None
+        or attempt["observed_input"] is not None
+        or attempt["observed_output"] is not None
+        or attempt["token_hold"] != attempt["input_bound"] + attempt["output_bound"]
+        or calls[0]["status"] != ("reserved" if attempt["state"] == "intent" else "unknown")
+    ):
         raise unavailable
     return {**result, "status": "unknown_held", "http_status": http}
 
@@ -829,7 +874,8 @@ async def execute_model_test(
         raise ProjectError("Reviewed model test live-grant authority unavailable.")
     job = await reserve_model_test(registration, browser, consent)
     if isinstance(job, dict):
-        return job
+        # The workspace replay result contains private proof, not a public DTO.
+        return model_test_status(browser, consent.operation_id)
     try:
         # The reservation has already checked the vault. The actual Gemini
         # authority holds its own fresh dispatch fence; do not re-enter it
@@ -903,18 +949,24 @@ async def execute_model_test(
             or observation.terminal_reason != ("MAX_TOKENS" if status == "incomplete" else "STOP")
         ):
             raise ProjectError("Original model test response unavailable.")
-        return complete_workspace(
+        complete_workspace(
             browser,
-            job,
+            claim_job,
             lambda: {
-                "status": status,
-                "slot": consent.slot,
-                "http_status": 200,
-                "physical_receipt_verified": True,
-                "execution_available": False,
+                "proof": {
+                    "version": 1,
+                    "claim_id": observation.claim_id,
+                    "wire_sha": observation.request_sha256,
+                    "wire_bytes": observation.request_bytes,
+                    "binding_digest": _digest(observation.binding),
+                    "receipt_digest": _receipt_digest(observation.receipt),
+                    "terminal_reason": observation.terminal_reason,
+                    "exact_ok": status == "model_responded",
+                }
             },
             observation,
         )
+        return model_test_status(browser, consent.operation_id)
     except Exception:  # noqa: BLE001 - Never return raw provider exceptions.
         # Read-only original status distinguishes a committed unknown hold
         # from a pre-claim rejection. The winning operation is never replayed.

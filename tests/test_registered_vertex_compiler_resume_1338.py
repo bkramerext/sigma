@@ -54,7 +54,7 @@ from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_router import VerifiedSession, read_selection
 from sigma.provider_vertex_models import VERTEX_MODELS
-from sigma.provider_workspace_operations import WorkspaceJob, finish_workspace
+from sigma.provider_workspace_operations import WorkspaceJob, finish_workspace, semantic_digest
 
 
 class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
@@ -412,8 +412,12 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         )
         with patch.dict(VERTEX_MODELS, {selected.model: cheap}):
             test_budget = model_test_budget(selected)
+            assert test_budget.cost_limit is not None
             self.assertTrue(test_budget.cost_limit < Decimal("0.01"))
-            for scenario in ("ok", "403", "404", "429", "malformed", "timeout", "incomplete"):
+            for scenario in (
+                "ok", "403", "404", "429", "malformed", "timeout", "incomplete", "wrong_text",
+                "wrong_model", "cancel",
+            ):
                 operation_id = str(uuid4())
                 test_consent = replace(
                     consent,
@@ -423,7 +427,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 )
                 sends = []
 
-                async def generate(request, scenario=scenario, sends=sends, operation_id=operation_id):
+                async def generate(
+                    request, scenario=scenario, sends=sends, operation_id=operation_id
+                ):
                     sends.append(request)
                     self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                     self.assertIn("/projects/first-project/locations/global/", request.url.path)
@@ -455,14 +461,23 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         return httpx2.Response(200, content=b"{")
                     if scenario == "timeout":
                         raise httpx2.ReadTimeout("synthetic timeout")
+                    if scenario == "cancel":
+                        raise asyncio.CancelledError
                     return httpx2.Response(
                         200,
                         json={
                             "responseId": "fixture-response",
-                            "modelVersion": selected.model,
+                            "modelVersion": (
+                                "unreviewed-model" if scenario == "wrong_model" else selected.model
+                            ),
                             "candidates": [
                                 {
-                                    "content": {"role": "model", "parts": [{"text": "OK"}]},
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [
+                                            {"text": "NO" if scenario == "wrong_text" else "OK"}
+                                        ],
+                                    },
                                     "finishReason": "MAX_TOKENS"
                                     if scenario == "incomplete"
                                     else "STOP",
@@ -478,15 +493,27 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         },
                     )
 
-                outcome = await execute_model_test(
-                    registration, browser, test_consent, transport=httpx2.MockTransport(generate)
-                )
+                if scenario == "cancel":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await execute_model_test(
+                            registration,
+                            browser,
+                            test_consent,
+                            transport=httpx2.MockTransport(generate),
+                        )
+                    outcome = model_test_status(browser, operation_id)
+                else:
+                    outcome = await execute_model_test(
+                        registration, browser, test_consent, transport=httpx2.MockTransport(generate)
+                    )
                 self.assertEqual(len(sends), 1, (scenario, outcome))
                 expected = (
                     "model_responded"
                     if scenario == "ok"
                     else "incomplete"
                     if scenario == "incomplete"
+                    else "response_not_accepted"
+                    if scenario == "wrong_text"
                     else "unknown_held"
                 )
                 self.assertEqual(outcome["status"], expected, (scenario, outcome))
@@ -528,6 +555,71 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         outcome,
                     )
                 self.assertEqual(len(sends), 1)
+                if scenario == "ok":
+                    with cloud_research._transaction() as db:
+                        saved = db.execute(
+                            "SELECT result,result_sha FROM admitted_workspace_operations_v1 "
+                            "WHERE operation_id=?",
+                            (operation_id,),
+                        ).fetchone()
+                        proof = json.loads(saved["result"])
+                    for field, changed in (
+                        ("claim_id", "other-claim"),
+                        ("wire_sha", "0" * 64),
+                        ("receipt_digest", "0" * 64),
+                        ("binding_digest", "0" * 64),
+                        ("terminal_reason", "MAX_TOKENS"),
+                    ):
+                        forged = json.loads(saved["result"])
+                        forged["proof"][field] = changed
+                        with cloud_research._transaction() as db:
+                            db.execute(
+                                "UPDATE admitted_workspace_operations_v1 SET result=?,result_sha=? "
+                                "WHERE operation_id=?",
+                                (json.dumps(forged), semantic_digest(forged), operation_id),
+                            )
+                        try:
+                            with self.assertRaises(projects.ProjectError):
+                                model_test_status(browser, operation_id)
+                        finally:
+                            with cloud_research._transaction() as db:
+                                db.execute(
+                                    "UPDATE admitted_workspace_operations_v1 SET result=?,result_sha=? "
+                                    "WHERE operation_id=?",
+                                    (saved["result"], saved["result_sha"], operation_id),
+                                )
+                    self.assertEqual(proof["proof"]["exact_ok"], True)
+                    self.assertNotIn("proof", original)
+                if scenario == "403":
+                    for column, value in (("charged_units", 1), ("token_hold", 1)):
+                        with cloud_research._transaction() as db:
+                            original_value = db.execute(
+                                f"SELECT {column} FROM provider_attempts_v1 WHERE operation_id=?",
+                                (operation_id,),
+                            ).fetchone()[0]
+                            db.execute(
+                                f"UPDATE provider_attempts_v1 SET {column}=? WHERE operation_id=?",
+                                (value, operation_id),
+                            )
+                        try:
+                            with self.assertRaises(projects.ProjectError):
+                                model_test_status(browser, operation_id)
+                        finally:
+                            with cloud_research._transaction() as db:
+                                db.execute(
+                                    f"UPDATE provider_attempts_v1 SET {column}=? WHERE operation_id=?",
+                                    (original_value, operation_id),
+                                )
+        self.assertEqual(
+            tuple(
+                (
+                    store.selection(browser.owner, slot=slot),
+                    store.preference(browser.owner, fixture.connection, slot=slot),
+                )
+                for slot in ("primary", "secondary")
+            ),
+            settings,
+        )
 
     async def _exercise_native_compiler(self, *, unknown: bool, second_failure=False):
         """Real signed-in mixed-PMT HTTP Start, with only provider I/O synthetic."""
