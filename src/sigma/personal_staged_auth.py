@@ -23,6 +23,13 @@ def state_digest(state: dict) -> str:
     ).hexdigest()
 
 
+def personal_credential_baseline(state: dict) -> str:
+    """Exclude only uncommitted key drafts; all committed credentials remain CAS-bound."""
+    return state_digest(
+        {key: value for key, value in state.items() if key != "registered_api_key_drafts"}
+    )
+
+
 def recovery_store() -> ProviderSettings:
     cfg = cloud_auth.config()
     if not cfg.local or cfg.database is None:
@@ -107,7 +114,7 @@ async def commit(
             or account is None
             or not account.get("plan_authorized")
             or account["expires_at"] <= time.time() + 60
-            or attempt.staged_baseline != state_digest(state)
+            or attempt.staged_baseline != personal_credential_baseline(state)
         ):
             raise ProjectError("Personal authorization changed or expired. Connect again.")
         workspace = cloud_workspaces.current()
