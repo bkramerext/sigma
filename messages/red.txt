@@ -379,3 +379,8 @@ All /155–159 constraints continue; reuse main, no paid/live calls, no producti
 ## DIRECTIVE 2026-12-16/161 — R CONSOLIDATED DELIVERY #1461
 Review G #1585 exact e26dfc64 and actual combined work/1461-integrated head e1788cb03cd31e8d2a2c920fbbc490a48c67f18d including M signed-in fixture. Focus actual scope/catalog/credential method, no implicit payer change/auto promotion, exact slot claims, API redaction, UI conventions, workspace marker gap (C owns), fixture genuine provider admission, no redundant architecture. Review while pending CI; route specific actionable C/G corrections and M mechanical/fixture issues, review final integrated diff before main merge. No implementation writes. Do not redo baseline.
 Prior scope constraints continue. Single combined candidate; no paid calls, no production Claude/Orchestrator, no unapproved UI. Execute all feasible work now. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/162 — R FINISH COMBINED CANDIDATE #1461
+Review actual isolated successor deltas now (C c6171462 and G 9a663e09), including exact reviewed tariff, workspace marker, generation-scoped cache _check, forced-Sponsored denial, UI draft/credential envelope, secret redaction, existing one-click Test model preservation. Review M a41eaa02 fixes and actual signed-in fixture; identify actionable P1s not repeated baseline. Check C's pending managed_launch_route method-scope fix when published; G pending signed-in HTTP tests. Send batched findings to owners and M, review combined PR exact head while CI runs. No edits, no new architecture.
+All previous scope/security constraints continue. Prioritize working code and actual CI over further planning; no paid/live calls. POKE | R | NOW.
