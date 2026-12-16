@@ -221,6 +221,52 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             if private:
                 self.assertNotIn(private, preview.text)
 
+        def execute_body(preview_data):
+            keys = (
+                "operation_id",
+                "slot",
+                "model",
+                "effort",
+                "mode",
+                "transport",
+                "funding",
+                "region",
+                "selection_revision",
+                "preference_revision",
+                "budget_commitment",
+                "scope_commitment",
+            )
+            return {**{key: preview_data[key] for key in keys}, "consented": True}
+
+        public_body = execute_body(preview.json())
+        with cloud_research._transaction() as db:
+            before = tuple(db.iterdump())
+        with patch(
+            "sigma.provider_model_test.execute_model_test",
+            side_effect=AssertionError("Cost gate must prevent execution"),
+        ):
+            denied = await diagnostic_request("POST", "execute", json=public_body)
+            self.assertEqual(denied.status_code, 409, denied.text)
+            self.assertEqual(denied.json()["status"], "cost_bound_unavailable")
+            self.assertEqual(denied.json()["maximum_test_liability_usd"], "0.01")
+            for altered in (
+                {**public_body, "consented": False},
+                {**public_body, "scope_commitment": "0" * 64},
+                {**public_body, "slot": "primary"},
+            ):
+                denied = await diagnostic_request("POST", "execute", json=altered)
+                self.assertEqual(denied.status_code, 409, denied.text)
+                self.assertEqual(denied.json()["status"], "consent_unavailable")
+            for altered in (
+                {**public_body, "consented": "true"},
+                {**public_body, "tariff": "private-untrusted-value"},
+            ):
+                denied = await diagnostic_request("POST", "execute", json=altered)
+                self.assertEqual(denied.status_code, 422, denied.text)
+                self.assertEqual(denied.json(), {"status": "invalid_consent"})
+        with cloud_research._transaction() as db:
+            self.assertEqual(tuple(db.iterdump()), before)
+
         # An otherwise identical pair under changed credential scope or catalog
         # must not accept the original preview commitment.
         for field, value in (
@@ -501,7 +547,31 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         },
                     )
 
-                if scenario == "cancel":
+                if scenario in ("ok", "403", "timeout"):
+                    api_preview = await diagnostic_request(
+                        "POST",
+                        "preview",
+                        params={"slot": "secondary", "operation_id": operation_id},
+                    )
+                    self.assertEqual(api_preview.status_code, 200, api_preview.text)
+                    api_body = execute_body(api_preview.json())
+
+                    async def mock_execute(reg, auth, submitted, generate=generate):
+                        return await execute_model_test(
+                            reg, auth, submitted, transport=httpx2.MockTransport(generate)
+                        )
+
+                    with patch("sigma.provider_model_test.execute_model_test", mock_execute):
+                        api_result = await diagnostic_request("POST", "execute", json=api_body)
+                        self.assertEqual(api_result.status_code, 200, api_result.text)
+                        duplicate = await diagnostic_request("POST", "execute", json=api_body)
+                        self.assertEqual(duplicate.status_code, 200, duplicate.text)
+                        self.assertEqual(duplicate.json(), api_result.json())
+                    api_status = await diagnostic_request("GET", "status/" + operation_id)
+                    self.assertEqual(api_status.status_code, 200, api_status.text)
+                    self.assertEqual(api_status.json(), api_result.json())
+                    outcome = api_result.json()
+                elif scenario == "cancel":
                     with self.assertRaises(asyncio.CancelledError):
                         await execute_model_test(
                             registration,
