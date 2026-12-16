@@ -45,6 +45,7 @@ from sigma.provider_model_test import (
     budget_commitment,
     model_test_budget,
     reserve_model_test,
+    scope_commitment,
 )
 from sigma.provider_native_claims import _schema as native_workspace_schema
 from sigma.provider_openai_authority import context_scope
@@ -109,6 +110,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             selection_revision=primary.selection_revision,
             preference_revision=primary.preference_revision,
             budget_commitment=budget_commitment(budget),
+            scope_commitment="unconfirmed",
             browser_generation=browser.generation,
             funding="google_project",
             region="global",
@@ -169,7 +171,64 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             selection_revision=selected.selection_revision,
             preference_revision=selected.preference_revision,
             budget_commitment=budget_commitment(budget),
+            scope_commitment=scope_commitment(browser, selected, budget, consent.operation_id),
         )
+        async def diagnostic_request(method, suffix, **kwargs):
+            with (
+                patch.object(cloud_auth, "current_principal", fixture.real_principal),
+                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": fixture.raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as client:
+                    return await client.request(
+                        method, "/api/ai/providers/model-test/" + suffix, **kwargs
+                    )
+
+        preview = await diagnostic_request(
+            "POST", "preview", params={"slot": "secondary", "operation_id": consent.operation_id}
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.headers["cache-control"], "private, no-store")
+        self.assertEqual(preview.json()["scope_commitment"], consent.scope_commitment)
+        self.assertEqual(preview.json()["effort"], "high")
+        self.assertEqual(preview.json()["status"], "cost_bound_unavailable")
+        self.assertFalse(preview.json()["execution_available"])
+        self.assertEqual(
+            Decimal(preview.json()["maximum_reviewed_liability_usd"]), Decimal("1.576704")
+        )
+        for private in (
+            selected.scope.inference_principal,
+            selected.scope.billing_project,
+            selected.scope.authorization_generation,
+            browser.owner,
+            browser.generation,
+            selected.connection_id,
+        ):
+            if private:
+                self.assertNotIn(private, preview.text)
+
+        # An otherwise identical pair under changed credential scope or catalog
+        # must not accept the original preview commitment.
+        for field, value in (
+            ("authorization_generation", "changed-generation"),
+            ("inference_principal", "different-principal"),
+            ("billing_project", "different-project"),
+        ):
+            altered = replace(selected, scope=replace(selected.scope, **{field: value}))
+            with patch("sigma.provider_model_test.read_selection", return_value=altered):
+                with self.assertRaises(projects.ProjectError):
+                    await reserve_model_test(registration, browser, consent)
+        with patch(
+            "sigma.provider_model_test.read_selection",
+            return_value=replace(selected, catalog_current=lambda: False),
+        ):
+            with self.assertRaises(projects.ProjectError):
+                await reserve_model_test(registration, browser, consent)
+
         settings = tuple(
             (
                 store.selection(browser.owner, slot=slot),
@@ -191,6 +250,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 replace(consent, transport="chatgpt"),
                 replace(consent, funding="personal"),
                 replace(consent, budget_commitment="0" * 64),
+                replace(consent, scope_commitment="0" * 64),
             ):
                 with self.assertRaises(projects.ProjectError):
                     await reserve_model_test(registration, browser, altered)
@@ -242,6 +302,38 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(marker["model_test"]["model"], fixture.selected_model)
                 self.assertEqual(marker["model_test"]["session_generation"], browser.generation)
                 self.assertEqual(job.budget, budget.auxiliary_budget())
+                with cloud_research._transaction() as db:
+                    before = tuple(db.iterdump())
+                status = await diagnostic_request("GET", "status/" + consent.operation_id)
+                self.assertEqual(status.status_code, 200, status.text)
+                self.assertEqual(status.headers["cache-control"], "private, no-store")
+                self.assertEqual(
+                    status.json(),
+                    {
+                        "status": "dispatch_disabled",
+                        "slot": "secondary",
+                        "http_status": None,
+                        "physical_receipt_verified": False,
+                        "execution_available": False,
+                    },
+                )
+                with cloud_research._transaction() as db:
+                    self.assertEqual(tuple(db.iterdump()), before)
+                    db.execute(
+                        "UPDATE admitted_workspace_operations_v1 SET owner='other' "
+                        "WHERE operation_id=?",
+                        (consent.operation_id,),
+                    )
+                try:
+                    denied = await diagnostic_request("GET", "status/" + consent.operation_id)
+                    self.assertEqual(denied.status_code, 404, denied.text)
+                finally:
+                    with cloud_research._transaction() as db:
+                        db.execute(
+                            "UPDATE admitted_workspace_operations_v1 SET owner=? "
+                            "WHERE operation_id=?",
+                            (browser.owner, consent.operation_id),
+                        )
                 with self.assertRaises(projects.ProjectError):
                     await registration.workspace_route(browser, job, budget)
                 with cloud_research._transaction() as db:

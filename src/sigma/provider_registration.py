@@ -463,11 +463,15 @@ class ProviderRegistration:
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def router(self) -> APIRouter:
-        return make_provider_router(
+        from sigma.provider_model_test import model_test_router
+
+        router = make_provider_router(
             self.store,
             request_fence=self._request_fence,
             managed_sponsored_default=self.managed_local_candidate,
         )
+        router.include_router(model_test_router(self))
+        return router
 
     def _resolver(self, browser: BrowserAuthority) -> RouteResolver:
         return RouteResolver(
