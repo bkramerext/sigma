@@ -45,6 +45,173 @@ class ResearchSettlementProof:
     reserved_liability_units: int | None = None
 
 
+def _read_native_compiler(
+    db: sqlite3.Connection,
+    *,
+    workspace_id: str,
+    owner: str,
+    locator: str,
+    project_id: str,
+    session_id: str,
+    attempt_id: str,
+    claim_id: str,
+    wire_sha256: str,
+    family: str,
+    model: str,
+    effort: str,
+    cap: tuple[str, int | None, int, int],
+    auxiliary: ResearchAuxiliaryIntent,
+) -> ResearchSettlementProof | None:
+    """Verify a native allowance receipt only for an exact closed compiler slot.
+
+    Caller already matched the original job and frozen cap, and found no
+    registered attempt with this ID. Native evidence is not registered tariff
+    or hard-bound proof. Never reconstruct it from current provider selection.
+    """
+    from sigma.inference_adapter import AttemptReceipt
+    from sigma.provider_native_session_allowance import _known, _receipt_json
+    from sigma.provider_native_session_allowance import _receipt_digest as native_digest
+    from sigma.research_sessions import _estimate_cost
+
+    if (
+        family != "openai"
+        or auxiliary.purpose != "reference_compiler"
+        or (auxiliary.project_id, auxiliary.session_id, auxiliary.attempt_id)
+        != (project_id, session_id, attempt_id)
+        or cap[0] != "metered"
+        or cap[1] is None
+        or _read_frozen_input_policy(db, workspace_id, session_id) != (True, None)
+    ):
+        return None
+    slot = db.execute(
+        "SELECT session_id,owner,workspace_id,project_id,locator,task_id,"
+        "purpose,context_sha256,process_epoch,closed "
+        "FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
+        (attempt_id,),
+    ).fetchone()
+    if (
+        slot is None
+        or tuple(slot)[:8]
+        != (
+            session_id,
+            owner,
+            workspace_id,
+            project_id,
+            locator,
+            auxiliary.task_id,
+            auxiliary.purpose,
+            auxiliary.context_sha256,
+        )
+        or not slot["process_epoch"]
+        or slot["closed"] != 1
+    ):
+        return None
+    native = db.execute(
+        "SELECT * FROM native_session_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+    ).fetchone()
+    if (
+        native is None
+        or (native["workspace_id"], native["job_id"], native["claim_id"], native["wire_sha"])
+        != (workspace_id, session_id, claim_id, wire_sha256)
+        or native["state"] != "settled"
+        or not native["receipt_sha"]
+        or not native["receipt_json"]
+        or not claim_id
+        or len(wire_sha256) != 64
+        or any(char not in "0123456789abcdef" for char in wire_sha256)
+    ):
+        return None
+    binding = InferenceBinding(**json.loads(native["binding_json"]))
+    if (
+        _binding_json(binding) != native["binding_json"]
+        or (binding.owner, binding.project, binding.operation_id, binding.attempt_id)
+        != (owner, project_id, session_id, attempt_id)
+        or (binding.family, binding.model, binding.effort) != (family, model, effort)
+        or binding.effective_openai_mode() != "chatgpt"
+        or binding.reasoning_mode != "standard"
+        or (binding.kind, binding.funding)
+        not in (("chatgpt", "personal"), ("chatgpt_sponsored", "sponsored"))
+    ):
+        return None
+    raw = json.loads(native["receipt_json"])
+    usage = UsageObservation(**raw.pop("usage"))
+    receipt = AttemptReceipt(usage=usage, **raw)
+    if (
+        not _known(receipt)
+        or usage.invalid is not False
+        or receipt.http_status != 200
+        or receipt.observed_effective_mode is not None
+        or _receipt_json(receipt) != native["receipt_json"]
+        or native_digest(receipt) != native["receipt_sha"]
+    ):
+        return None
+    incoming, outgoing = usage.input_tokens, usage.output_tokens
+    assert incoming is not None and outgoing is not None
+    if (
+        incoming + outgoing > cap[3]
+        or (
+            usage.cached_input_tokens is not None
+            and (
+                type(usage.cached_input_tokens) is not int
+                or not 0 <= usage.cached_input_tokens <= incoming
+            )
+        )
+        or (
+            usage.reasoning_output_tokens is not None
+            and (
+                type(usage.reasoning_output_tokens) is not int
+                or not 0 <= usage.reasoning_output_tokens <= outgoing
+            )
+        )
+    ):
+        return None
+    call = db.execute(
+        "SELECT workspace_id,session_id,status,input_tokens,output_tokens,token_reservation,"
+        "amount_usd,maximum_liability_usd FROM calls WHERE call_id=?",
+        (attempt_id,),
+    ).fetchone()
+    if call is None or tuple(call)[:6] != (
+        workspace_id,
+        session_id,
+        "usage_estimated",
+        incoming,
+        outgoing,
+        incoming + outgoing,
+    ):
+        return None
+    if binding.funding == "personal":
+        if call["amount_usd"] != 0 or call["maximum_liability_usd"] != 0:
+            return None
+        charge = liability = None
+    else:
+        amount = _estimate_cost(binding.model, json.loads(native["receipt_json"])["usage"])
+        if amount is None or call["amount_usd"] != amount:
+            return None
+        charge = cloud_research._usd_units(amount)
+        liability = cloud_research._usd_units(call["maximum_liability_usd"])
+        if not 0 <= charge <= liability <= cap[1]:
+            return None
+    count = db.execute(
+        "SELECT COUNT(*) FROM calls WHERE workspace_id=? AND session_id=?",
+        (workspace_id, session_id),
+    ).fetchone()[0]
+    if not 0 < count <= cap[2]:
+        return None
+    return ResearchSettlementProof(
+        attempt_id,
+        claim_id,
+        wire_sha256,
+        native["receipt_sha"],
+        family,
+        model,
+        effort,
+        binding.funding,
+        usage,
+        charge,
+        reserved_liability_units=liability,
+    )
+
+
 def _read(
     db: sqlite3.Connection,
     *,
@@ -87,6 +254,29 @@ def _read(
         "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
         (attempt_id,),
     ).fetchone()
+    if (
+        row is None
+        and auxiliary is not None
+        and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+        ).fetchone()
+    ):
+        return _read_native_compiler(
+            db,
+            workspace_id=workspace_id,
+            owner=owner,
+            locator=locator,
+            project_id=project_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+            claim_id=claim_id,
+            wire_sha256=wire_sha256,
+            family=family,
+            model=model,
+            effort=effort,
+            cap=cap,
+            auxiliary=auxiliary,
+        )
     if (
         row is None
         or row["workspace_id"] != workspace_id
