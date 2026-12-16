@@ -638,9 +638,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
                     "message": "Provider-call funding reservation was denied.",
                 }
             )
-            (sessions_path / f"{denied_id}.json").write_text(
-                json.dumps(denied), encoding="utf-8"
-            )
+            (sessions_path / f"{denied_id}.json").write_text(json.dumps(denied), encoding="utf-8")
             page.reload()
             registered_row = page.locator(f'li[data-session-id="{registered_id}"]')
             registered_toast = page.locator(".request-toast-contextual").filter(
