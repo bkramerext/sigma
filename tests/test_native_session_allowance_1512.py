@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -363,3 +364,99 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         assert rows[2]["status"] == "usage_estimated"
         assert rows[2]["amount_usd"] == 0.0
         assert db.execute("SELECT charged_units FROM provider_attempts_v1").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize(
+    "kind,funding", [("chatgpt", "personal"), ("chatgpt_sponsored", "sponsored")]
+)
+def test_managed_native_auxiliary_avoids_registered_only_selection(
+    tmp_path: Path, monkeypatch, kind, funding
+) -> None:
+    registration = ProviderRegistration(
+        tmp_path, bounded_vertex_admission=True, managed_local_candidate=True
+    )
+    browser = BrowserAuthority("owner", "generation", "proof")
+    selected = SelectedProvider(
+        "native",
+        kind,
+        "openai",
+        "gpt-6.1-sol",
+        "medium",
+        CatalogScope("owner", "native", "openai", "principal", None, None, "g", "v"),
+        transport_mode="chatgpt",
+    )
+    budget = ExecutionBudget(6, 2000000, Decimal(10), "metered", Limits(60, 20000, 20000, 1024))
+    intent = ResearchAuxiliaryIntent(
+        "path",
+        "project",
+        "run",
+        "reference-compiler-1",
+        "1" * 32,
+        "reference_compiler",
+        "a" * 64,
+    )
+    resolver = Mock(spec=RouteResolver)
+    resolver.selection = AsyncMock(side_effect=ProjectError("Registered-only bounds unavailable"))
+    resolver.route = AsyncMock(side_effect=AssertionError("Registered route used for native task"))
+    monkeypatch.setattr(registration, "_resolver", lambda _browser: resolver)
+    managed = AsyncMock(return_value=selected)
+    monkeypatch.setattr(registration, "managed_launch_selection", managed)
+    monkeypatch.setattr(
+        "sigma.provider_registration.projects.inspect_project",
+        lambda _path: Mock(project=Mock(id="project")),
+    )
+    entered = []
+    checkpoint = Mock()
+
+    @contextmanager
+    def scope(actual_browser, actual_intent, *, budget, funding, verify_checkpoint):
+        assert actual_browser == browser
+        assert actual_intent == intent
+        assert budget == (6, 2000000, "metered", Decimal(10))
+        entered.append(funding)
+        verify_checkpoint()
+        yield intent
+
+    monkeypatch.setattr("sigma.provider_registration.research_auxiliary_scope", scope)
+
+    async def exercise():
+        async with registration.research_auxiliary_lifecycle(
+            browser, budget, intent, verify_checkpoint=checkpoint
+        ) as route:
+            assert route.native_allowance
+            assert isinstance(route.authority, NativeSessionAllowanceAuthority)
+            assert (
+                route.binding.owner,
+                route.binding.project,
+                route.binding.operation_id,
+                route.binding.attempt_id,
+                route.binding.kind,
+                route.binding.funding,
+                route.binding.model,
+                route.binding.effort,
+            ) == (
+                "owner",
+                "project",
+                "run",
+                intent.attempt_id,
+                kind,
+                funding,
+                selected.model,
+                "medium",
+            )
+            assert route.limits == budget.limits
+        with pytest.raises(ProjectError, match="hard cumulative cap"):
+            async with registration.research_auxiliary_lifecycle(
+                browser,
+                replace(budget, cost_scope="all_provider"),
+                intent,
+                verify_checkpoint=checkpoint,
+            ):
+                pytest.fail("Native route accepted a hard cost cap")
+
+    asyncio.run(exercise())
+    assert entered == [funding]
+    checkpoint.assert_called_once()
+    resolver.selection.assert_not_awaited()
+    resolver.route.assert_not_awaited()
+    assert managed.await_count == 2

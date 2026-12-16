@@ -628,8 +628,31 @@ class ProviderRegistration:
         """One registered semantic task in the existing funded research job."""
         resolver = self._resolver(browser)
         task = intent.purpose
-        selected = await resolver.selection(intent.project_id, intent.path, task=task)
+        selected = await self.research_selection(browser, intent.project_id, intent.path, task=task)
         funding = self.funding_for(selected)
+        native_allowance = (
+            self.managed_local_candidate and self.managed_launch_route(selected) != "registered"
+        )
+        if native_allowance and (
+            budget.cost_scope != "metered" or budget.cumulative_input_limit is not None
+        ):
+            raise projects.ProjectError(
+                "Native auxiliary task cannot prove the requested hard cumulative cap."
+            )
+        request = AttemptRequest(
+            intent.project_id,
+            intent.path,
+            intent.session_id,
+            intent.session_id,
+            budget.call_limit,
+            budget.token_limit,
+            budget.cost_limit,
+            budget.cost_scope,
+            ExecutionIdentity("session", intent.session_id),
+            intent.attempt_id,
+            cumulative_input_limit=budget.cumulative_input_limit,
+            task=task,
+        )
         with research_auxiliary_scope(
             browser,
             intent,
@@ -637,47 +660,12 @@ class ProviderRegistration:
             funding=funding,
             verify_checkpoint=verify_checkpoint,
         ):
-            route = await resolver.route(
-                AttemptRequest(
-                    intent.project_id,
-                    intent.path,
-                    intent.session_id,
-                    intent.session_id,
-                    budget.call_limit,
-                    budget.token_limit,
-                    budget.cost_limit,
-                    budget.cost_scope,
-                    ExecutionIdentity("session", intent.session_id),
-                    intent.attempt_id,
-                    cumulative_input_limit=budget.cumulative_input_limit,
-                    task=task,
-                ),
-                require_intent=lambda binding: verify_checkpoint(),
-                research_auxiliary=intent,
-            )
-            native_allowance = (
-                self.managed_local_candidate and self.managed_launch_route(selected) != "registered"
-            )
             if native_allowance:
                 from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
                 from sigma.provider_resolver import binding_for
 
-                native_request = AttemptRequest(
-                    intent.project_id,
-                    intent.path,
-                    intent.session_id,
-                    intent.session_id,
-                    budget.call_limit,
-                    budget.token_limit,
-                    budget.cost_limit,
-                    budget.cost_scope,
-                    ExecutionIdentity("session", intent.session_id),
-                    intent.attempt_id,
-                    cumulative_input_limit=budget.cumulative_input_limit,
-                    task=task,
-                )
                 route = AdmittedRoute(
-                    binding_for(browser, selected, native_request),
+                    binding_for(browser, selected, request),
                     NativeSessionAllowanceAuthority(
                         browser,
                         self.store,
@@ -687,10 +675,12 @@ class ProviderRegistration:
                         lambda _binding: verify_checkpoint(),
                     ),
                 )
-                if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
-                    raise projects.ProjectError(
-                        "Native auxiliary task cannot prove the requested hard cumulative cap."
-                    )
+            else:
+                route = await resolver.route(
+                    request,
+                    require_intent=lambda binding: verify_checkpoint(),
+                    research_auxiliary=intent,
+                )
             yield research_role_ingress.ResearchRoleRoute(
                 route.binding,
                 route.authority,
