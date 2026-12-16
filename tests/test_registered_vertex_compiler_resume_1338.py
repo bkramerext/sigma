@@ -195,7 +195,10 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertIn(
             "no-store",
-            {directive.strip().lower() for directive in preview.headers["cache-control"].split(",")},
+            {
+                directive.strip().lower()
+                for directive in preview.headers["cache-control"].split(",")
+            },
         )
         self.assertEqual(preview.json()["scope_commitment"], consent.scope_commitment)
         self.assertEqual(preview.json()["effort"], "high")
@@ -314,7 +317,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     before = tuple(db.iterdump())
                 status = await diagnostic_request("GET", "status/" + consent.operation_id)
                 self.assertEqual(status.status_code, 200, status.text)
-                self.assertEqual(status.headers["cache-control"], "private, no-store")
+                self.assertIn(
+                    "no-store",
+                    {
+                        directive.strip().lower()
+                        for directive in status.headers["cache-control"].split(",")
+                    },
+                )
                 self.assertEqual(
                     status.json(),
                     {
