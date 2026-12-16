@@ -284,6 +284,7 @@ def start_workspace(
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
     replay_resource_fence: Callable[[], AbstractContextManager[None]] | None = None,
     model_test_store: ProviderSettings | None = None,
+    model_test_one_shot: bool = False,
 ) -> WorkspaceJob | dict[str, Any]:
     workspace = verified_workspace(browser)
     if workspace.workspace_id != operation.workspace_id or selected.scope.owner != browser.owner:
@@ -291,8 +292,10 @@ def start_workspace(
     if operation.kind == "test_model":
         from sigma.provider_model_test import validate_reservation
 
-        validate_reservation(browser, operation, selected, budget, model_test_store)
-    elif model_test_store is not None:
+        validate_reservation(
+            browser, operation, selected, budget, model_test_store, one_shot=model_test_one_shot
+        )
+    elif model_test_store is not None or model_test_one_shot:
         raise ProjectError("Diagnostic authority cannot admit another operation.")
     funding = {
         "chatgpt": "personal",
@@ -340,11 +343,19 @@ def start_workspace(
             except ValueError as exc:
                 raise ProjectError("Diagnostic model selection changed.") from exc
         locked_job_quota(live, browser.owner, funding)
+        if model_test_one_shot:
+            from sigma.provider_model_test import consume_one_shot
+
+            return _reserve_workspace_job(
+                job, before_insert=lambda db: consume_one_shot(db, job, live.principal)
+            )
         return _reserve_workspace_job(job)
 
 
-def _reserve_workspace_job(job: WorkspaceJob) -> WorkspaceJob | dict[str, Any]:
-    """Shared journal insertion; caller holds verified credential/role/settings fences."""
+def _reserve_workspace_job(
+    job: WorkspaceJob, *, before_insert: Callable[[Any], None] | None = None
+) -> WorkspaceJob | dict[str, Any]:
+    """Shared journal insertion; caller holds credential/role/settings fences."""
     operation, key = job.operation, job.key
     with cloud_research._transaction() as db:
         _schema(db)
@@ -362,6 +373,8 @@ def _reserve_workspace_job(job: WorkspaceJob) -> WorkspaceJob | dict[str, Any]:
         ).fetchone()
         if totals[0] >= 10000 or totals[1] >= 128_000_000:
             raise ProjectError("Workspace operation journal is full.")
+        if before_insert is not None:
+            before_insert(db)
         now = cloud_research._now()
         db.execute(
             "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,created_at,"
@@ -452,7 +465,7 @@ def check_workspace_claim(
         else:
             from sigma.provider_model_test import validate_diagnostic_claim
 
-            validate_diagnostic_claim(policy, binding, wire, job)
+            validate_diagnostic_claim(db, policy, binding, wire, job)
         _require_no_native_claim(db, op)
     elif policy.diagnostic_claim is not None:
         raise ProjectError("Diagnostic authority cannot claim another operation.")
