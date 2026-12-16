@@ -1,6 +1,6 @@
-"""Consent and dormant status contract for an exact-slot Vertex model test.
+"""Consent, execution and original status for an exact-slot Vertex model test.
 
-Physical dispatch stays disabled pending reviewed exact input-count evidence.
+Current reviewed model bounds exceed the production test ceiling.
 An ordinary workspace/chat operation must not acquire this diagnostic reservation.
 """
 
@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from sigma import cloud_auth, cloud_research, gemini_connection
 from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
@@ -1059,12 +1059,15 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
 
     @router.post("/execute")
     async def execute(request: Request):
-        browser = browser_for(request)
+        try:
+            browser = browser_for(request)
+        except (ProjectError, ValueError):
+            raise HTTPException(401, "Verified session required.") from None
         try:
             # Manual validation prevents a framework validation response from
             # reflecting arbitrary supplied data, including accidental secrets.
             body = ModelTestExecuteBody.model_validate(await request.json())
-        except (ValidationError, ValueError, UnicodeError):
+        except ValueError:
             return JSONResponse({"status": "invalid_consent"}, status_code=422, headers=headers)
         try:
             consent, budget = await _execute_consent(registration, browser, body)
