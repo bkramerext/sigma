@@ -325,7 +325,7 @@ test('setup checks distinct slot preferences on one connection without inventing
   assert.equal(c.cutoffWarning, true);
 });
 
-import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody } from '../src/provider-ui-contract.ts';
+import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody, modelTestOutcome, modelTestSettled } from '../src/provider-ui-contract.ts';
 test('model test preview binds to original UUID, exact saved slot and PMT; status cannot invent success', () => {
   const id = 'a0000000-0000-4000-8000-000000000001';
   const preview = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.576704', maximum_test_liability_usd: '0.01', total_token_bound: 1049088, output_token_bound: 512, execution_available: false, status: 'cost_bound_unavailable'};
@@ -349,4 +349,32 @@ test('model test preview binds to original UUID, exact saved slot and PMT; statu
   assert.throws(() => modelTestPreviewValue({...preview, maximum_reviewed_liability_usd: 'unknown'}, 'secondary', id));
   assert.throws(() => modelTestStatusValue({slot: 'secondary', status: 'model_responded', http_status: 200, physical_receipt_verified: false, execution_available: false}, 'secondary'));
   assert.equal(modelTestStatusValue({slot: 'secondary', status: 'unknown_held', http_status: 404, physical_receipt_verified: false, execution_available: false}, 'secondary').status, 'unknown_held');
+});
+
+test('model test outcome is success only for verified original HTTP 200 exact response', () => {
+  const status = {slot: 'secondary', status: 'model_responded', http_status: 200, physical_receipt_verified: true, execution_available: false};
+  assert.deepEqual(modelTestOutcome(status), { succeeded: true, message: 'Succeeded' });
+  assert.equal(modelTestOutcome({...status, physical_receipt_verified: false}).succeeded, false);
+  assert.equal(modelTestOutcome({...status, http_status: 404}).succeeded, false);
+  for (const http_status of [403, 404, 429]) {
+    const failure = modelTestOutcome({...status, status: 'unknown_held', physical_receipt_verified: false, http_status});
+    assert.equal(failure.succeeded, false);
+    assert.match(failure.message, new RegExp(String(http_status)));
+    assert.match(failure.message, /Click Test model to check the original result; no new model request will be sent/);
+  }
+  for (const state of ['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'response_not_accepted', 'incomplete', 'unknown_held']) {
+    assert.equal(modelTestOutcome({...status, status: state}).succeeded, false);
+  }
+});
+
+test('only verified terminal original receipts release the diagnostic journal', () => {
+  const original = {slot: 'secondary', status: 'model_responded', http_status: 200, physical_receipt_verified: true, execution_available: false};
+  for (const status of ['model_responded', 'response_not_accepted', 'incomplete']) {
+    assert.equal(modelTestSettled({...original, status}), true);
+    assert.equal(modelTestSettled({...original, status, physical_receipt_verified: false}), false);
+    assert.equal(modelTestSettled({...original, status, http_status: 404}), false);
+  }
+  for (const status of ['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'unknown_held']) {
+    assert.equal(modelTestSettled({...original, status}), false);
+  }
 });
