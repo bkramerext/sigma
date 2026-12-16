@@ -444,3 +444,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/178 — R RECONCILE #1589 AND COMPLETE #1592
 Review actual C 728be51c catalog+projection+status successor and G e05a3306 receipt UI, M 0cee19f8 integrated head. Main #1589 merged; compare shows only workspace_operations.py overlap with #1592. Verify reconciliation preserves both existing scoped one-shot exception and normal staged .01 (no staged access to exceptional grant), exact catalog commitment, authoritative retry/commit, old-session read-only original receipt. Review actual crash/unknown/stale tests and real CI results once published. Flag concrete P1 immediately, no repeated baseline/no writes/paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/179 — R FINAL INTEGRATED OFFLINE ACCEPTANCE
+C final 12084507901c3c1fa7cf4ddaa9b6ed254e624cb9 and G final 538dbe310ecb4f491876cc2bd925c6b84ef5da61 delivered. Review actual C reconciliation and negative tests, G commit_ready/catalog/status/retry effect. Correction to /178: C update_key_draft(action='status') at 728be51c and successor DOES enrich _project with authoritative original status and commit_ready automatic/retry_only; inspect actual status path, not only base _project. Verify committed proof/expiry/fresh CAS and no automatic resend. M directed to consolidate immediately. Review actual combined head and CI; identify concrete release blockers only, no repeated design review or writes.
+POKE | R | NOW.
