@@ -248,7 +248,10 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         app.include_router(registration.router())
         app.state.provider_registration = registration
         app.state.provider_registration_enabled = True
-        app.middleware("http")(cloud_auth.middleware)
+        # Exercise the production HTTP middleware stack: local_browser_only
+        # wraps auth, then restores the sensitive diagnostic's private cache
+        # header after auth's global no-store policy.
+        app.middleware("http")(api.local_browser_only)
         budget = ExecutionBudget(
             8, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
         )
