@@ -386,3 +386,7 @@ Use current main as base, record exact base/head; one implementation PR per owne
 
 ## DIRECTIVE 2026-12-16/156 — DIRECT API-KEY SCOPE ADDITION
 Read the API-key amendment to #1461 and #1576. Fold into your existing work package immediately, not a separate assignment or phase. Reuse existing OpenAI API transport for independent user-funded direct OpenAI API connection, secure owner-scoped credentials and no sponsor substitution. Claude and Perplexity remain design targets only. No real keys, live traffic, arbitrary base URLs, spending-cap change, unapproved UX or deployment. Continue /155 in full; no reset or needless new PR. Coordinate C/G/M interfaces directly; R reviews cross-cutting security. POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/157 — EXTEND MAIN, DO NOT REPEAT ABSTRACTION CAMPAIGN
+Read controlling scope clarification on #1461 and #1576. Operator explicitly directs reuse of existing main after three Gemini campaigns. Extend existing provider-neutral contracts, registration/composition, transports, selection, admission, PMT, portability and UI; only change demonstrably missing seams for direct OpenAI API or future Claude/Orchestrator. No parallel architecture, wholesale migration, duplicate vaults or redundant audits. Prefer smallest working increment and existing regression suites. If unnecessary replacement work started, preserve branch and reduce delta. Continue /155 and /156 only within this controlling scope. R rejects unnecessary rewrites. No restart or extra ticket. POKE | G | NOW.
