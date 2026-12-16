@@ -373,3 +373,7 @@ Prior scope constraints continue. Single combined candidate; no paid calls, no p
 ## DIRECTIVE 2026-12-16/162 — C FINISH COMBINED CANDIDATE #1461
 Implement M's concrete managed_launch_route regression immediately on your existing isolated refactor/1461-cyan-workspace c6171462c8e5d4c4b7a01c16b248cbce6012e31f: ChatGPT+api_key must verify direct-key identity/scope, reject unrelated principal (old test must remain), add genuine positive case. Include the existing workspace marker/funding and authority corrections in final delta handoff to M. No standalone CI rerun/PR, no waiting on old incomplete CI. Report exact changed blobs and yield. Then address only specific R core findings if any.
 All previous scope/security constraints continue. Prioritize working code and actual CI over further planning; no paid/live calls. POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/163 — C #1461 CONTINUE; QUEUE #1586
+Operator approved clean linear reversible provider connection transaction; #1586 contains controlling requirements and role ownership. /162 remains immediate priority; finish the actual combined candidate, no restart or duplicate PR. Assess existing staged authorization and exact draft model-test/atomic commit seams; implement only after current integration handed off. No implementation overlap with current candidate or BY, no paid/live calls, no weakened caps or false success. Do independent planning only when it does not delay active work. POKE | C | NOW.
