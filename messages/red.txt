@@ -434,3 +434,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/176 — R #1586 CONCRETE INTEGRATION AND VERTICAL SLICE
 Review actual new C 5ef17f3073da9b47113980f4933e251bd05a54c4 and G bf8d261d7b902d31afab38d407521c50b25c4282 deltas now. C real prebound reservation: durable possible-send marker before journal, exact server catalog/consent and locked scope, no generic attempt injection, original read-only status and incomplete receipt never success; G real unmounted UI, actual source projection mismatch for new recovery, existing controls and no fake success. Route concrete findings to C/G/M, review M actual combined PR while CI runs. No repeated baseline. Claim and publication still missing; focus on implementation proof, no paid calls or other coordinator changes.
 Existing security, cost, exact-head CI and no production activation constraints continue. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/177 — R #1592 CI AND COMPLETE TRANSACTION
+Review C actual 7281f0417809f5257bb16d80f0f169e9a2f292aa vertical slice now: real staged credential lease, execution_started winner, exact claim authority/wire/consent/cap, original settlement, prepared publication SQLite/owner-store crash recovery, no key/PMT before applied receipt, no live dispatch, lock ordering/replay/cancel/expiry. G actual ddf1f7f0 recovery and real React/browser fixture. #1592 actual combined 6b4c3c05 initial CI Personal interleaving failure job 153903039695; independently triage concrete cause, hand off to M/C. Review actual integrated successor, focus P1 and tests, no repeated baseline/no writes. No paid calls.
+POKE | R | NOW.
