@@ -918,7 +918,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(used["execution_available"])
                     rejected = await diagnostic_request("POST", "execute", json=second_body)
                     self.assertEqual(rejected.status_code, 409, rejected.text)
-                    status = await diagnostic_request("GET", "status/" + first_preview["operation_id"])
+                    status = await diagnostic_request(
+                        "GET", "status/" + first_preview["operation_id"]
+                    )
                     self.assertEqual(status.json(), result.json())
                 self.assertEqual(len(sends), 1)
                 with cloud_research._transaction() as db:
