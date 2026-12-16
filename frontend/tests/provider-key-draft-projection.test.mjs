@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectKeyDraft, originalKeyDraftResult } from '../src/provider-key-draft-projection.ts';
+import { projectKeyDraft, originalKeyDraftResult, projectDraftCatalog, projectDraftPreview } from '../src/provider-key-draft-projection.ts';
 import { openDraft, draftActions, automaticDraftAction, beginDraftAction, acceptDraftView } from '../src/provider-draft-flow.ts';
 
 // Exact safe fields emitted by C provider_key_draft._project at f1174711.
@@ -156,4 +156,50 @@ test('original physical response proof is read-only, not publication authorizati
   const flow = openDraft(projectKeyDraft(unavailable).view);
   assert.equal(automaticDraftAction(flow), null);
   assert.equal(flow.view.published, false);
+});
+
+const proof = {operation_id: raw.operation_id, status: 'model_responded', physical_receipt_verified: true};
+const commitReady = {...unavailable, step: 'commit_ready', revision: 'ready-r3',
+  actions: ['commit', 'cancel'], generation_verified: true, commit_policy: 'automatic',
+  original_status: proof};
+test('exact server commit_ready status authorizes automatic publication only on canonical proof', () => {
+  const ready = projectKeyDraft(commitReady);
+  assert.equal(automaticDraftAction(openDraft(ready.view)), 'commit');
+  const recovery = {operation_id: raw.operation_id, phase: 'test', revision: raw.revision};
+  const waiting = openDraft(projectKeyDraft({...unavailable, recovery, actions: ['cancel']}).view);
+  const status = beginDraftAction(waiting, 'status');
+  const next = acceptDraftView(status, status.pending, ready.view);
+  assert.equal(automaticDraftAction(next), 'commit');
+  for (const patch of [
+    {original_status: undefined}, {original_status: {...proof, physical_receipt_verified: false}},
+    {original_status: {...proof, operation_id: 'wrong'}}, {generation_verified: false},
+    {commit_policy: 'none'}, {commit_policy: 'retry_only'}, {actions: ['commit']},
+    {recovery}, {publication_receipt: {operation_id: raw.operation_id, status: 'unknown'}},
+  ]) assert.throws(() => projectKeyDraft({...commitReady, ...patch}), /provider draft/);
+});
+test('server retry_only requires exact unknown publication receipt and never auto commits', () => {
+  const retry = projectKeyDraft({...commitReady, commit_policy: 'retry_only',
+    publication_receipt: {operation_id: raw.operation_id, status: 'unknown'}});
+  const reopened = openDraft(retry.view);
+  assert.equal(automaticDraftAction(reopened), null);
+  assert.equal(reopened.error.retry, 'commit');
+  const committing = beginDraftAction(reopened, 'commit');
+  const applied = acceptDraftView(committing, committing.pending, projectKeyDraft(committed).view);
+  assert.equal(applied.view.published, true);
+});
+test('actual catalog and preview validate shape, identity and disabled execution', () => {
+  const catalog = {revision: 'catalog-r1', models: [{id: 'gpt-6-luna', label: 'Luna',
+    efforts: [{id: 'medium', label: 'Medium'}], availability: 'available'}]};
+  assert.deepEqual(projectDraftCatalog(catalog), catalog);
+  assert.throws(() => projectDraftCatalog({...catalog, models: [...catalog.models, ...catalog.models]}), /provider draft/);
+  assert.throws(() => projectDraftCatalog({...catalog, models: [{...catalog.models[0], availability: 'verified'}]}), /provider draft/);
+  const preview = {revision: 'preview-r1', operation_id: raw.operation_id,
+    catalog_revision: catalog.revision, scope_commitment: 'scope-digest',
+    maximum_reviewed_liability_usd: '0.001792', execution_available: false};
+  assert.equal(projectDraftPreview(preview, raw.operation_id, catalog.revision).executionAvailable, false);
+  for (const patch of [{execution_available: true}, {operation_id: 'wrong'},
+    {catalog_revision: 'wrong'}, {scope_commitment: ''}])
+    assert.throws(() => projectDraftPreview({...preview, ...patch}, raw.operation_id, catalog.revision), /provider draft/);
+  for (const status of ['not_dispatched', 'unknown_held', 'response_not_verified'])
+    assert.equal(originalKeyDraftResult({operation_id: raw.operation_id, status}, raw.operation_id), status);
 });
