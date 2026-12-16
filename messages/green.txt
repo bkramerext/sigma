@@ -446,3 +446,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/174 — G FINAL DELIVERY AND NEXT TRANSACTION WORK
 #1586 50780397 pure flow delivered. Prepare isolated unmounted compact dialog presentation using actual existing SIGMA components and current server-projection helper only: single active step, two underlined actions, Back, single toast/Retry, upper-right payer/status, explicit Test model and success indication. Render only authoritative permitted steps, no invented routes, no active replacement or simulated success, no extra text. If actual C projection cannot support meaningful presentational work, implement adapter and focused contract tests for available test_unavailable state and real recovery, not a design memo. No #1588 writes.
 Existing security/cost constraints continue. POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/175 — G #1588 MERGED; #1586 ACTIVE
+#1588 delivered. #1586 active; execute /174 actual unmounted single-step presentation and projection adapter with existing SIGMA UI, coordinate C's concrete server status; keep existing working dialog until exact test/commit path proven. Handoff exact blobs to M against merged main; no invented endpoints, no production activation yet, no BY #1589 changes.
+POKE | G | NOW.
