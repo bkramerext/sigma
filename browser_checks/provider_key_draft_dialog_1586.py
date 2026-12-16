@@ -51,7 +51,8 @@ def main():
             expect(
                 dialog.get_by_text("Model test unavailable. Access unverified.")
             ).to_be_visible()
-            expect(dialog.get_by_text("OpenAI API", exact=True)).to_be_visible()
+            expect(dialog.get_by_text("User-funded API key", exact=True)).to_be_visible()
+            expect(dialog.get_by_text("ChatGPT", exact=True)).to_be_visible()
             expect(dialog.get_by_text("Key staged", exact=True)).to_be_visible()
             expect(actions).to_have_text("")
             back.click()
@@ -95,6 +96,18 @@ def main():
                 expect(dialog.get_by_role("button", name="Apply", exact=True)).to_have_count(0)
                 close.click()
                 expect(dialog).to_have_count(0)
+            before = actions.inner_text()
+            page.get_by_role("button", name="Open committed").click()
+            expect(
+                dialog.get_by_text("Succeeded. Model provider updated.", exact=False)
+            ).to_be_visible()
+            expect(dialog.get_by_text("Provider updated", exact=True)).to_be_visible()
+            expect(test_model).to_have_count(0)
+            expect(back).to_have_count(0)
+            expect(retry).to_have_count(0)
+            expect(cancel).to_have_count(0)
+            expect(actions).to_have_text(before)
+            close.click()
             assert not escaped, escaped
         finally:
             browser.close()
