@@ -14,6 +14,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 
 from sigma import (
     ai_store,
@@ -64,7 +65,7 @@ def _verified_workspace(browser: BrowserAuthority) -> cloud_workspaces.Workspace
 
 
 def _kind(binding: InferenceBinding) -> Kind:
-    if binding.kind == "chatgpt" and binding.funding == "personal":
+    if (binding.kind, binding.funding) in (("chatgpt", "personal"), ("api_key", "api_key")):
         return "chatgpt"
     if binding.kind == "chatgpt_sponsored" and binding.funding == "sponsored":
         return "chatgpt_sponsored"
@@ -78,6 +79,42 @@ def context_scope(browser: BrowserAuthority, kind: Kind, context: AuthContext) -
     if scope is None:
         raise ProjectError("OpenAI credential unavailable.")
     return scope
+
+
+@asynccontextmanager
+async def _direct_key_fence(
+    browser: BrowserAuthority,
+) -> AsyncIterator[tuple[AuthContext, CatalogScope]]:
+    # The owner vault and its rotation nonce are supplied by the configuration
+    # lane. A token fingerprint alone would permit remove/re-enroll ABA.
+    from sigma.provider_api_key import credential_fence as owner_key_fence
+
+    async with owner_key_fence(browser) as credential:
+        if credential is None:
+            raise ProjectError("Direct API-key credential unavailable.")
+        context = credential.context
+        if context["mode"] != "api_key" or context["status"] != "connected":
+            raise ProjectError("Direct API-key credential unavailable.")
+        scope = context_scope(browser, "chatgpt", context)
+        yield context, replace(scope, authorization_generation=credential.generation)
+
+
+@asynccontextmanager
+async def _attempt_credential_fence(
+    browser: BrowserAuthority, binding: InferenceBinding
+) -> AsyncIterator[tuple[AuthContext, CatalogScope]]:
+    if binding.kind == "api_key":
+        async with _direct_key_fence(browser) as fresh:
+            yield fresh
+        return
+    kind = _kind(binding)
+    fence = (
+        sponsored_plan_credential_fence(browser)
+        if kind == "chatgpt_sponsored" and binding.effective_openai_mode() == "chatgpt"
+        else credential_fence(browser, kind)
+    )
+    async with fence as context:
+        yield context, context_scope(browser, kind, context)
 
 
 def _matches(binding: InferenceBinding, scope: CatalogScope) -> bool:
@@ -305,6 +342,16 @@ class OpenAIAttemptAuthority:
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
         kind = _kind(binding)
+        if binding.kind == "api_key":
+            if self.selection_fence is None or self.project_fence is nullcontext:
+                raise ProjectError("Direct API-key dispatch requires exact selection authority.")
+            async with _direct_key_fence(self.browser) as (context, scope):
+                if not _matches(binding, scope):
+                    raise ProjectError("Provider credential binding changed.")
+                return CredentialLease(
+                    binding,
+                    {"mode": "api_key", "status": "connected", "token": context["token"]},
+                )
         if kind == "chatgpt_sponsored":
             mode = binding.effective_openai_mode()
             if mode != cloud_sponsor.inference_provider():
@@ -431,6 +478,9 @@ class OpenAIAttemptAuthority:
                 or ("text" in payload and not _bounded_personal_text_format(payload["text"]))
             ):
                 raise ProjectError(f"Invalid bounded {plan_label} request.")
+        elif binding.kind == "api_key":
+            if self.selection_fence is None or self.project_fence is nullcontext:
+                raise ProjectError("Direct API-key dispatch requires exact selection authority.")
         elif (
             kind != "chatgpt_sponsored"
             or binding.effective_openai_mode() != "api_key"
@@ -444,11 +494,7 @@ class OpenAIAttemptAuthority:
                 else nullcontext(lambda: False)
             ) as competing_personal,
             competing_vertex_vault(self.browser, self.require_competing_vertex_vault) as service,
-            (
-                sponsored_plan_credential_fence(self.browser)
-                if native_plan and kind == "chatgpt_sponsored"
-                else credential_fence(self.browser, kind)
-            ) as fresh,
+            _attempt_credential_fence(self.browser, binding) as (fresh, fresh_scope),
         ):
             with (
                 self.project_fence(),
@@ -466,16 +512,18 @@ class OpenAIAttemptAuthority:
                     or not hmac.compare_digest(token, fresh["token"])
                     or lease.credential.get("mode") != fresh["mode"]
                     or lease.credential.get("status") != "connected"
-                    or not _matches(binding, context_scope(self.browser, kind, fresh))
+                    or not _matches(binding, fresh_scope)
                 ):
                     raise ProjectError("Provider credential binding changed.")
                 if native_plan and (verifier is None or not verifier(binding, wire.output_limit)):
                     raise ProjectError(f"No current verified {plan_label} output-bound evidence.")
                 policy = self.policy(wire, live.principal)
-                if kind == "chatgpt" and (
+                if binding.kind == "chatgpt" and (
                     policy.cost_scope != "metered" or policy.tariff is not None
                 ):
                     raise ProjectError("Subscription dollar liability is unknown.")
+                if binding.kind == "api_key" and policy.tariff is None:
+                    raise ProjectError("Direct API-key metered tariff is unavailable.")
                 if native_plan and kind == "chatgpt_sponsored" and policy.tariff is None:
                     raise ProjectError("Sponsored internal allowance tariff is unavailable.")
                 if policy.session_generation != self.browser.generation:
