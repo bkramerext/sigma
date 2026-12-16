@@ -64,6 +64,7 @@ export type ReasoningMode = 'standard' | 'pro';
 export type ModeChoice = { id: ReasoningMode; label: string };
 export type Model = {
   id: string; label: string; efforts: Effort[]; relative_cost?: string; modes?: ModeChoice[];
+  generation_verified?: boolean;
   availability: 'available' | 'advertised' | 'unavailable' | 'temporarily_throttled';
 };
 export type Catalog = {
@@ -110,4 +111,51 @@ export function catalogSelectionUsable(catalog: Catalog): boolean {
   return eligibleModels(catalog).some(model => model.id === catalog.selected_model_id
     && modeCompatible(model, catalog.selected_mode_id)
     && model.efforts.some(effort => effort.id === catalog.selected_thinking_id));
+}
+
+/** Only compare committed selection, never infer Secondary from Primary. */
+export function setupConnectionId(inventory: Inventory, slot: PMTSlot): string | null {
+  if (inventory.mode === 'browse' || inventory.model_selection_enabled === false) return null;
+  if (slot === 'secondary') return inventory.secondary?.configured ? inventory.secondary.requested_connection_id : null;
+  return inventory.requested_connection_id ?? effectiveConnection(inventory)?.connection_id ?? null;
+}
+
+export type SetupCheck = {
+  provider: string; payer: string; model: string; effort: string; mode: string;
+  available: boolean; generationPreviouslyVerified: boolean; cutoffWarning: boolean;
+};
+type SetupReads = {
+  catalog: (id: string, signal: AbortSignal, slot: PMTSlot) => Promise<Catalog>;
+};
+
+/** Check the dialog's frozen selection against its slot-specific catalog only.
+ * Inventory GET can initialize/promote selections; never call it here.
+ * This does not independently verify the current committed slot or generation. */
+export async function checkProviderSetup(
+  reads: SetupReads, expected: Inventory, slot: PMTSlot, expectedCatalog: Catalog | undefined, signal: AbortSignal,
+): Promise<SetupCheck> {
+  const id = setupConnectionId(expected, slot);
+  if (!id) throw new Error('No committed provider for this slot.');
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  const connection = expected.connections.find(row => row.connection_id === id);
+  if (!connection) throw new Error('Saved connection unavailable.');
+  const effective = slot === 'secondary' ? expected.secondary?.effective_connection_id : expected.effective_connection_id;
+  const payer = connection.provider === 'gemini' ? 'Google Cloud project' : connection.provider === 'chatgpt_sponsored' ? 'Sponsored allowance' : 'Personal allowance';
+  const unavailable = { provider: providerLabels[connection.provider], payer, model: 'Unavailable', effort: 'Unavailable', mode: 'Unavailable',
+    available: false, generationPreviouslyVerified: false, cutoffWarning: false };
+  if (connection.availability !== 'available' || effective !== id) return unavailable;
+  if (!expectedCatalog || expectedCatalog.connection_id !== id)
+    throw new Error('Saved model settings changed. Reopen the dialog to check setup.');
+  const catalog = await reads.catalog(id, signal, slot);
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (catalog.connection_id !== id
+    || catalog.revision !== expectedCatalog.revision || catalog.selected_model_id !== expectedCatalog.selected_model_id
+    || catalog.selected_thinking_id !== expectedCatalog.selected_thinking_id || catalog.selected_mode_id !== expectedCatalog.selected_mode_id)
+    throw new Error('Saved model settings changed. Reopen the dialog to check setup.');
+  const model = catalog.models.find(row => row.id === catalog.selected_model_id);
+  const effort = model?.efforts.find(row => row.id === catalog.selected_thinking_id);
+  return { ...unavailable, model: model?.label ?? 'Not selected', effort: effort?.label ?? 'Not selected',
+    mode: catalog.selected_mode_id ?? 'Not reported', available: catalogSelectionUsable(catalog),
+    generationPreviouslyVerified: model?.generation_verified === true,
+    cutoffWarning: connection.provider === 'gemini' && model?.id === 'gemini-3.6-flash' && model.generation_verified !== true };
 }

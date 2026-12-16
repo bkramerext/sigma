@@ -7,7 +7,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -391,6 +391,51 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
   </dialog>;
+}
+
+function ProviderSetupCheckPanel({ inventory, slot, catalog, transport, disabled }: {
+  inventory: Inventory; slot: PMTSlot; catalog: Catalog | undefined; transport: ProviderUiTransport; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SetupCheck | null>(null);
+  const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    setOpen(false); setBusy(false); setResult(null); setError('');
+    return () => { request.current?.abort(); request.current = null; };
+  }, [transport, disabled]);
+  async function check() {
+    if (disabled || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true); setResult(null); setError('');
+    try {
+      const next = await checkProviderSetup({ catalog: transport.catalog }, inventory, slot, catalog, controller.signal);
+      if (!controller.signal.aborted) setResult(next);
+    } catch {
+      if (!controller.signal.aborted) setError('Setup check unavailable or saved settings changed. Close and reopen the dialog to check current status.');
+    } finally {
+      if (request.current === controller) {
+        request.current = null; setBusy(false);
+      }
+    }
+  }
+  return <div>
+    <button type="button" className="text-view-link" disabled={disabled} aria-expanded={open}
+      onClick={() => { if (open) { request.current?.abort(); request.current = null; setBusy(false); setResult(null); setError(''); } setOpen(!open); }}>Test connection</button>
+    {open && !disabled && <div role="group" aria-label="Connection setup check">
+      <p className="settings-hint">Catalog snapshot / setup check only. The current configured slot is not independently live-verified. No generation request is sent; generation access is not verified by this check. A real model test is not yet available.</p>
+      <button type="button" className="text-view-link" disabled={busy} onClick={() => void check()}>Check setup (no generation request)</button>
+      {busy && <p className="settings-hint" role="status">Checking catalog for this snapshot…</p>}
+      {result && <div role="status">
+        <p className="settings-hint">{slot === 'primary' ? 'Primary' : 'Secondary'}: {result.provider} · {result.model} · {result.effort} · Mode: {result.mode}. Funding: {result.payer}.</p>
+        <p className="settings-hint">{result.available ? 'Snapshot configuration is available in the catalog.' : 'Snapshot configuration unavailable or incomplete; check model settings or reconnect.'} {result.generationPreviouslyVerified ? 'Catalog reports prior generation verification; no current generation request was made.' : 'Model generation access not verified.'}</p>
+        {result.cutoffWarning && <p className="settings-hint">Google restricted Gemini 3.6 Flash for new and inactive Cloud projects on November 19, 2026. Previously active projects retain access until January 28, 2027.</p>}
+      </div>}
+      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
+    </div>}
+  </div>;
 }
 
 export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true, stale = false, allowGemini = true, initialSlot = 'primary' }: {
@@ -832,6 +877,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {enabled && master && !changing && !!savedConnectionId && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
       {enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
       {enabled && master && activeCatalog && !catalogSelectionUsable(activeCatalog) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Google sign-in alone is not a usable model connection.</p>}
+      <ProviderSetupCheckPanel
+        key={JSON.stringify([slot, inventory.revision, currentInventory.revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
+        inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
+        disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
+          || existing?.connection_id !== setupConnectionId(inventory, slot)
+          || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>
       {catalogError && <p className="settings-hint" role="alert">{catalogError} <button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => setCatalogReload(value => value + 1)}>Retry</button></p>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
