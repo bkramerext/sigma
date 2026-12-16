@@ -22,18 +22,25 @@ const steps = {
   stale: [],
 } as const;
 
+const fields = new Set(['draft_id', 'revision', 'slot', 'connection_id', 'operation_id', 'step',
+  'actions', 'credential_configured', 'generation_verified', 'committed', 'execution_available',
+  'model', 'effort', 'mode', 'maximum_reviewed_liability_usd']);
+
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const nullableText = (value: unknown): value is string | null => value === null || text(value);
 
 export function projectKeyDraft(value: unknown): KeyDraftProjection {
-  if (!record(value) || !text(value.step) || !Object.hasOwn(steps, value.step)
+  if (!record(value) || !text(value.step) || !Object.prototype.hasOwnProperty.call(steps, value.step)
+    || Object.keys(value).some(key => !fields.has(key))
     || !text(value.draft_id) || !text(value.revision) || !text(value.connection_id)
     || !text(value.operation_id) || !['primary', 'secondary'].includes(String(value.slot))
     || value.mode !== 'standard' || value.generation_verified !== false
     || value.committed !== false || value.execution_available !== false
-    || !nullableText(value.model) || !nullableText(value.effort)) {
+    || !nullableText(value.model) || !nullableText(value.effort)
+    || !(value.maximum_reviewed_liability_usd === null
+      || (typeof value.maximum_reviewed_liability_usd === 'string' && /^\d+(\.\d+)?$/.test(value.maximum_reviewed_liability_usd)))) {
     throw new Error('Unsupported provider draft status.');
   }
   const step = value.step as KeyDraftStep;
