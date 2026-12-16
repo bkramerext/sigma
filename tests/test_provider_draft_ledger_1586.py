@@ -18,6 +18,7 @@ from sigma import (
     provider_api_key,
     provider_draft_dispatch,
     provider_draft_ledger,
+    provider_draft_publication,
     provider_key_draft,
 )
 from sigma.projects import ProjectError
@@ -69,7 +70,10 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             fixture = patch.object(target, name, return_value=value)
             fixture.start()
             self.addCleanup(fixture.stop)
-        self.store = ProviderSettings(root / "settings.sqlite3", explicit_only=True)
+        assert cfg.database is not None
+        directory = cfg.database.parent / "provider-registration"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        self.store = ProviderSettings(directory / "provider-settings.sqlite3", explicit_only=True)
         self.selection = self.store.initialize(owner)
         draft = await provider_key_draft.begin_key_draft(
             self.browser,
@@ -149,6 +153,14 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ProjectError):
             await self.reserve()
+        with self.assertRaises(ProjectError):
+            await provider_draft_publication.publish_verified_draft(
+                self.browser,
+                self.store,
+                self.draft["draft_id"],
+                revision=self.draft["revision"],
+                operation_id=job.operation.operation_id,
+            )
         with cloud_research._transaction() as db:
             row = db.execute(
                 "SELECT attempt_id,result FROM admitted_workspace_operations_v1 "
@@ -218,6 +230,34 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             await provider_draft_dispatch.execute_reserved_draft_offline(
                 self.browser, self.store, job, self.cache, self.rows, transport=transport
             )
+        self.assertEqual(len(requests), 1)
+        receipt = await provider_draft_publication.publish_verified_draft(
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            operation_id=job.operation.operation_id,
+        )
+        self.assertEqual(receipt["status"], "applied")
+        self.assertEqual(
+            self.store.selection(self.browser.owner).requested, self.draft["connection_id"]
+        )
+        self.assertEqual(
+            self.store.preference(self.browser.owner, self.draft["connection_id"]).model_id,
+            "gpt-6-luna",
+        )
+        async with provider_api_key.credential_fence(self.browser) as credential:
+            assert credential is not None
+            self.assertEqual(credential.context["token"], "synthetic-draft-key-never-sent")
+            self.assertEqual(credential.generation, self.scope.authorization_generation)
+        replay = await provider_draft_publication.publish_verified_draft(
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            operation_id=job.operation.operation_id,
+        )
+        self.assertEqual(replay, receipt)
         self.assertEqual(len(requests), 1)
 
     async def test_cancel_before_claim_never_sends(self):
