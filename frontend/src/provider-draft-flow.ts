@@ -95,7 +95,8 @@ export function acceptDraftView(flow: DraftFlow, request: DraftRequest, view: Dr
   // assert a fresh physical result. Only an exact original test/status can.
   const canPublish = request.action === 'commit'
     || (request.action === 'status' && flow.recover?.action === 'commit');
-  if (view.published && (!canPublish || view.step !== 'complete')) return flow;
+  if (view.published && (!canPublish || view.step !== 'complete'
+    || view.test !== 'verified' || !request.original || view.original !== request.original)) return flow;
   if (view.step === 'complete' && !view.published) return flow;
   if (request.action === 'back' && (view.test === 'verified' || view.test === 'unknown')) return flow;
   if (view.test === 'verified') {
