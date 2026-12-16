@@ -37,6 +37,7 @@ from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import (
     VertexScopeVerifier,
     make_snapshot_fence,
+    opaque_connection_id,
     reviewed_vertex_capability,
 )
 from sigma.provider_job_lifecycle import FundedResearchJobs
@@ -198,7 +199,15 @@ class ProviderRegistration:
                 if selected.transport_mode == "chatgpt":
                     return "native_personal"
                 if selected.transport_mode == "api_key":
-                    return "registered"
+                    scope = selected.scope
+                    if (
+                        scope.family == "openai"
+                        and scope.connection_id == selected.connection_id
+                        and scope.inference_principal.startswith("cloud_personal_api_key:")
+                        and scope.connection_id
+                        == opaque_connection_id(scope.owner, "chatgpt", scope.inference_principal)
+                    ):
+                        return "registered"
             if selected.kind == "chatgpt_sponsored":
                 if selected.transport_mode == "chatgpt":
                     return "native_sponsored"
