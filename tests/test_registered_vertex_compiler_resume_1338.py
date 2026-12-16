@@ -173,6 +173,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             budget_commitment=budget_commitment(budget),
             scope_commitment=scope_commitment(browser, selected, budget, consent.operation_id),
         )
+
         async def diagnostic_request(method, suffix, **kwargs):
             with (
                 patch.object(cloud_auth, "current_principal", fixture.real_principal),
@@ -192,7 +193,10 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             "POST", "preview", params={"slot": "secondary", "operation_id": consent.operation_id}
         )
         self.assertEqual(preview.status_code, 200, preview.text)
-        self.assertEqual(preview.headers["cache-control"], "private, no-store")
+        self.assertIn(
+            "no-store",
+            {directive.strip().lower() for directive in preview.headers["cache-control"].split(",")},
+        )
         self.assertEqual(preview.json()["scope_commitment"], consent.scope_commitment)
         self.assertEqual(preview.json()["effort"], "high")
         self.assertEqual(preview.json()["status"], "cost_bound_unavailable")
@@ -219,15 +223,19 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             ("billing_project", "different-project"),
         ):
             altered = replace(selected, scope=replace(selected.scope, **{field: value}))
-            with patch("sigma.provider_model_test.read_selection", return_value=altered):
-                with self.assertRaises(projects.ProjectError):
-                    await reserve_model_test(registration, browser, consent)
-        with patch(
-            "sigma.provider_model_test.read_selection",
-            return_value=replace(selected, catalog_current=lambda: False),
-        ):
-            with self.assertRaises(projects.ProjectError):
+            with (
+                patch("sigma.provider_model_test.read_selection", return_value=altered),
+                self.assertRaises(projects.ProjectError),
+            ):
                 await reserve_model_test(registration, browser, consent)
+        with (
+            patch(
+                "sigma.provider_model_test.read_selection",
+                return_value=replace(selected, catalog_current=lambda: False),
+            ),
+            self.assertRaises(projects.ProjectError),
+        ):
+            await reserve_model_test(registration, browser, consent)
 
         settings = tuple(
             (

@@ -168,7 +168,11 @@ async def _explicit_selection(
     if slot not in ("primary", "secondary") or not store.explicit_only:
         raise ProjectError("Explicit model test selection required.")
     saved = store.selection(browser.owner, slot=slot)
-    if not saved.requested or saved.unresolved_legacy is not None or not saved.model_selection_enabled:
+    if (
+        not saved.requested
+        or saved.unresolved_legacy is not None
+        or not saved.model_selection_enabled
+    ):
         raise ProjectError("Diagnostic model selection unavailable.")
     fence = (
         registration._managed_snapshot_fence(browser)
@@ -243,7 +247,8 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                 db.row_factory = sqlite3.Row
                 db.execute("BEGIN")
                 tables = {
-                    row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                    row[0]
+                    for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 }
                 if not {"admitted_workspace_operations_v1", "jobs", "calls"} <= tables:
                     raise unavailable
@@ -273,7 +278,8 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     or row["call_limit"] != 1
                     or row["result"] is not None
                     or job is None
-                    or tuple(job)[:6] != (
+                    or tuple(job)[:6]
+                    != (
                         workspace.workspace_id,
                         operation.scope_key,
                         operation.scope_key,
@@ -288,15 +294,21 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     (row["job_id"], row["attempt_id"]),
                 ).fetchone():
                     raise unavailable
-                if "provider_attempts_v1" in tables and db.execute(
-                    "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? OR attempt_id=?",
-                    (row["job_id"], row["attempt_id"]),
-                ).fetchone():
+                if (
+                    "provider_attempts_v1" in tables
+                    and db.execute(
+                        "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? OR attempt_id=?",
+                        (row["job_id"], row["attempt_id"]),
+                    ).fetchone()
+                ):
                     raise unavailable
-                if "native_workspace_claims_v1" in tables and db.execute(
-                    "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
-                    (workspace.workspace_id, operation_id),
-                ).fetchone():
+                if (
+                    "native_workspace_claims_v1" in tables
+                    and db.execute(
+                        "SELECT 1 FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
+                        (workspace.workspace_id, operation_id),
+                    ).fetchone()
+                ):
                     raise unavailable
                 return {
                     "status": "dispatch_disabled",
@@ -415,10 +427,10 @@ async def reserve_model_test(
     ):
         raise ProjectError("Diagnostic model selection changed.")
     budget = model_test_budget(selected)
-    if (
-        consent.budget_commitment != budget_commitment(budget)
-        or consent.scope_commitment
-        != scope_commitment(browser, selected, budget, consent.operation_id)
+    if consent.budget_commitment != budget_commitment(
+        budget
+    ) or consent.scope_commitment != scope_commitment(
+        browser, selected, budget, consent.operation_id
     ):
         raise ProjectError("Diagnostic model scope or budget changed.")
     # Preserve the original vault scope under the actual writer fence during
@@ -476,7 +488,9 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             browser = browser_for(request)
             if slot not in ("primary", "secondary"):
                 raise ProjectError("Invalid model test slot.")
-            result = await model_test_preview(registration, browser, cast("PMTSlot", slot), operation_id)
+            result = await model_test_preview(
+                registration, browser, cast("PMTSlot", slot), operation_id
+            )
         except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
             raise HTTPException(404, "Model test preview unavailable.") from None
         return JSONResponse(result, headers=headers)
