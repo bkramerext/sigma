@@ -29,6 +29,15 @@ export function effectiveConnection(inventory: Inventory): Connection | undefine
   if ((inventory.mode === 'explicit' || inventory.explicit_selection) && inventory.requested_connection_id !== inventory.effective_connection_id) return undefined;
   return inventory.connections.find(c => c.connection_id === inventory.effective_connection_id && c.availability === 'available');
 }
+/** The header only shows a real, available saved Secondary provider.
+ * Catalog state is intentionally irrelevant; the dialog remains accessible. */
+export function secondaryPillVisible(inventory: Inventory): boolean {
+  const secondary = inventory.secondary;
+  if (inventory.mode === 'browse' || inventory.model_selection_enabled === false
+    || !secondary?.configured || !secondary.effective_connection_id
+    || secondary.requested_connection_id !== secondary.effective_connection_id) return false;
+  return inventory.connections.some(c => c.connection_id === secondary.effective_connection_id && c.availability === 'available');
+}
 /** A dialog draft is not a persisted browse-only choice. Preserve a server
  * resolved automatic selection, and permit explicit None from unchosen or
  * unresolved states without ever inferring a fallback connection. */
