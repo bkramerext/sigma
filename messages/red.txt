@@ -384,3 +384,7 @@ Prior scope constraints continue. Single combined candidate; no paid calls, no p
 ## DIRECTIVE 2026-12-16/162 — R FINISH COMBINED CANDIDATE #1461
 Review actual isolated successor deltas now (C c6171462 and G 9a663e09), including exact reviewed tariff, workspace marker, generation-scoped cache _check, forced-Sponsored denial, UI draft/credential envelope, secret redaction, existing one-click Test model preservation. Review M a41eaa02 fixes and actual signed-in fixture; identify actionable P1s not repeated baseline. Check C's pending managed_launch_route method-scope fix when published; G pending signed-in HTTP tests. Send batched findings to owners and M, review combined PR exact head while CI runs. No edits, no new architecture.
 All previous scope/security constraints continue. Prioritize working code and actual CI over further planning; no paid/live calls. POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/163 — R #1461 CONTINUE; QUEUE #1586
+Operator approved clean linear reversible provider connection transaction; #1586 contains controlling requirements and role ownership. /162 remains immediate priority; finish the actual combined candidate, no restart or duplicate PR. Review next transaction, safe retry and commit gating only when current integrated review is covered; flag concrete model-test capability and cap blockers. No implementation overlap with current candidate or BY, no paid/live calls, no weakened caps or false success. Do independent planning only when it does not delay active work. POKE | R | NOW.
