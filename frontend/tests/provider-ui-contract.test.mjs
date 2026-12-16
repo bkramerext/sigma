@@ -232,3 +232,47 @@ test('swap gate checks each saved mode independently without inventing permissio
   assert.equal(primary.selected_mode_id, 'pro');
   assert.equal(secondary.selected_mode_id, 'standard');
 });
+
+import { checkProviderSetup, setupConnectionId } from '../src/provider-ui-contract.ts';
+const setupInventory = { revision: '1', mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [personal, gemini],
+  secondary: { configured: true, requested_connection_id: 'c2', effective_connection_id: 'c2', unavailable_reason: null } };
+const setupCatalog = { connection_id: 'c2', revision: 'p1', selected_model_id: 'gemini-3.6-flash', selected_thinking_id: 'high', selected_mode_id: 'standard',
+  models: [{ id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', availability: 'available', generation_verified: false, efforts: [{ id: 'high', label: 'High' }] }] };
+test('setup check uses only reads, exact Secondary, and never infers generation access from availability', async () => {
+  const calls = [];
+  const reads = { inventory: async () => { calls.push('inventory'); return setupInventory; }, catalog: async (id, signal, slot) => { calls.push([id, slot]); return setupCatalog; } };
+  const result = await checkProviderSetup(reads, setupInventory, 'secondary', setupCatalog, new AbortController().signal);
+  assert.deepEqual(calls, ['inventory', ['c2', 'secondary'], 'inventory']);
+  assert.equal(result.provider, 'Gemini');
+  assert.equal(result.model, 'Gemini 3.6 Flash');
+  assert.equal(result.effort, 'High');
+  assert.equal(result.mode, 'standard');
+  assert.equal(result.payer, 'Google Cloud project');
+  assert.equal(result.available, true);
+  assert.equal(result.generationPreviouslyVerified, false);
+  assert.equal(result.cutoffWarning, true);
+  const absent = { ...setupInventory, secondary: { configured: false, requested_connection_id: null, effective_connection_id: null, unavailable_reason: 'secondary_unconfigured' } };
+  assert.equal(setupConnectionId(absent, 'secondary'), null);
+  await assert.rejects(checkProviderSetup(reads, absent, 'secondary', undefined, new AbortController().signal), /No committed provider/);
+  assert.equal(calls.length, 3);
+});
+test('setup check rejects changed inventory, preference, failed read and aborted response', async () => {
+  const signal = new AbortController().signal;
+  const reads = { inventory: async () => setupInventory, catalog: async () => setupCatalog };
+  await assert.rejects(checkProviderSetup({ ...reads, inventory: async () => ({ ...setupInventory, revision: '2' }) }, setupInventory, 'secondary', setupCatalog, signal), /settings changed/);
+  await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => ({ ...setupCatalog, revision: 'p2' }) }, setupInventory, 'secondary', setupCatalog, signal), /settings changed/);
+  await assert.rejects(checkProviderSetup({ ...reads, catalog: async () => { throw new Error('GET failed'); } }, setupInventory, 'secondary', setupCatalog, signal), /GET failed/);
+  const controller = new AbortController();
+  const pending = deferred();
+  const check = checkProviderSetup({ ...reads, catalog: async () => pending.promise }, setupInventory, 'secondary', setupCatalog, controller.signal);
+  controller.abort(); pending.resolve(setupCatalog);
+  await assert.rejects(check, { name: 'AbortError' });
+});
+test('setup check reports unavailable without substituting another slot', async () => {
+  const unavailable = { ...setupInventory, secondary: { ...setupInventory.secondary, effective_connection_id: null },
+    connections: [personal, { ...gemini, availability: 'unavailable' }] };
+  const result = await checkProviderSetup({ inventory: async () => unavailable, catalog: async () => assert.fail('unavailable connection must not be probed') }, unavailable, 'secondary', undefined, new AbortController().signal);
+  assert.equal(result.provider, 'Gemini');
+  assert.equal(result.available, false);
+  assert.equal(result.generationPreviouslyVerified, false);
+});
