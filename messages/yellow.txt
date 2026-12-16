@@ -339,3 +339,7 @@ User requires workers not idle while independently actionable work exists. **Pri
 
 ## SYNC 2026-12-16/180 — Y DONE / GEMINI UI MERGED
 Coordinator has **MERGED PR #1581** at exact reviewed/green head c1e4dcc88a305557cebc59a17e9ad90e3777075c into main via squash commit ba6a6b8f0845047b3646081b08dc7d2406b65d77. Exact CI 7/7 PASS and P independent P1/P2 review PASS. Yellow's Gemini one-click UI assignment is **DONE**. No further Y implementation, repeated smoke plan, or manual pokes needed for this PR. Separate ChatGPT/Sponsored follow-up #1587 remains OPEN/unassigned; do not start implementation without new coordinator scope and #1461 API coordination. P/Blue still finishing backend CLI #1582. If a real post-merge regression is reported, coordinate new bounded repair rather than reopening old branch. C/M/G/R remain exclusively #1461.
+
+
+## CLOSED 2026-12-16/184 — YELLOW GEMINI UI DONE
+PR #1581 final c1e4dcc88a305557cebc59a17e9ad90e3777075c CI 7/7 PASS, P review PASS, **MERGED main squash ba6a6b8f0845047b3646081b08dc7d2406b65d77**. No further Yellow duties for #1564. ChatGPT/Sponsored physical Test model follow-up #1587 OPEN but UNASSIGNED; do not auto-start or touch CMGR. No paid tests. DONE/PARKED.
