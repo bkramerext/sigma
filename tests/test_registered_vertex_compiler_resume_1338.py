@@ -415,8 +415,16 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             assert test_budget.cost_limit is not None
             self.assertTrue(test_budget.cost_limit < Decimal("0.01"))
             for scenario in (
-                "ok", "403", "404", "429", "malformed", "timeout", "incomplete", "wrong_text",
-                "wrong_model", "cancel",
+                "ok",
+                "403",
+                "404",
+                "429",
+                "malformed",
+                "timeout",
+                "incomplete",
+                "wrong_text",
+                "wrong_model",
+                "cancel",
             ):
                 operation_id = str(uuid4())
                 test_consent = replace(
@@ -504,7 +512,10 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     outcome = model_test_status(browser, operation_id)
                 else:
                     outcome = await execute_model_test(
-                        registration, browser, test_consent, transport=httpx2.MockTransport(generate)
+                        registration,
+                        browser,
+                        test_consent,
+                        transport=httpx2.MockTransport(generate),
                     )
                 self.assertEqual(len(sends), 1, (scenario, outcome))
                 expected = (
