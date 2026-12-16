@@ -454,11 +454,17 @@ function outcomeDisplayLabel(session: ResearchSession): string {
  * are action-error toasts. Ordinary deliberate stops and historical pauses keep
  * their existing lifecycle guidance, even if old attempt records contain errors. */
 function savedSessionProviderFailure(session: ResearchSession): { detail: string; httpStatus?: number; uncertain: boolean } | null {
-  if (!['stopped', 'failed'].includes(session.status) || session.termination_reason_code === 'user_stop'
+  // Registered compiler failures can be saved as paused before the UI
+  // presents them as stopped. Match the durable terminal diagnostic, not a
+  // generic reference-compilation progress label or a funding keyword.
+  const registeredCompilerFailure = /\breference compilation\b/i.test(session.message)
+    && /original delivery or billing is not proved settled|the original attempt is settled, but no guidance was accepted|reference compilation failed before guidance was accepted/i.test(session.message);
+  if ((!['stopped', 'failed'].includes(session.status) && !(session.status === 'paused' && registeredCompilerFailure))
+    || session.termination_reason_code === 'user_stop'
     || /stopped by user|stopped by you|paused by user/i.test(session.message)) return null;
   const compilation = session.outcome.source_material?.compilation;
   const attempt = compilation?.attempts?.at(-1);
-  const compilerInterrupted = /required reference compilation/i.test(session.message + ' ' + session.current_action)
+  const compilerInterrupted = registeredCompilerFailure || /required reference compilation/i.test(session.message + ' ' + session.current_action)
     || (compilation?.status === 'interrupted' && /reference compil|research standards/i.test(session.message + ' ' + session.current_action));
   const step = session.steps.at(-1);
   const failedStep = step && ['failed', 'interrupted'].includes(step.status) ? step : undefined;
@@ -468,7 +474,7 @@ function savedSessionProviderFailure(session: ResearchSession): { detail: string
   const textStatus = /(?:provider[^\n]{0,80})?\bHTTP\s+([45]\d\d)\b/i.exec(detail);
   const httpStatus = typedStatus != null && typedStatus >= 400 && typedStatus <= 599 ? typedStatus : textStatus ? Number(textStatus[1]) : undefined;
   if (!compilerInterrupted && httpStatus === undefined) return null;
-  const uncertain = httpStatus === 404 || /(?:usage|settlement|billing)[^\n]{0,50}(?:unknown|unconfirmed|uncertain)|held allowance|not (?:automatically )?re(?:tried|played)|no.replay/i.test(detail)
+  const uncertain = httpStatus === 404 || /original delivery or billing is not proved settled|cause is unverified|(?:usage|settlement|billing)[^\n]{0,50}(?:unknown|unconfirmed|uncertain)|held allowance|not (?:automatically )?re(?:tried|played)|no.replay/i.test(detail)
     || (compilerInterrupted ? (attempt?.usage_status ?? compilation?.usage_status) === 'unknown' : failedStep?.token_usage_status === 'unknown');
   return { detail: detail || 'A required provider operation did not complete.', httpStatus, uncertain };
 }
@@ -483,6 +489,8 @@ function stoppedSessionGuidance(session: ResearchSession): { cause: string; next
   // Preserve the recorded cause, including any hold, without suggesting replay.
   if (providerFailure?.uncertain)
     return { cause: providerFailure.detail, next: 'Review the recorded provider response and original attempt settlement in the Session log. Usage may be unknown or held; this does not establish a funding denial. Do not retry or switch providers to replay the unresolved attempt. Saved research is preserved.' };
+  if (providerFailure && /the original attempt is settled, but no guidance was accepted/i.test(providerFailure.detail))
+    return { cause: providerFailure.detail, next: 'Review the recorded compiler diagnostic in the Session log. The original attempt cannot be replayed. Saved research is preserved.' };
   const action = session.current_action.toLowerCase();
   // Aggregate session messages can be replaced by later branch activity. Keep
   // the persisted typed guard diagnostic discoverable after a multi-strategy
