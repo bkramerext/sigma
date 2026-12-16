@@ -403,3 +403,8 @@ C has ACKed exact contract in #1576 comment 7785970338: ConnectionOption.kind='c
 ## DIRECTIVE 2026-12-16/160 — G #1461 ADVANCE ACTUAL PRs
 Continue /159 without waiting; coordinator isolated exact already reviewed custody module/tests head 495f0eef8 into #1584 prerequisite for C #1583. Do not duplicate or rewrite those files unless concrete review/CI correction coordinated; G continues original branch and later reconciles main. Apply R's #1576 review integration findings (global key revision, both slots, no automatic payer change, ambiguity refresh). C's actual #1583 contract available. Finish coherent inventory/selection/UI increment. BY Test model contention still separate.
 All /155–159 constraints continue; reuse main, no paid/live calls, no production Claude/Orchestrator or unapproved UI. Execute all feasible work on active turn. POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/161 — G CONSOLIDATED DELIVERY #1461
+Review/finish your #1585 configuration/UI against actual integrated e1788cb03cd31e8d2a2c920fbbc490a48c67f18d; resolve actual catalog refresh, exact owner/slot and existing SIGMA UI issues, R findings when available. Use isolated work branch from combined head for substantive G-owned edits only; report exact changed blobs/commit to M. No push to old #1585 pending CI, no merge or duplicate custody changes. Coordinate any #1581 BY UI conflicts with coordinator; no new UI design.
+Prior scope constraints continue. Single combined candidate; no paid calls, no production Claude/Orchestrator, no unapproved UI. Execute all feasible work now. POKE | G | NOW.
