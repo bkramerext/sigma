@@ -419,3 +419,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/173 — R FINAL FORMAT AND TRANSACTION CORRECTIONS
 #1588 69a00408 terminal 21/22 pass including SIGMA; only Ruff formatter on tests/ci_rebalance_inventory.py:247. M assigned exact one-line repair. Review successor on publication and verify green, no repeated baseline. C/G assigned specific #1586 fixes from your review; review actual deltas when available, especially Personal mutual exclusion, bounded retired identity, expiry, authoritative retry suppression. No edits or paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/174 — R FINAL DELIVERY AND NEXT TRANSACTION WORK
+#1588 final 1b0239c209cde08492ebfdeeb1ab3881d9250c91 one-line formatter delta, 20 green/2 pending at snapshot. Verify exact final diff and terminal CI, provide final source signoff. Independently review #1586 C e196383fb7cfa883020af80d3743ca4850b55550 and G 50780397f725428960d9c6e164fab70425d6ebf2 actual corrections, especially scoped Personal CAS, expiry/retired records, session revocation, automatic/retry_only publication policy. No repeat baseline, no edits or paid calls.
+Existing security/cost constraints continue. POKE | R | NOW.
