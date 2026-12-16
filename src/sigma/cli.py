@@ -31,8 +31,10 @@ COMMAND_DETAILS = {
     "model-test": (
         "Diagnose the exact saved model in the signed-in local SIGMA account.",
         "./sigma model-test --slot secondary --diagnose",
-        "Approve the account in your browser. This checks metadata only; no model generation. "
-        "Use --operation-id to read an original test's status.",
+        (
+            "Approve the account in your browser. This checks metadata only; no model generation. "
+            "Use --operation-id to read an original test's status."
+        ),
     ),
     "score_paper": (
         "Score an existing PDF with SIGMA\u0027s paper rubric, without a project.",

@@ -47,7 +47,7 @@ def _read(path: Path) -> dict:
             raise ValueError("Invalid local diagnostic handoff.")
         value = json.loads(stream.read(16385))
     if not isinstance(value, dict):
-        raise ValueError("Invalid local diagnostic handoff.")
+        raise TypeError("Invalid local diagnostic handoff.")
     return value
 
 
@@ -77,7 +77,9 @@ def publish(state: str, result: dict) -> None:
     pending(state)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, delete=False) as stream:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=directory, delete=False
+        ) as stream:
             temporary = Path(stream.name)
             json.dump(result, stream)
             stream.flush()
