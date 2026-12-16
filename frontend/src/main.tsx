@@ -453,15 +453,26 @@ function outcomeDisplayLabel(session: ResearchSession): string {
 /** Only terminal saved provider rejections or mandatory compiler interruptions
  * are action-error toasts. Ordinary deliberate stops and historical pauses keep
  * their existing lifecycle guidance, even if old attempt records contain errors. */
+function hasUnresolvedProviderPause(session: ResearchSession): boolean {
+  return session.current_action === 'Paused · provider attempt'
+    || (session.strategy_runs ?? []).some(branch =>
+      branch.status === 'paused' && branch.current_action === 'Paused · provider attempt');
+}
+
 function savedSessionProviderFailure(session: ResearchSession): { detail: string; httpStatus?: number; uncertain: boolean } | null {
   // Registered compiler failures can be saved as paused before the UI
   // presents them as stopped. Match the durable terminal diagnostic, not a
   // generic reference-compilation progress label or a funding keyword.
   const registeredCompilerFailure = /\breference compilation\b/i.test(session.message)
     && /original delivery or billing is not proved settled|the original attempt is settled, but no guidance was accepted|reference compilation failed before guidance was accepted/i.test(session.message);
-  if ((!['stopped', 'failed'].includes(session.status) && !(session.status === 'paused' && registeredCompilerFailure))
+  const providerPause = hasUnresolvedProviderPause(session);
+  if ((!['stopped', 'failed'].includes(session.status) && !(session.status === 'paused' && (registeredCompilerFailure || providerPause)))
     || session.termination_reason_code === 'user_stop'
     || /stopped by user|stopped by you|paused by user/i.test(session.message)) return null;
+  if (providerPause) return {
+    detail: 'A research provider attempt was not accepted. The original attempt requires review; the physical failure cause and settlement are not established by the session model.',
+    uncertain: true,
+  };
   const compilation = session.outcome.source_material?.compilation;
   const attempt = compilation?.attempts?.at(-1);
   const compilerInterrupted = registeredCompilerFailure || /required reference compilation/i.test(session.message + ' ' + session.current_action)
@@ -569,8 +580,10 @@ function stoppedSessionGuidance(session: ResearchSession): { cause: string; next
       session.strategy_runs?.map(branch => branch.reason || ''),
     );
   }
-  if (/context|token limit/.test(evidence))
-    return { cause: `Research stopped because a context limit was reached. Selected model: ${modelSelection}. Research is preserved; the exact limit source has not been established.`, next: session.next_step_guidance?.trim() || 'Inspect session diagnostics, including recorded strategy reasons and failed-attempt metadata, to identify whether SIGMA or the provider enforced the limit before choosing a recovery action.' };
+  if (action === 'paused · requires review')
+    return { cause: recordedReason || 'Research stopped for review.', next: 'Inspect the saved attempt and its original settlement before deciding how to continue. Do not replay an unresolved attempt.' };
+  if (action === 'paused · context limit' || typedReason?.failure_kind === 'context_limit' || /context limit|token limit/i.test(recordedReason))
+    return { cause: `The recorded stop refers to a context limit. Configured session model: ${modelSelection}. Research is preserved; the exact limit source has not been established.`, next: 'Inspect session diagnostics, including recorded strategy reasons and failed-attempt metadata, to identify whether SIGMA or the provider enforced the limit before choosing a recovery action.' };
   if (/duration|wall.clock/.test(evidence))
     return { cause: 'This session stopped after reaching its configured elapsed-time limit. Research is preserved.', next: 'Adjust the project time limit if appropriate, then resume the session.' };
   if (/stopped by user|stopped by you/i.test(recordedReason))

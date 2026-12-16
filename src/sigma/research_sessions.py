@@ -21455,32 +21455,54 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     )
                     _save(path, record)
                     return
-                context_paused = [branch for branch in runs if branch.get("status") == "paused"]
-                if context_paused and remaining >= 1:
+                paused_branches = [branch for branch in runs if branch.get("status") == "paused"]
+                if paused_branches and remaining >= 1:
                     record["status"] = "paused"
-                    clipped_pause = next(
+                    # Prefer unresolved provider attempts over recoverable limits.
+                    # A paused branch alone is not evidence of a context failure.
+                    pause_actions = (
                         (
-                            branch
-                            for branch in context_paused
-                            if branch.get("current_action") == "Paused · clipped response"
+                            "Paused · provider attempt",
+                            "Paused · provider attempt",
+                            "call.recovery_paused",
                         ),
-                        None,
+                        (
+                            "Paused · clipped response",
+                            "Paused · output limit",
+                            "call.recovery_paused",
+                        ),
+                        (
+                            "Paused · context limit",
+                            "Paused · context limit",
+                            "research.context_blocked",
+                        ),
                     )
-                    record["current_action"] = (
-                        "Paused · output limit" if clipped_pause else "Paused · context limit"
-                    )
+                    paused_branch = paused_branches[0]
+                    pause_action, pause_event = "Paused · requires review", "paused"
+                    for branch_action, aggregate_action, event_kind in pause_actions:
+                        match = next(
+                            (
+                                branch
+                                for branch in paused_branches
+                                if branch.get("current_action") == branch_action
+                            ),
+                            None,
+                        )
+                        if match is not None:
+                            paused_branch = match
+                            pause_action, pause_event = aggregate_action, event_kind
+                            break
+                    record["current_action"] = pause_action
                     record["message"] = (
-                        clipped_pause.get("reason")
-                        if clipped_pause
-                        else context_paused[0].get("reason")
-                        or "Research paused before dispatch because mandatory evidence exceeded the context bound."
+                        paused_branch.get("reason")
+                        or "Research paused; review the saved attempt before continuing."
                     )
                     record["updated_at"] = _now()
                     record["outcome"] = _outcome(record)
                     record["strategy_assessments"] = _strategy_assessments(record)
                     _event(
                         record,
-                        "call.recovery_paused" if clipped_pause else "research.context_blocked",
+                        pause_event,
                         record["message"],
                     )
                     _save(path, record)
