@@ -7,7 +7,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -961,13 +961,14 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
     if (inventory.connections.some(c => c.provider === kind) && !inventory.connections.some(c => c.provider === kind && c.availability === 'available')) options.push({ value: 'connect:' + kind, label: 'Connect ' + providerLabels[kind] });
   }
   if (allowGemini && inventory.mode === 'explicit') options.push({ value: 'automatic', label: 'Use automatic selection' });
+  const showSecondary = secondaryPillVisible(inventory);
   if (inventory.explicit_selection) return <>
     <div className={`provider-role-pill-group ${className}`} aria-label="Model roles">
-      <RoleModelPill slot="primary" inventory={inventory} transport={transport}
+      <RoleModelPill slot="primary" rightmost={!showSecondary} inventory={inventory} transport={transport}
         runMutation={runMutation} disabled={disabled} stale={stale} sponsorAllowance={sponsorAllowance}
         onOpen={selected => { setDialogSlot(selected); setProviderDialog(true); }}
         onTrigger={element => { anchor.current = element; pill.triggerRef?.(element); }}/>
-      {inventory.secondary?.configured && <RoleModelPill slot="secondary" inventory={inventory} transport={transport}
+      {showSecondary && <RoleModelPill slot="secondary" rightmost inventory={inventory} transport={transport}
         runMutation={runMutation} disabled={disabled} stale={stale} sponsorAllowance={sponsorAllowance}
         onOpen={selected => { setDialogSlot(selected); setProviderDialog(true); }}
         onTrigger={element => { if (element) anchor.current = element; }}/>}

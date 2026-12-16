@@ -5,9 +5,9 @@ import { compatibleEffort, eligibleModels, isHigherCost, providerLabels, modeCom
 import { nextLowerCostModel } from './model-cycle';
 import { shortModelPillLine, pillWidthCandidates } from './model-pill-label';
 
-export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen, disabled, stale,
+export function RoleModelPill({ slot, rightmost, inventory, transport, runMutation, onOpen, disabled, stale,
   sponsorAllowance, onTrigger }: {
-  slot: PMTSlot; inventory: Inventory; transport: ProviderUiTransport;
+  slot: PMTSlot; rightmost: boolean; inventory: Inventory; transport: ProviderUiTransport;
   runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onOpen: (slot: PMTSlot) => void; disabled: boolean; stale: boolean;
   sponsorAllowance?: string; onTrigger?: (element: HTMLElement | null) => void;
@@ -58,7 +58,7 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
   useLayoutEffect(() => {
     const element = trigger.current;
     const column = element?.closest<HTMLElement>('.sigma-header-account-column');
-    if (!element || !column || (slot === 'primary' && inventory.secondary?.configured)) return;
+    if (!element || !column || !rightmost) return;
     const sync = () => column.style.setProperty(
       '--sigma-right-role-pill-width', Math.ceil(element.getBoundingClientRect().width) + 'px');
     const observer = new ResizeObserver(sync);
@@ -68,7 +68,7 @@ export function RoleModelPill({ slot, inventory, transport, runMutation, onOpen,
       observer.disconnect();
       column.style.removeProperty('--sigma-right-role-pill-width');
     };
-  }, [slot, inventory.secondary?.configured]);
+  }, [rightmost]);
   const allowance = connection?.provider === 'chatgpt_sponsored' && sponsorAllowance
     && sponsorAllowance !== 'Allowance unavailable' ? '; Allowance: ' + sponsorAllowance : '';
   const tooltip = role + ' · ' + provider + '; ' + (usable

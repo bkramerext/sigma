@@ -90,7 +90,7 @@ def inventory():
                 "secondary": {
                     "configured": True,
                     "requested_connection_id": state["secondary"],
-                    "effective_connection_id": state["secondary"],
+                    "effective_connection_id": state.get("secondary_effective", state["secondary"]),
                     "unavailable_reason": None,
                 }
             }
@@ -1175,6 +1175,8 @@ with sync_playwright() as playwright:
     provider = dialog.get_by_role("combobox", name="Provider", exact=True)
     expect(dialog.get_by_role("checkbox", name="Enable model selection")).to_have_count(0)
     expect(provider).to_have_attribute("data-value", "chatgpt")
+    expect(dialog.get_by_role("tab", name="Secondary")).to_be_visible()
+    expect(page.get_by_role("combobox", name=re.compile(r"^Secondary ·"))).to_have_count(0)
     # Dual PMT roles each have a full two-line pill; the rightmost anchor
     # is reserved for Secondary while Primary moves to its left.
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1205,6 +1207,49 @@ with sync_playwright() as playwright:
         assert alignment <= 2, f"Model line must align with provider text: {alignment}px"
     bounds = [item.bounding_box() for item in (primary_pill, secondary_pill)]
     assert all(bounds) and bounds[0]["x"] < bounds[1]["x"], bounds
+
+    def expect_rightmost_width():
+        page.wait_for_function(
+            """() => {
+                const column = document.querySelector(
+                    ".sigma-header-account-column:has(.provider-role-pill-group)"
+                );
+                const pills = column?.querySelectorAll(".provider-role-pill summary");
+                if (!pills?.length) return false;
+                const width = Number.parseFloat(column.style.getPropertyValue(
+                    "--sigma-right-role-pill-width"
+                ));
+                return Math.abs(width - pills[pills.length - 1].getBoundingClientRect().width) <= 1;
+            }"""
+        )
+
+    expect_rightmost_width()
+    original_connections = state["connections"]
+    for effective, connections in (
+        (None, original_connections),
+        (personal["connection_id"], original_connections),
+        (sponsored["connection_id"], [c for c in original_connections if c != sponsored]),
+        (
+            sponsored["connection_id"],
+            [
+                {**c, "availability": "unavailable"} if c == sponsored else c
+                for c in original_connections
+            ],
+        ),
+    ):
+        state.update(secondary_effective=effective, connections=connections)
+        state["revision"] += 1
+        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+        expect(secondary_pill).to_have_count(0)
+        expect(primary_pill).to_be_visible()
+        expect_rightmost_width()
+        state.pop("secondary_effective")
+        state["connections"] = original_connections
+        state["revision"] += 1
+        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+        expect(secondary_pill).to_be_visible()
+        expect_rightmost_width()
+
     secondary_pill.click(position={"x": 15, "y": 5})
     expect(dialog.get_by_role("tab", name="Secondary")).to_have_attribute("aria-selected", "true")
     expect(dialog.get_by_role("combobox", name="Model")).to_be_visible()
@@ -1329,7 +1374,9 @@ with sync_playwright() as playwright:
     state["revision"] += 1
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     expect(secondary_pill).to_have_count(0)
+    expect_rightmost_width()
     role_pill.click(position={"x": 15, "y": 5})
+    expect(dialog.get_by_role("tab", name="Secondary")).to_be_visible()
     expect(provider).to_have_attribute("data-value", "chatgpt")
     before = count("providers/select")
     with page.expect_response(

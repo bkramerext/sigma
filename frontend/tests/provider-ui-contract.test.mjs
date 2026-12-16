@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -10,6 +10,28 @@ test('server selection is authoritative, explicit mismatch never falls back', ()
   assert.equal(effectiveConnection({ ...base, effective_connection_id: null }), undefined);
   assert.equal(effectiveConnection({ ...base, connections: [personal, { ...gemini, availability: 'temporarily_throttled' }] }), undefined);
   assert.deepEqual(providerKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini', 'claude']);
+});
+test('Secondary header visibility requires the exact available saved provider, not catalog evidence', () => {
+  const secondary = { configured: true, requested_connection_id: 'c2', effective_connection_id: 'c2', unavailable_reason: null };
+  const base = { revision: 'r1', explicit_selection: true, mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [personal, gemini], secondary };
+  assert.equal(secondaryPillVisible(base), true);
+  assert.equal(secondaryPillVisible({ ...base, secondary: undefined }), false);
+  for (const patch of [
+    { configured: false }, { effective_connection_id: null }, { requested_connection_id: null },
+    { requested_connection_id: 'c1' }, { effective_connection_id: 'c1' },
+    { requested_connection_id: 'missing', effective_connection_id: 'missing' },
+  ]) {
+    assert.equal(secondaryPillVisible({ ...base, secondary: { ...secondary, ...patch } }), false);
+  }
+  for (const availability of ['unavailable', 'temporarily_throttled']) {
+    assert.equal(secondaryPillVisible({ ...base, connections: [personal, { ...gemini, availability }] }), false);
+  }
+  assert.equal(secondaryPillVisible({ ...base, connections: [personal] }), false);
+  assert.equal(secondaryPillVisible({ ...base, mode: 'browse' }), false);
+  assert.equal(secondaryPillVisible({ ...base, model_selection_enabled: false }), false);
+  // A deliberately saved same-provider Secondary remains a separate role.
+  assert.equal(secondaryPillVisible({ ...base, secondary: { ...secondary, requested_connection_id: 'c1', effective_connection_id: 'c1' } }), true);
+  assert.equal(secondaryPillVisible(base), true);
 });
 test('singleton preselection is data only; invalid and unauthorized manual IDs rejected', () => {
   const d = { pending_id: 'p', account_label: 'fixture', projects: [{ project_id: 'sample-project', label: 'Sample' }], discovery_status: 'ready', manual_allowed: false };
