@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
@@ -18,24 +18,30 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from sigma import cloud_auth, cloud_research, gemini_connection
-from sigma.inference_adapter import Limits
+from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
 from sigma.projects import ProjectError
-from sigma.provider_accounting import maximum_liability
-from sigma.provider_admission import _units
+from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
+from sigma.provider_admission import AdmissionPolicy, _units
 from sigma.provider_inventory import _gemini_rows_locked
-from sigma.provider_lifecycle import BrowserAuthority, role_fence
+from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority, role_fence
+from sigma.provider_pricing import reviewed_vertex_bounds
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_router import VerifiedSession, _verified, read_selection
 from sigma.provider_vertex_models import VERTEX_MODELS
 from sigma.provider_workspace_operations import (
     WorkspaceJob,
     WorkspaceOperation,
+    complete_workspace,
+    finish_workspace,
     semantic_digest,
     start_workspace,
     verified_workspace,
+    workspace_fence,
 )
 
 if TYPE_CHECKING:
+    import httpx2
+
     from sigma.provider_pmt import PMTSlot
     from sigma.provider_registration import ProviderRegistration
     from sigma.provider_router import SelectedProvider
@@ -467,6 +473,245 @@ async def reserve_model_test(
             model_test_store=store,
             resource_fence=credential_scope_fence,
         )
+
+
+@dataclass(frozen=True)
+class DiagnosticClaim:
+    """Private server authority for a confirmed original diagnostic only."""
+
+    browser: BrowserAuthority
+    selected: SelectedProvider
+    budget: ExecutionBudget
+    consent: ModelTestConsent
+
+
+def _require_test_cost(budget: ExecutionBudget) -> None:
+    if budget.cost_limit is None or not 0 < budget.cost_limit <= MAX_TEST_COST:
+        raise ProjectError("Reviewed model test cost exceeds the execution ceiling.")
+
+
+def validate_diagnostic_claim(
+    policy: AdmissionPolicy,
+    binding: InferenceBinding,
+    wire: WireAdmission | None,
+    job: WorkspaceJob,
+) -> None:
+    """Lock-held final diagnostic guard; generic workspace authority is insufficient."""
+    claim = policy.diagnostic_claim
+    if not isinstance(claim, DiagnosticClaim) or wire is None or wire.binding != binding:
+        raise ProjectError("Diagnostic model dispatch is not enabled.")
+    browser, selected, budget, consent = (
+        claim.browser, claim.selected, claim.budget, claim.consent
+    )
+    _require_test_cost(budget)
+    selection = diagnostic_selection(browser, selected)
+    marker = json.loads(job.marker)
+    op = job.operation
+    expected_scope = semantic_digest(
+        {
+            "workspace": op.workspace_id,
+            "operation_id": op.operation_id,
+            "selection": selection,
+            "budget": budget_commitment(budget),
+            "prompt": PROMPT,
+        }
+    )
+    expected_intent = semantic_digest(
+        {
+            "selection": selection,
+            "budget": budget_commitment(budget),
+            "prompt": PROMPT,
+            "consented": True,
+        }
+    )
+    if (
+        op.kind != "test_model"
+        or op.resource_id != selected.slot
+        or op.operation_id != consent.operation_id
+        or op.input_sha256 != expected_intent
+        or marker.get("model_test") != selection
+        or consent.consented is not True
+        or consent.scope_commitment != expected_scope
+        or consent.budget_commitment != budget_commitment(budget)
+        or consent.browser_generation != browser.generation
+        or policy.session_generation != browser.generation
+        or browser.owner != job.owner
+        or selected.scope.owner != browser.owner
+        or selected.catalog_current is None
+        or not selected.catalog_current()
+        or selected.require_secondary_absent
+        or selected.task is not None
+        or selected.preference_pair != (selected.model, selected.effort)
+        or budget != model_test_budget(selected)
+        or job.budget != budget.auxiliary_budget()
+        or policy.cost_limit != budget.cost_limit
+        or policy.cost_scope != "metered"
+        or policy.call_limit != 1
+        or policy.token_limit != budget.token_limit
+        or policy.cumulative_input_limit is not None
+        or (
+            consent.slot, consent.connection_id, consent.model, consent.effort,
+            consent.mode, consent.transport, consent.funding, consent.region,
+            consent.selection_revision, consent.preference_revision,
+        )
+        != (
+            selected.slot, selected.connection_id, selected.model, selected.effort,
+            selected.reasoning_mode, selected.transport_mode, "google_project",
+            selected.scope.location, selected.selection_revision, selected.preference_revision,
+        )
+        or (
+            binding.owner, binding.project, binding.operation_id, binding.attempt_id,
+            binding.connection_id, binding.family, binding.kind, binding.funding,
+            binding.model, binding.effort, binding.reasoning_mode, binding.location,
+            binding.inference_principal, binding.billing_project, binding.authorization_generation,
+        )
+        != (
+            browser.owner, op.scope_key, op.operation_id, job.attempt_id,
+            selected.connection_id, "vertex", "gemini", "google_project",
+            selected.model, selected.effort, "standard", selected.scope.location,
+            selected.scope.inference_principal, selected.scope.billing_project,
+            selected.scope.authorization_generation,
+        )
+    ):
+        raise ProjectError("Original diagnostic authority changed.")
+    # The reviewed parser rejects duplicate JSON keys and unsupported billable
+    # categories. The diagnostic narrows that contract to one exact text part.
+    bounds = reviewed_vertex_bounds(wire)
+    body = json.loads(wire.body)
+    config = body["generationConfig"]
+    if (
+        set(body) != {"contents", "generationConfig"}
+        or body["contents"] != [{"role": "user", "parts": [{"text": PROMPT}]}]
+        or set(config) - {
+            "maxOutputTokens", "thinkingConfig", "candidateCount",
+            "responseModalities", "responseMimeType",
+        }
+        or config.get("responseMimeType") not in (None, "text/plain")
+        or wire.body_bytes > budget.limits.max_request_bytes
+        or wire.output_limit != budget.limits.output_tokens
+        or bounds.tariff is None
+        or policy.input_bound != bounds.input_tokens
+        or policy.output_bound != bounds.output_tokens
+        or policy.tariff != ordinary_vertex_settlement_tariff(binding, bounds.tariff)
+        or maximum_liability(policy.tariff, policy.input_bound, policy.output_bound)
+        > MAX_TEST_COST
+    ):
+        raise ProjectError("Diagnostic wire or reviewed liability changed.")
+
+
+async def execute_model_test(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    consent: ModelTestConsent,
+    *,
+    transport: httpx2.AsyncBaseTransport | None = None,
+) -> dict:
+    """Internal, unmounted exact-slot execution; no production cost override.
+
+    The optional transport is a server-only injection for network-free tests.
+    The ordinary registered workspace route remains unavailable to diagnostics.
+    """
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    from sigma.inference_vertex import dispatch_vertex
+    from sigma.provider_inventory import reviewed_vertex_capability
+    from sigma.provider_resolver import AttemptRequest, binding_for, reviewed_policy
+
+    selected = await _explicit_selection(registration, browser, consent.slot)
+    budget = model_test_budget(selected)
+    _require_test_cost(budget)
+    if not registration._bounded_vertex_admission:
+        raise ProjectError("Reviewed model test live-grant authority unavailable.")
+    job = await reserve_model_test(registration, browser, consent)
+    if isinstance(job, dict):
+        return job
+    try:
+        # The reservation has already checked the vault. The actual Gemini
+        # authority holds its own fresh dispatch fence; do not re-enter it
+        # through the saved workspace resource fence during the claim.
+        claim_job = replace(job, resource_fence=nullcontext)
+        request = AttemptRequest(
+            job.operation.scope_key,
+            job.operation.scope_key,
+            job.job_id,
+            job.operation.operation_id,
+            budget.call_limit,
+            budget.token_limit,
+            budget.cost_limit,
+            budget.cost_scope,
+            attempt_id=job.attempt_id,
+            workspace_job=claim_job,
+            slot=consent.slot,
+        )
+        binding = binding_for(browser, selected, request)
+        diagnostic = DiagnosticClaim(browser, selected, budget, consent)
+
+        def policy(wire, principal, prepared):
+            result = reviewed_policy(browser, request, wire, principal, vertex_evidence=prepared)
+            return replace(
+                result,
+                project_relpath=job.operation.scope_key,
+                job_kind="workspace",
+                workspace_job=claim_job,
+                diagnostic_claim=diagnostic,
+            )
+
+        @contextmanager
+        def selection_fence(_service, _live):
+            try:
+                with selected.dispatch_fence(registration.store, browser.owner):
+                    if selected.catalog_current is None or not selected.catalog_current():
+                        raise ProjectError("Diagnostic model catalog changed.")
+                    yield
+            except ValueError as exc:
+                raise ProjectError("Diagnostic model selection changed.") from exc
+
+        authority = GeminiAttemptAuthority(
+            browser,
+            policy,
+            entitlement_source=None,
+            bounded_vertex_admission=True,
+            project_fence=lambda: workspace_fence(browser, claim_job),
+            selection_fence=selection_fence,
+        )
+        observations = []
+        try:
+            answer = await dispatch_vertex(
+                binding,
+                capability=reviewed_vertex_capability(binding),
+                messages=[ModelRequest(parts=[UserPromptPart(PROMPT)])],
+                schema=None,
+                limits=budget.limits,
+                authority=authority,
+                transport=transport,
+                on_observation=observations.append,
+            )
+            status = "model_responded" if answer.strip() == "OK" else "response_not_accepted"
+        except IncompleteInference:
+            status = "incomplete"
+        if len(observations) != 1 or observations[0].receipt.http_status != 200:
+            raise ProjectError("Original model test response unavailable.")
+        observation = observations[0]
+        if (
+            observation.binding != binding
+            or observation.receipt.state != "terminal"
+            or observation.terminal_reason != ("MAX_TOKENS" if status == "incomplete" else "STOP")
+        ):
+            raise ProjectError("Original model test response unavailable.")
+        return complete_workspace(
+            browser,
+            job,
+            lambda: {
+                "status": status,
+                "slot": consent.slot,
+                "http_status": 200,
+                "physical_receipt_verified": True,
+                "execution_available": False,
+            },
+            observation,
+        )
+    finally:
+        finish_workspace(job)
 
 
 def model_test_router(registration: ProviderRegistration) -> APIRouter:
