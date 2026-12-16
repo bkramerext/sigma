@@ -36,6 +36,7 @@ from sigma.provider_admission import (
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 
 if TYPE_CHECKING:
+    from sigma.inference_adapter import WireAdmission
     from sigma.provider_admission import AdmissionPolicy
     from sigma.provider_registration import ExecutionBudget
     from sigma.provider_router import SelectedProvider
@@ -418,18 +419,23 @@ def workspace_fence(browser: BrowserAuthority, job: WorkspaceJob) -> Iterator[No
         yield
 
 
-def check_workspace_claim(db, policy: AdmissionPolicy, binding: InferenceBinding) -> None:
+def check_workspace_claim(
+    db, policy: AdmissionPolicy, binding: InferenceBinding, *, wire: WireAdmission | None = None
+) -> None:
     job = policy.workspace_job
     scoped = is_workspace_scope(binding.project)
     if job is None:
-        if scoped or policy.job_kind == "workspace":
+        if scoped or policy.job_kind == "workspace" or policy.diagnostic_claim is not None:
             raise ProjectError("Workspace claim requires exact registered authority.")
         return
     op = job.operation
     if op.kind == "test_model":
-        # Phase A reserves an immutable intent only. No general chat or
-        # workspace adapter may turn it into a physical claim.
-        raise ProjectError("Diagnostic model dispatch is not enabled.")
+        from sigma.provider_model_test import validate_diagnostic_claim
+
+        validate_diagnostic_claim(policy, binding, wire, job)
+        _require_no_native_claim(db, op)
+    elif policy.diagnostic_claim is not None:
+        raise ProjectError("Diagnostic authority cannot claim another operation.")
     if (
         not scoped
         or policy.job_kind != "workspace"

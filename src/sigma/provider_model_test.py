@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
@@ -18,24 +18,39 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from sigma import cloud_auth, cloud_research, gemini_connection
-from sigma.inference_adapter import Limits
+from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
 from sigma.projects import ProjectError
-from sigma.provider_accounting import maximum_liability
-from sigma.provider_admission import _units
+from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
+from sigma.provider_admission import (
+    AdmissionPolicy,
+    _binding_json,
+    _digest,
+    _read_tariff,
+    _receipt_digest,
+    _receipt_from_row,
+    _units,
+)
 from sigma.provider_inventory import _gemini_rows_locked
-from sigma.provider_lifecycle import BrowserAuthority, role_fence
+from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority, role_fence
+from sigma.provider_pricing import reviewed_vertex_bounds
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_router import VerifiedSession, _verified, read_selection
 from sigma.provider_vertex_models import VERTEX_MODELS
 from sigma.provider_workspace_operations import (
     WorkspaceJob,
     WorkspaceOperation,
+    _settlement,
+    complete_workspace,
+    finish_workspace,
     semantic_digest,
     start_workspace,
     verified_workspace,
+    workspace_fence,
 )
 
 if TYPE_CHECKING:
+    import httpx2
+
     from sigma.provider_pmt import PMTSlot
     from sigma.provider_registration import ProviderRegistration
     from sigma.provider_router import SelectedProvider
@@ -231,11 +246,7 @@ async def model_test_preview(
 
 
 def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
-    """Read only a dormant original diagnostic intent; never consult selection.
-
-    Physical receipt projection is deliberately unavailable until physical
-    diagnostic dispatch is reviewed. Unexpected physical rows fail closed.
-    """
+    """Read only original diagnostic intent and receipt; never consult selection."""
     workspace = verified_workspace(browser)
     unavailable = ProjectError("Original model test unavailable or access denied.")
     try:
@@ -276,7 +287,6 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     or selection["funding"] != "google_project"
                     or selection["version"] not in (1, 2)
                     or row["call_limit"] != 1
-                    or row["result"] is not None
                     or job is None
                     or tuple(job)[:6]
                     != (
@@ -289,19 +299,6 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     )
                 ):
                     raise unavailable
-                if db.execute(
-                    "SELECT 1 FROM calls WHERE session_id=? OR call_id=?",
-                    (row["job_id"], row["attempt_id"]),
-                ).fetchone():
-                    raise unavailable
-                if (
-                    "provider_attempts_v1" in tables
-                    and db.execute(
-                        "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? OR attempt_id=?",
-                        (row["job_id"], row["attempt_id"]),
-                    ).fetchone()
-                ):
-                    raise unavailable
                 if (
                     "native_workspace_claims_v1" in tables
                     and db.execute(
@@ -310,13 +307,7 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     ).fetchone()
                 ):
                     raise unavailable
-                return {
-                    "status": "dispatch_disabled",
-                    "slot": operation.resource_id,
-                    "http_status": None,
-                    "physical_receipt_verified": False,
-                    "execution_available": False,
-                }
+                return _original_status(db, tables, row, operation, marker)
     except (
         sqlite3.Error,
         cloud_research.CloudResearchUnavailable,
@@ -327,6 +318,231 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
         AttributeError,
     ) as exc:
         raise unavailable from exc
+
+
+def _original_status(db, tables, row, operation, marker):
+    """Project the uniquely joined original receipt without schema writes or refresh."""
+    unavailable = ProjectError("Original model test unavailable or access denied.")
+    result = {
+        "status": "dispatch_disabled",
+        "slot": operation.resource_id,
+        "http_status": None,
+        "physical_receipt_verified": False,
+        "execution_available": False,
+    }
+    calls = db.execute(
+        "SELECT call_id,workspace_id,session_id,status FROM calls "
+        "WHERE session_id=? OR call_id=? LIMIT 2",
+        (row["job_id"], row["attempt_id"]),
+    ).fetchall()
+    attempts = (
+        db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE job_id=? OR attempt_id=? LIMIT 2",
+            (row["job_id"], row["attempt_id"]),
+        ).fetchall()
+        if "provider_attempts_v1" in tables
+        else []
+    )
+    if not calls and not attempts and row["result"] is None:
+        return result
+    if (
+        len(calls) != 1
+        or len(attempts) != 1
+        or not {
+            "provider_binding_evidence_v1",
+            "provider_receipt_evidence_v1",
+            "provider_job_caps_v1",
+        }
+        <= tables
+    ):
+        raise unavailable
+    attempt = attempts[0]
+    if (
+        tuple(calls[0])[:3] != (row["attempt_id"], operation.workspace_id, row["job_id"])
+        or (
+            attempt["attempt_id"],
+            attempt["workspace_id"],
+            attempt["job_id"],
+            attempt["operation_id"],
+            attempt["family"],
+            attempt["kind"],
+            attempt["funding"],
+        )
+        != (
+            row["attempt_id"],
+            operation.workspace_id,
+            row["job_id"],
+            operation.operation_id,
+            "vertex",
+            "gemini",
+            "google_project",
+        )
+        or not attempt["claim_id"]
+    ):
+        raise unavailable
+    evidence = db.execute(
+        "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+        (row["attempt_id"],),
+    ).fetchone()
+    cap = db.execute(
+        "SELECT call_limit,token_limit,cost_scope,cost_limit_units FROM provider_job_caps_v1 "
+        "WHERE job_id=? AND workspace_id=?",
+        (row["job_id"], operation.workspace_id),
+    ).fetchone()
+    selection = marker["model_test"]
+    if (
+        evidence is None
+        or selection["version"] != 2
+        or evidence["session_generation"] != selection["session_generation"]
+        or cap is None
+        or tuple(cap)
+        != (row["call_limit"], row["token_limit"], row["cost_scope"], row["cost_limit_units"])
+    ):
+        raise unavailable
+    binding = InferenceBinding(**json.loads(evidence["binding_json"]))
+    if (
+        _binding_json(binding) != evidence["binding_json"]
+        or _digest(binding) != attempt["binding_digest"]
+        or (
+            binding.owner,
+            binding.project,
+            binding.operation_id,
+            binding.attempt_id,
+            binding.connection_id,
+            binding.family,
+            binding.kind,
+            binding.funding,
+            binding.model,
+            binding.effort,
+            binding.reasoning_mode,
+            binding.location,
+            binding.inference_principal,
+            binding.billing_project,
+            binding.authorization_generation,
+        )
+        != (
+            row["owner"],
+            operation.scope_key,
+            operation.operation_id,
+            row["attempt_id"],
+            selection["connection_id"],
+            "vertex",
+            "gemini",
+            selection["funding"],
+            selection["model"],
+            selection["effort"],
+            selection["mode"],
+            selection["region"],
+            selection["inference_principal"],
+            selection["billing_project"],
+            selection["authorization_generation"],
+        )
+        or (attempt["model"], attempt["effort"]) != (binding.model, binding.effort)
+        or selection["owner"] != row["owner"]
+        or selection["transport"] != "gemini"
+    ):
+        raise unavailable
+    tariff = _read_tariff(attempt["tariff"])
+    if (
+        not isinstance(attempt["wire_sha"], str)
+        or len(attempt["wire_sha"]) != 64
+        or any(c not in "0123456789abcdef" for c in attempt["wire_sha"])
+        or not 0 < attempt["wire_bytes"] <= attempt["input_bound"]
+        or attempt["input_bound"] + attempt["output_bound"] > row["token_limit"]
+        or tariff is None
+        or attempt["held_units"]
+        != _units(maximum_liability(tariff, attempt["input_bound"], attempt["output_bound"]))
+        or row["cost_scope"] != "metered"
+        or row["call_limit"] != 1
+        or attempt["output_bound"] != LIMITS.output_tokens
+        or attempt["wire_bytes"] > LIMITS.max_request_bytes
+        or attempt["input_bound"] + attempt["output_bound"] != row["token_limit"]
+        or not 0 < attempt["held_units"] <= row["cost_limit_units"] <= _units(MAX_TEST_COST)
+    ):
+        raise unavailable
+    if attempt["conflict"]:
+        return {**result, "status": "receipt_conflict"}
+    receipts = db.execute(
+        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? LIMIT 17",
+        (row["attempt_id"],),
+    ).fetchall()
+    if len(receipts) > 16:
+        raise unavailable
+    statuses = set()
+    canonical = None
+    for evidence_row in receipts:
+        receipt = _receipt_from_row(evidence_row)
+        if _receipt_digest(receipt) != evidence_row["digest"]:
+            raise unavailable
+        if receipt.http_status is not None:
+            statuses.add(receipt.http_status)
+        if evidence_row["digest"] == attempt["receipt_digest"]:
+            canonical = receipt
+    if len(statuses) > 1:
+        raise unavailable
+    http = next(iter(statuses)) if statuses else None
+    if http not in (200, 403, 404, 429):
+        http = None
+    if attempt["state"] == "settled":
+        _settlement(db, row, operation, row["owner"])
+        if row["result"] is None:
+            # A billing receipt alone does not attest to accepted output.
+            return {**result, "status": "response_not_verified", "http_status": http}
+        saved = json.loads(row["result"])
+        if (
+            not isinstance(saved, dict)
+            or set(saved) != {"proof"}
+            or semantic_digest(saved) != row["result_sha"]
+            or not isinstance(saved["proof"], dict)
+            or canonical is None
+            or canonical.state != "terminal"
+            or canonical.http_status != 200
+            or canonical.usage.invalid
+        ):
+            raise unavailable
+        proof = saved["proof"]
+        reason, exact_ok = proof.get("terminal_reason"), proof.get("exact_ok")
+        if (
+            type(exact_ok) is not bool
+            or reason not in ("STOP", "MAX_TOKENS")
+            or (reason == "MAX_TOKENS" and exact_ok)
+            or proof
+            != {
+                "version": 1,
+                "claim_id": attempt["claim_id"],
+                "wire_sha": attempt["wire_sha"],
+                "wire_bytes": attempt["wire_bytes"],
+                "binding_digest": attempt["binding_digest"],
+                "receipt_digest": attempt["receipt_digest"],
+                "terminal_reason": reason,
+                "exact_ok": exact_ok,
+            }
+        ):
+            raise unavailable
+        return {
+            **result,
+            "status": (
+                "incomplete"
+                if reason == "MAX_TOKENS"
+                else "model_responded"
+                if exact_ok
+                else "response_not_accepted"
+            ),
+            "http_status": 200,
+            "physical_receipt_verified": True,
+        }
+    if (
+        attempt["state"] not in ("intent", "unknown")
+        or row["result"] is not None
+        or attempt["charged_units"] is not None
+        or attempt["receipt_digest"] is not None
+        or attempt["observed_input"] is not None
+        or attempt["observed_output"] is not None
+        or attempt["token_hold"] != attempt["input_bound"] + attempt["output_bound"]
+        or calls[0]["status"] != ("reserved" if attempt["state"] == "intent" else "unknown")
+    ):
+        raise unavailable
+    return {**result, "status": "unknown_held", "http_status": http}
 
 
 def _operation(
@@ -467,6 +683,297 @@ async def reserve_model_test(
             model_test_store=store,
             resource_fence=credential_scope_fence,
         )
+
+
+@dataclass(frozen=True)
+class DiagnosticClaim:
+    """Private server authority for a confirmed original diagnostic only."""
+
+    browser: BrowserAuthority
+    selected: SelectedProvider
+    budget: ExecutionBudget
+    consent: ModelTestConsent
+
+
+def _require_test_cost(budget: ExecutionBudget) -> None:
+    if budget.cost_limit is None or not 0 < budget.cost_limit <= MAX_TEST_COST:
+        raise ProjectError("Reviewed model test cost exceeds the execution ceiling.")
+
+
+def validate_diagnostic_claim(
+    policy: AdmissionPolicy,
+    binding: InferenceBinding,
+    wire: WireAdmission | None,
+    job: WorkspaceJob,
+) -> None:
+    """Lock-held final diagnostic guard; generic workspace authority is insufficient."""
+    claim = policy.diagnostic_claim
+    if not isinstance(claim, DiagnosticClaim) or wire is None or wire.binding != binding:
+        raise ProjectError("Diagnostic model dispatch is not enabled.")
+    browser, selected, budget, consent = (
+        claim.browser,
+        claim.selected,
+        claim.budget,
+        claim.consent,
+    )
+    _require_test_cost(budget)
+    selection = diagnostic_selection(browser, selected)
+    marker = json.loads(job.marker)
+    op = job.operation
+    expected_scope = semantic_digest(
+        {
+            "workspace": op.workspace_id,
+            "operation_id": op.operation_id,
+            "selection": selection,
+            "budget": budget_commitment(budget),
+            "prompt": PROMPT,
+        }
+    )
+    expected_intent = semantic_digest(
+        {
+            "selection": selection,
+            "budget": budget_commitment(budget),
+            "prompt": PROMPT,
+            "consented": True,
+        }
+    )
+    if (
+        op.kind != "test_model"
+        or op.resource_id != selected.slot
+        or op.operation_id != consent.operation_id
+        or op.input_sha256 != expected_intent
+        or marker.get("model_test") != selection
+        or consent.consented is not True
+        or consent.scope_commitment != expected_scope
+        or consent.budget_commitment != budget_commitment(budget)
+        or consent.browser_generation != browser.generation
+        or policy.session_generation != browser.generation
+        or browser.owner != job.owner
+        or selected.scope.owner != browser.owner
+        or selected.catalog_current is None
+        or not selected.catalog_current()
+        or selected.require_secondary_absent
+        or selected.task is not None
+        or selected.preference_pair != (selected.model, selected.effort)
+        or budget != model_test_budget(selected)
+        or job.budget != budget.auxiliary_budget()
+        or policy.cost_limit != budget.cost_limit
+        or policy.cost_scope != "metered"
+        or policy.call_limit != 1
+        or policy.token_limit != budget.token_limit
+        or policy.cumulative_input_limit is not None
+        or (
+            consent.slot,
+            consent.connection_id,
+            consent.model,
+            consent.effort,
+            consent.mode,
+            consent.transport,
+            consent.funding,
+            consent.region,
+            consent.selection_revision,
+            consent.preference_revision,
+        )
+        != (
+            selected.slot,
+            selected.connection_id,
+            selected.model,
+            selected.effort,
+            selected.reasoning_mode,
+            selected.transport_mode,
+            "google_project",
+            selected.scope.location,
+            selected.selection_revision,
+            selected.preference_revision,
+        )
+        or (
+            binding.owner,
+            binding.project,
+            binding.operation_id,
+            binding.attempt_id,
+            binding.connection_id,
+            binding.family,
+            binding.kind,
+            binding.funding,
+            binding.model,
+            binding.effort,
+            binding.reasoning_mode,
+            binding.location,
+            binding.inference_principal,
+            binding.billing_project,
+            binding.authorization_generation,
+        )
+        != (
+            browser.owner,
+            op.scope_key,
+            op.operation_id,
+            job.attempt_id,
+            selected.connection_id,
+            "vertex",
+            "gemini",
+            "google_project",
+            selected.model,
+            selected.effort,
+            "standard",
+            selected.scope.location,
+            selected.scope.inference_principal,
+            selected.scope.billing_project,
+            selected.scope.authorization_generation,
+        )
+    ):
+        raise ProjectError("Original diagnostic authority changed.")
+    # The reviewed parser rejects duplicate JSON keys and unsupported billable
+    # categories. The diagnostic narrows that contract to one exact text part.
+    bounds = reviewed_vertex_bounds(wire)
+    body = json.loads(wire.body)
+    config = body["generationConfig"]
+    if (
+        set(body) != {"contents", "generationConfig"}
+        or body["contents"] != [{"role": "user", "parts": [{"text": PROMPT}]}]
+        or set(config)
+        - {
+            "maxOutputTokens",
+            "thinkingConfig",
+            "candidateCount",
+            "responseModalities",
+            "responseMimeType",
+        }
+        or config.get("responseMimeType") not in (None, "text/plain")
+        or wire.body_bytes > budget.limits.max_request_bytes
+        or wire.output_limit != budget.limits.output_tokens
+        or bounds.tariff is None
+        or policy.input_bound != bounds.input_tokens
+        or policy.output_bound != bounds.output_tokens
+        or policy.tariff != ordinary_vertex_settlement_tariff(binding, bounds.tariff)
+        or maximum_liability(policy.tariff, policy.input_bound, policy.output_bound) > MAX_TEST_COST
+    ):
+        raise ProjectError("Diagnostic wire or reviewed liability changed.")
+
+
+async def execute_model_test(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    consent: ModelTestConsent,
+    *,
+    transport: httpx2.AsyncBaseTransport | None = None,
+) -> dict:
+    """Internal, unmounted exact-slot execution; no production cost override.
+
+    The optional transport is a server-only injection for network-free tests.
+    The ordinary registered workspace route remains unavailable to diagnostics.
+    """
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    from sigma.inference_vertex import dispatch_vertex
+    from sigma.provider_inventory import reviewed_vertex_capability
+    from sigma.provider_resolver import AttemptRequest, binding_for, reviewed_policy
+
+    selected = await _explicit_selection(registration, browser, consent.slot)
+    budget = model_test_budget(selected)
+    _require_test_cost(budget)
+    if not registration._bounded_vertex_admission:
+        raise ProjectError("Reviewed model test live-grant authority unavailable.")
+    job = await reserve_model_test(registration, browser, consent)
+    if isinstance(job, dict):
+        # The workspace replay result contains private proof, not a public DTO.
+        return model_test_status(browser, consent.operation_id)
+    try:
+        # The reservation has already checked the vault. The actual Gemini
+        # authority holds its own fresh dispatch fence; do not re-enter it
+        # through the saved workspace resource fence during the claim.
+        claim_job = replace(job, resource_fence=nullcontext)
+        request = AttemptRequest(
+            job.operation.scope_key,
+            job.operation.scope_key,
+            job.job_id,
+            job.operation.operation_id,
+            budget.call_limit,
+            budget.token_limit,
+            budget.cost_limit,
+            budget.cost_scope,
+            attempt_id=job.attempt_id,
+            workspace_job=claim_job,
+            slot=consent.slot,
+        )
+        binding = binding_for(browser, selected, request)
+        diagnostic = DiagnosticClaim(browser, selected, budget, consent)
+
+        def policy(wire, principal, prepared):
+            result = reviewed_policy(browser, request, wire, principal, vertex_evidence=prepared)
+            return replace(
+                result,
+                project_relpath=job.operation.scope_key,
+                job_kind="workspace",
+                workspace_job=claim_job,
+                diagnostic_claim=diagnostic,
+            )
+
+        @contextmanager
+        def selection_fence(_service, _live):
+            try:
+                with selected.dispatch_fence(registration.store, browser.owner):
+                    if selected.catalog_current is None or not selected.catalog_current():
+                        raise ProjectError("Diagnostic model catalog changed.")
+                    yield
+            except ValueError as exc:
+                raise ProjectError("Diagnostic model selection changed.") from exc
+
+        authority = GeminiAttemptAuthority(
+            browser,
+            policy,
+            entitlement_source=None,
+            bounded_vertex_admission=True,
+            project_fence=lambda: workspace_fence(browser, claim_job),
+            selection_fence=selection_fence,
+        )
+        observations = []
+        try:
+            answer = await dispatch_vertex(
+                binding,
+                capability=reviewed_vertex_capability(binding),
+                messages=[ModelRequest(parts=[UserPromptPart(PROMPT)])],
+                schema=None,
+                limits=budget.limits,
+                authority=authority,
+                transport=transport,
+                on_observation=observations.append,
+            )
+            status = "model_responded" if answer == "OK" else "response_not_accepted"
+        except IncompleteInference:
+            status = "incomplete"
+        if len(observations) != 1 or observations[0].receipt.http_status != 200:
+            raise ProjectError("Original model test response unavailable.")
+        observation = observations[0]
+        if (
+            observation.binding != binding
+            or observation.receipt.state != "terminal"
+            or observation.terminal_reason != ("MAX_TOKENS" if status == "incomplete" else "STOP")
+        ):
+            raise ProjectError("Original model test response unavailable.")
+        complete_workspace(
+            browser,
+            claim_job,
+            lambda: {
+                "proof": {
+                    "version": 1,
+                    "claim_id": observation.claim_id,
+                    "wire_sha": observation.request_sha256,
+                    "wire_bytes": observation.request_bytes,
+                    "binding_digest": _digest(observation.binding),
+                    "receipt_digest": _receipt_digest(observation.receipt),
+                    "terminal_reason": observation.terminal_reason,
+                    "exact_ok": status == "model_responded",
+                }
+            },
+            observation,
+        )
+        return model_test_status(browser, consent.operation_id)
+    except Exception:  # noqa: BLE001 - Never return raw provider exceptions.
+        # Read-only original status distinguishes a committed unknown hold
+        # from a pre-claim rejection. The winning operation is never replayed.
+        return model_test_status(browser, consent.operation_id)
+    finally:
+        finish_workspace(job)
 
 
 def model_test_router(registration: ProviderRegistration) -> APIRouter:
