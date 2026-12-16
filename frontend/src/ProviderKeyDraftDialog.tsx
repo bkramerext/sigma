@@ -42,16 +42,16 @@ export function ProviderKeyDraftDialog({projection, flow, onAction, onRetry, onD
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div>
       <div className="settings-hint" aria-label="Billing and connection status">
         <div>OpenAI API</div>
-        <div role="status">{projection.credentialConfigured && sameView ? 'Key staged' : 'Not connected'}</div>
+        <div role="status">{projection.credentialConfigured && sameView ? 'Key staged' : 'Draft inactive'}</div>
       </div>
       <DialogDismissButton label="Close model provider" onClick={onClose}/>
     </div>
     <div className="settings-tabs" role="tablist" aria-label="Model configuration">
       {(['primary', 'secondary'] as const).map(slot => <button key={slot} type="button"
-        role="tab" aria-selected={projection.view.slot === slot}
-        disabled={projection.view.slot !== slot}>{slot === 'primary' ? 'Primary' : 'Secondary'}</button>)}
+        role="tab" id={heading + '-' + slot} aria-controls={heading + '-slot'} aria-selected={projection.view.slot === slot}
+        disabled>{slot === 'primary' ? 'Primary' : 'Secondary'}</button>)}
     </div>
-    <div className="settings-body model-provider-fields">
+    <div className="settings-body model-provider-fields" role="tabpanel" id={heading + '-slot'} aria-labelledby={heading + '-' + projection.view.slot}>
       <div ref={outcome}>
         {!sameView ? <p className="settings-hint" role="status">Refreshing draft status…</p>
           : flow.error ? <div className="request-toast model-provider-error-toast" data-kind="error" role="alert">
