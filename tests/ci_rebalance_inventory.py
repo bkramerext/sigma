@@ -244,9 +244,7 @@ def check_ci_rebalance_inventory() -> None:
                 "          # Real direct-key method/slot and credential-generation UI acceptance.\n"
                 "          uv run --with playwright python browser_checks/direct_key_settings_1576.py\n"
             )
-            after_key = (
-                "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n"
-            )
+            after_key = "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n"
             serial = _replace_once(
                 serial, before_key + key_fixture + after_key, before_key + after_key
             )
