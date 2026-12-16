@@ -325,6 +325,8 @@ def start_workspace(
         if model_test_store is not None:
             try:
                 stack.enter_context(selected.dispatch_fence(model_test_store, browser.owner))
+                if selected.catalog_current is None or not selected.catalog_current():
+                    raise ProjectError("Diagnostic model catalog changed.")
             except ValueError as exc:
                 raise ProjectError("Diagnostic model selection changed.") from exc
         locked_job_quota(live, browser.owner, funding)
