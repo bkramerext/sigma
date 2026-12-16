@@ -92,8 +92,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         )
         with cloud_research._transaction() as db:
             db.execute(
-                "UPDATE admitted_research_jobs_v1 SET owner='wrong-owner' "
-                "WHERE session_id=?",
+                "UPDATE admitted_research_jobs_v1 SET owner='wrong-owner' WHERE session_id=?",
                 (run_id,),
             )
         try:
@@ -108,8 +107,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         finally:
             with cloud_research._transaction() as db:
                 db.execute(
-                    "UPDATE admitted_research_jobs_v1 SET owner=? "
-                    "WHERE session_id=?",
+                    "UPDATE admitted_research_jobs_v1 SET owner=? WHERE session_id=?",
                     (owner, run_id),
                 )
         with cloud_research._transaction() as db:
@@ -130,15 +128,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         finally:
             with cloud_research._transaction() as db:
                 db.execute(
-                    "UPDATE admitted_research_jobs_v1 SET project_id=? "
-                    "WHERE session_id=?",
+                    "UPDATE admitted_research_jobs_v1 SET project_id=? WHERE session_id=?",
                     (project_id, run_id),
                 )
         # A preserved total does not authenticate individual bounds.
         with cloud_research._transaction() as db:
             db.execute(
-                "UPDATE provider_attempts_v1 SET input_bound=-1,"
-                "output_bound=? WHERE attempt_id=?",
+                "UPDATE provider_attempts_v1 SET input_bound=-1,output_bound=? WHERE attempt_id=?",
                 (physical["token_hold"] + 1, entry["attempt_id"]),
             )
         try:
@@ -207,16 +203,14 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     "provider_job_input_policy_v1",
                 ):
                     saved = db.execute(
-                        f"SELECT input_limit FROM {table} "
-                        "WHERE workspace_id=? AND job_id=?",
+                        f"SELECT input_limit FROM {table} WHERE workspace_id=? AND job_id=?",
                         identity,
                     ).fetchone()
                     self.assertEqual(saved[0], small_cap)
         finally:
             with cloud_research._transaction() as db:
                 db.execute(
-                    "DELETE FROM provider_job_input_caps_v1 "
-                    "WHERE workspace_id=? AND job_id=?",
+                    "DELETE FROM provider_job_input_caps_v1 WHERE workspace_id=? AND job_id=?",
                     identity,
                 )
                 db.execute(
