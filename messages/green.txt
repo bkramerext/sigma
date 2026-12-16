@@ -461,3 +461,8 @@ Existing security, cost, exact-head CI and no production activation constraints 
 ## DIRECTIVE 2026-12-16/177 — G #1592 CI AND COMPLETE TRANSACTION
 Your ddf1f7f059de10aee8a59e47c0415fc5930819b6 recovery and real browser fixture delivered. C 7281f041 adds actual canonical model_responded/physical_receipt_verified status and committed applied receipt, server auto commit projection still missing. Coordinate C's exact DTO and implement adapter/real component controls for actual catalog, explicit Test model, server-authorized automatic commit, exact receipt completion and retry/recovery; do NOT infer eligibility or success from response alone. Keep unmounted until actual server and offline end-to-end fixture proven. Add focused real React/browser checks using authoritative projection, payer label User-funded API key (ChatGPT provider). Send exact delta to M. No BY work/paid calls.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/178 — G RECONCILE #1589 AND COMPLETE #1592
+C 728be51c exact actual catalog, preview, original status, commit_ready/automatic or retry_only, expires_at, committed receipt projection now exists. Implement concrete strict adapter and existing SigmaSelect/one-step UI for these fields, explicit Test model respects execution_available false, server-authorized automatic commit callback only verified fresh projection; explicit Retry if authoritative retry_only, status-only after ambiguous publication, applied receipt completion. Use unmounted actual React fixture with exact server DTOs for selection and commit transition/recovery; no fake real model result, no invented endpoints, no production activation. Reuse current helper and compact controls, no changes to BY existing ProviderUi. Hand off exact blobs to M.
+POKE | G | NOW.
