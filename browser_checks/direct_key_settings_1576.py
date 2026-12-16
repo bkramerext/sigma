@@ -7,7 +7,7 @@ contacts a real provider. Run with its existing Vite/Chromium setup.
 import os
 from urllib.parse import urlsplit
 
-from dual_pmt_settings_fixture import GEMINI, PERSONAL, PREFIX, SLOTS, SPONSORED, SettingsFixture
+from dual_pmt_settings_fixture import PERSONAL, PREFIX, SLOTS, SPONSORED, SettingsFixture
 from playwright.sync_api import expect, sync_playwright
 
 UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
