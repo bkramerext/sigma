@@ -601,7 +601,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const master = inventory.model_selection_enabled !== false && inventory.mode !== 'browse';
   const initial = dialogInitialConnection(inventory, slot);
   const requested = slot === 'secondary' ? inventory.secondary?.requested_connection_id : inventory.requested_connection_id;
-  const [catalogs, setCatalogs] = useState<Partial<Record<PMTSlot, Catalog>>>({});
+  const [catalogs, setCatalogs] = useState<Partial<Record<PMTSlot, {catalog: Catalog; keyRevision?: string | null}>>>({});
   const [catalogError, setCatalogError] = useState('');
   const [catalogReload, setCatalogReload] = useState(0);
   const [costPending, setCostPending] = useState<{ model: Model; thinking: string } | null>(null);
@@ -647,31 +647,39 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const writable = signedIn && currentRevision && !stale && !unresolved && (slot === 'primary' || master);
   const primaryId = inventory.effective_connection_id;
   const secondaryId = inventory.secondary?.effective_connection_id ?? null;
+  const keyRevisionFor = (identifier: string | null) => inventory.connections.some(
+    c => c.connection_id === identifier && c.connection_method === 'api_key'
+  ) ? inventory.api_key_revision : undefined;
+  const primaryKeyRevision = keyRevisionFor(primaryId);
+  const secondaryKeyRevision = keyRevisionFor(secondaryId);
   // A background catalog response belongs only to this inventory revision,
   // connection and slot. Never reuse a Primary preference for Secondary.
   useEffect(() => {
     // Keep existing dropdowns mounted while the SAME connection refreshes.
     // Clear only slots whose effective connection identity actually changed.
     setCatalogs(old => {
-      const primary = old.primary?.connection_id === primaryId ? old.primary : undefined;
-      const secondary = old.secondary?.connection_id === secondaryId ? old.secondary : undefined;
+      const primary = old.primary?.catalog.connection_id === primaryId && old.primary?.keyRevision === primaryKeyRevision ? old.primary : undefined;
+      const secondary = old.secondary?.catalog.connection_id === secondaryId && old.secondary?.keyRevision === secondaryKeyRevision ? old.secondary : undefined;
       if (primary === old.primary && secondary === old.secondary) return old;
       return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
     });
     setCatalogError(''); setCostPending(null);
     if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
-    for (const [target, identifier] of [['primary', primaryId], ['secondary', secondaryId]] as const) {
+    for (const [target, identifier, keyRevision] of [['primary', primaryId, primaryKeyRevision], ['secondary', secondaryId, secondaryKeyRevision]] as const) {
       if (!identifier || (target === 'secondary' && !dual)) continue;
       void transport.catalog(identifier, controller.signal, target).then(next => {
-        if (!controller.signal.aborted && next.connection_id === identifier) setCatalogs(old => ({ ...old, [target]: next }));
+        if (!controller.signal.aborted && next.connection_id === identifier) setCatalogs(old => ({ ...old, [target]: {catalog: next, keyRevision} }));
       }).catch(() => { if (!controller.signal.aborted) setCatalogError('Model catalog unavailable.'); });
     }
     return () => controller.abort();
-  }, [dual, signedIn, master, stale, currentRevision, primaryId, secondaryId, inventory.revision, inventory.api_key_revision, transport, catalogReload]);
+  }, [dual, signedIn, master, stale, currentRevision, primaryId, secondaryId, inventory.revision, primaryKeyRevision, secondaryKeyRevision, transport, catalogReload]);
   const catalog = catalogs[slot];
   const savedConnectionId = slot === 'primary' ? primaryId : secondaryId;
-  const activeCatalog = catalog?.connection_id === savedConnectionId ? catalog : undefined;
+  const committedDraft = !!savedConnectionId && existing?.connection_id === savedConnectionId;
+  const selectedKeyRevision = slot === 'primary' ? primaryKeyRevision : secondaryKeyRevision;
+  const activeCatalog = currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
+    && catalog.keyRevision === selectedKeyRevision ? catalog.catalog : undefined;
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const savedMode = activeCatalog?.selected_mode_id;
   const modeChoices = availableModes(currentModel);
@@ -939,7 +947,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (changed) { setCatalogReload(value => value + 1); showSlot(slot); }
   }
   async function savePair(model: Model, thinking: string, mode: ReasoningMode | undefined = savedMode) {
-    if (!writable || locked || changing || authorizing || !!catalogError || !activeCatalog || !savedConnectionId
+    if (!writable || locked || changing || authorizing || !!catalogError || !committedDraft || !activeCatalog || !savedConnectionId
       || !eligibleModels(activeCatalog).includes(model) || !model.efforts.some(e => e.id === thinking)
       || !modeCompatible(model, mode)) return;
     if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking && savedMode === mode) return;
@@ -954,7 +962,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (saved && committedCatalog) {
       // Patch the existing controls in place, then revalidate in the background.
       const next = committedCatalog as Catalog;
-      setCatalogs(old => ({ ...old, [slot]: next }));
+      setCatalogs(old => ({ ...old, [slot]: {catalog: next, keyRevision: selectedKeyRevision} }));
       setCatalogReload(value => value + 1);
     }
   }
@@ -998,7 +1006,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {signedIn && enabled && kind === 'chatgpt' && directKeySupported && <div className="model-provider-inline">
         <span>Connection method</span><SigmaSelect ariaLabel="Connection method" className="sigma-select-compact" value={method}
           options={[{value: 'account', label: 'Account sign-in'}, {value: 'api_key', label: 'API key'}]}
-          disabled={!writable || switchBlocked} onChange={value => { setMethod(value as ConnectionMethod); setError(''); }}/>
+          disabled={!writable || switchBlocked} onChange={value => { setMethod(value as ConnectionMethod); setCostPending(null); setError(''); }}/>
         {existing?.availability === 'available' && existing.connection_id !== savedConnectionId && <button type="button" className="text-view-link"
           disabled={!writable || switchBlocked} onClick={() => void useMethodConnection()}>Use selected connection</button>}
       </div>}
@@ -1058,17 +1066,18 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>
         </div>}
       </div>}
-      {enabled && master && !changing && !!savedConnectionId && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
+      {enabled && master && !changing && committedDraft && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
+      {enabled && master && !changing && !!savedConnectionId && !committedDraft && <p className="settings-hint">Choose and use the desired connection before editing its model settings.</p>}
       {enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
       {enabled && master && activeCatalog && !catalogSelectionUsable(activeCatalog) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Account or key configuration alone is not a usable model connection.</p>}
       <ProviderModelTestPanel
-        key={JSON.stringify(['model-test', slot, inventory.revision, currentInventory.revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
+        key={JSON.stringify(['model-test', slot, inventory.revision, currentInventory.revision, selectedKeyRevision, currentInventory.api_key_revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)
           || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>
       <ProviderSetupCheckPanel
-        key={JSON.stringify([slot, inventory.revision, currentInventory.revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
+        key={JSON.stringify([slot, inventory.revision, currentInventory.revision, selectedKeyRevision, currentInventory.api_key_revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)
