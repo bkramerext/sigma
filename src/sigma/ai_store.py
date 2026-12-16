@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
@@ -230,8 +231,6 @@ async def transaction_at(path: Path):
         # when the obsolete browser never returns. This never touches ledger
         # evidence or committed credentials.
         if "registered_api_key_drafts" in value:
-            import time
-
             from sigma.provider_key_draft import sweep_expired_drafts
 
             if sweep_expired_drafts(value, now=time.time()):
