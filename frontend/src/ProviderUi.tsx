@@ -150,7 +150,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
     onCancel={event => { event.preventDefault(); void cancel(); }}>
     <div className="privacy-notice-heading"><h2 id={heading}>Connect to Gemini</h2>
       <DialogDismissButton label="Close Gemini connection" onClick={() => void cancel()}/></div>
-    <p>Choose the Google account and Cloud project to use for Gemini. Inference charges are associated with the selected Cloud project; your SIGMA sign-in does not change.</p>
+    <p>Choose the Google account and Cloud project to use for Gemini. Your SIGMA sign-in does not change.</p>
     {!discovery && <div className="gemini-project-fields">
       {!started && <button className="chatgpt-sign-in" type="button" onClick={() => void begin()}>Choose Google account</button>}
       {busy && <p role="status">Waiting for Google account authorization…</p>}
@@ -459,9 +459,12 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
   }
   const gemini = inventory.connections.some(connection => connection.connection_id === setupConnectionId(inventory, slot)
     && connection.provider === 'gemini');
+  const testHelp = gemini
+    ? 'Checks the original test result first without sending another request. If authorized, sends a short real request to the saved Gemini model (Reply with exactly OK.) to verify it responds. The selected Google Cloud project pays for usage; the one-time reviewed cost limit is $1.58, and ordinary tests are limited to $0.01. An attempted request is never automatically retried.'
+    : 'Checks the original test result first. If authorized, sends a short real request to the saved model to verify it responds. Provider usage charges may apply; ordinary tests are limited to $0.01. An attempted request is never automatically retried.';
   return <div>
     {gemini && !disabled && <p className="settings-hint">If available, the authorized one-time Gemini test may cost up to $1.58. Ordinary tests remain limited to $0.01.</p>}
-    <button type="button" className="text-view-link" disabled={disabled || busy || !catalog
+    <button type="button" className="text-view-link" title={testHelp} disabled={disabled || busy || !catalog
       || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
       onClick={() => void test()}>Test model</button>
     {busy && <p className="settings-hint" role="status">Testing model…</p>}
@@ -971,8 +974,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           </div>
           {discovery.discovery_status !== 'ready' && <p className="settings-hint" role="status">Project discovery {discovery.projects.length ? 'returned a partial list' : 'returned no accessible projects'}. Enter an authorized project ID manually.</p>}
           {checking && <p className="settings-hint" role="status">Verifying project access…</p>}
-          <p className="settings-hint">Inference charges apply to the selected project.</p>
-        </div> : !changing && existing && <p className="settings-hint">Google Cloud project: {existing.project_id}. Inference charges apply to the selected project.{existing.availability !== 'available' && ' Connection unavailable.'}{' '}
+        </div> : !changing && existing && <p className="settings-hint">Google Cloud project: {existing.project_id}.{existing.availability !== 'available' && ' Connection unavailable.'}{' '}
           <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => void disconnectGemini(existing)}>Disconnect Gemini</button></p>}
       </>}
       {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
