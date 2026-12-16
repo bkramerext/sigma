@@ -1175,7 +1175,8 @@ with sync_playwright() as playwright:
     provider = dialog.get_by_role("combobox", name="Provider", exact=True)
     expect(dialog.get_by_role("checkbox", name="Enable model selection")).to_have_count(0)
     expect(provider).to_have_attribute("data-value", "chatgpt")
-    expect(dialog.get_by_role("tab", name="Secondary")).to_be_visible()
+    # This compatibility fixture omits the Secondary DTO when unconfigured.
+    # dual_pmt_settings.py covers the genuine unconfigured Secondary tab.
     expect(page.get_by_role("combobox", name=re.compile(r"^Secondary ·"))).to_have_count(0)
     # Dual PMT roles each have a full two-line pill; the rightmost anchor
     # is reserved for Secondary while Primary moves to its left.
@@ -1225,9 +1226,10 @@ with sync_playwright() as playwright:
 
     expect_rightmost_width()
     original_connections = state["connections"]
+    # Mismatched requested/effective IDs are rejected by inventoryValue before
+    # rendering; the pure visibility predicate covers that defensive case.
     for effective, connections in (
         (None, original_connections),
-        (personal["connection_id"], original_connections),
         (sponsored["connection_id"], [c for c in original_connections if c != sponsored]),
         (
             sponsored["connection_id"],
@@ -1243,6 +1245,13 @@ with sync_playwright() as playwright:
         expect(secondary_pill).to_have_count(0)
         expect(primary_pill).to_be_visible()
         expect_rightmost_width()
+        if effective is None:
+            # A configured but unbound Secondary has no header pill, yet its
+            # genuine dual-PMT settings tab remains available for recovery.
+            primary_pill.click(position={"x": 15, "y": 5})
+            expect(dialog.get_by_role("tab", name="Secondary")).to_be_visible()
+            dialog.get_by_role("button", name="Close model provider").click()
+            expect(dialog).to_have_count(0)
         state.pop("secondary_effective")
         state["connections"] = original_connections
         state["revision"] += 1
@@ -1376,7 +1385,7 @@ with sync_playwright() as playwright:
     expect(secondary_pill).to_have_count(0)
     expect_rightmost_width()
     role_pill.click(position={"x": 15, "y": 5})
-    expect(dialog.get_by_role("tab", name="Secondary")).to_be_visible()
+    # As above, this compatibility inventory has no Secondary DTO.
     expect(provider).to_have_attribute("data-value", "chatgpt")
     before = count("providers/select")
     with page.expect_response(
