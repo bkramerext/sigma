@@ -279,8 +279,13 @@ class RouteResolver:
                 if selected.slot == "primary"
                 else self.store.selection(self.browser.owner, slot=selected.slot)
             )
-            if saved_key.requested != selected.connection_id:
-                raise projects.ProjectError("Direct API-key selection must be explicit.")
+            if (
+                saved_key.requested != selected.connection_id
+                or saved_key.revision != selected.selection_revision
+                or selected.catalog_current is None
+                or not selected.catalog_current()
+            ):
+                raise projects.ProjectError("Direct API-key selection must be explicit and verified.")
         if selected.kind == "chatgpt" and selected.transport_mode != "api_key" and (
             self.personal_source is None
             or not self.personal_source.verifies_scope(
@@ -554,6 +559,10 @@ class RouteResolver:
                     )
                 except ValueError as exc:
                     raise projects.ProjectError("Saved provider selection changed.") from exc
+                if binding.kind == "api_key" and (
+                    selection.catalog_current is None or not selection.catalog_current()
+                ):
+                    raise projects.ProjectError("Direct API-key model evidence changed.")
                 yield
 
         authority: AttemptAuthority
