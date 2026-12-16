@@ -168,3 +168,73 @@ export async function checkProviderSetup(
     generationPreviouslyVerified: model?.generation_verified === true,
     cutoffWarning: connection.provider === 'gemini' && model?.id === 'gemini-3.6-flash' && model.generation_verified !== true };
 }
+
+/** Preview is metadata only; no catalog response can authorize execution. */
+export type ModelTestPreview = {
+  operation_id: string; slot: PMTSlot; model: string; effort: string; mode: ReasoningMode;
+  transport: 'gemini'; funding: 'google_project'; region: 'global';
+  selection_revision: string; preference_revision: string;
+  budget_commitment: string; scope_commitment: string;
+  maximum_reviewed_liability_usd: string; maximum_test_liability_usd: string;
+  total_token_bound: number; output_token_bound: number; execution_available: boolean;
+  status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready';
+  client_execution_attempted?: boolean;
+};
+export type ModelTestStatus = {
+  slot: PMTSlot; status: string; http_status: number | null;
+  physical_receipt_verified: boolean; execution_available: boolean;
+};
+const modelTestRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const decimalUsd = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d+(\.\d+)?$/.test(value) && value.length <= 32;
+export function modelTestPreviewValue(value: unknown, slot: PMTSlot, id: string): ModelTestPreview {
+  if (!modelTestRecord(value) || value.operation_id !== id || value.slot !== slot
+    || value.transport !== 'gemini' || value.funding !== 'google_project' || value.region !== 'global'
+    || !['standard', 'pro'].includes(String(value.mode))
+    || !['cost_bound_unavailable', 'dispatch_disabled', 'ready'].includes(String(value.status))
+    || typeof value.execution_available !== 'boolean'
+    || !decimalUsd(value.maximum_reviewed_liability_usd) || !decimalUsd(value.maximum_test_liability_usd)
+    || !['model', 'effort', 'selection_revision', 'preference_revision'].every(k => typeof value[k] === 'string' && !!value[k])
+    || !['budget_commitment', 'scope_commitment'].every(k => typeof value[k] === 'string' && /^[a-f0-9]{64}$/.test(value[k] as string))
+    || !Number.isSafeInteger(value.total_token_bound) || !Number.isSafeInteger(value.output_token_bound)
+    || Number(value.output_token_bound) < 1 || Number(value.total_token_bound) < Number(value.output_token_bound)
+    || (value.execution_available && (value.status !== 'ready' || Number(value.maximum_reviewed_liability_usd) > Number(value.maximum_test_liability_usd)))) {
+    throw new Error('Model test preview unavailable.');
+  }
+  return value as unknown as ModelTestPreview;
+}
+export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: Inventory, slot: PMTSlot, catalog: Catalog | undefined): boolean {
+  const id = setupConnectionId(inventory, slot);
+  const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
+  return !!id && id === effective && inventory.connections.some(c => c.connection_id === id && c.provider === 'gemini' && c.availability === 'available')
+    && preview.slot === slot && preview.selection_revision === inventory.revision && !!catalog && catalog.connection_id === id
+    && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
+    && preview.effort === catalog.selected_thinking_id && preview.mode === (catalog.selected_mode_id ?? 'standard');
+}
+/** The production cap remains $0.01. Only a validated server-ready preview
+ * and an explicit confirmation can construct the public consent body. */
+export function modelTestCanExecute(preview: ModelTestPreview): boolean {
+  return preview.execution_available === true && preview.status === 'ready'
+    && !preview.client_execution_attempted
+    && Number(preview.maximum_reviewed_liability_usd) > 0
+    && Number(preview.maximum_reviewed_liability_usd) <= Number(preview.maximum_test_liability_usd)
+    && Number(preview.maximum_test_liability_usd) <= 0.01;
+}
+export function modelTestConsentBody(preview: ModelTestPreview) {
+  if (!modelTestCanExecute(preview)) throw new Error('Model test execution unavailable.');
+  const { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
+    preference_revision, budget_commitment, scope_commitment } = preview;
+  return { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
+    preference_revision, budget_commitment, scope_commitment, consented: true as const };
+}
+export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestStatus {
+  if (!modelTestRecord(value) || value.slot !== slot
+    || !['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held'].includes(String(value.status))
+    || typeof value.physical_receipt_verified !== 'boolean' || typeof value.execution_available !== 'boolean'
+    || (value.http_status !== null && (!Number.isInteger(value.http_status) || Number(value.http_status) < 100 || Number(value.http_status) > 599))
+    || (value.status === 'model_responded' && (!value.physical_receipt_verified || value.http_status !== 200))) {
+    throw new Error('Original model test status unavailable.');
+  }
+  return value as unknown as ModelTestStatus;
+}

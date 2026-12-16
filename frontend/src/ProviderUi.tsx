@@ -7,7 +7,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, modelTestPreviewMatches, modelTestCanExecute, type ModelTestPreview, type ModelTestStatus, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -15,6 +15,9 @@ import type { createGeminiSetupRequest } from './provider-session-fence';
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
+  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, fresh?: boolean) => Promise<ModelTestPreview>;
+  modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal) => Promise<ModelTestStatus>;
+  modelTestStatus?: (slot: PMTSlot, signal: AbortSignal) => Promise<ModelTestStatus | null>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   reconcile?: (signal: AbortSignal) => Promise<boolean>;
   select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean, slot?: PMTSlot) => Promise<Inventory>;
@@ -423,9 +426,9 @@ function ProviderSetupCheckPanel({ inventory, slot, catalog, transport, disabled
   }
   return <div>
     <button type="button" className="text-view-link" disabled={disabled} aria-expanded={open}
-      onClick={() => { if (open) { request.current?.abort(); request.current = null; setBusy(false); setResult(null); setError(''); } setOpen(!open); }}>Test connection</button>
+      onClick={() => { if (open) { request.current?.abort(); request.current = null; setBusy(false); setResult(null); setError(''); } setOpen(!open); }}>Check setup</button>
     {open && !disabled && <div role="group" aria-label="Connection setup check">
-      <p className="settings-hint">Catalog snapshot / setup check only. The current configured slot is not independently live-verified. No generation request is sent; generation access is not verified by this check. A real model test is not yet available.</p>
+      <p className="settings-hint">Catalog snapshot / setup check only. The current configured slot is not independently live-verified. No generation request is sent; generation access is not verified by this check. This check is separate from Test model.</p>
       <button type="button" className="text-view-link" disabled={busy} onClick={() => void check()}>Check setup (no generation request)</button>
       {busy && <p className="settings-hint" role="status">Checking catalog for this snapshot…</p>}
       {result && <div role="status">
@@ -433,6 +436,102 @@ function ProviderSetupCheckPanel({ inventory, slot, catalog, transport, disabled
         <p className="settings-hint">{result.available ? 'Snapshot configuration is available in the catalog.' : 'Snapshot configuration unavailable or incomplete; check model settings or reconnect.'} {result.generationPreviouslyVerified ? 'Catalog reports prior generation verification; no current generation request was made.' : 'Model generation access not verified.'}</p>
         {result.cutoffWarning && <p className="settings-hint">Google restricted Gemini 3.6 Flash for new and inactive Cloud projects on November 19, 2026. Previously active projects retain access until January 28, 2027.</p>}
       </div>}
+      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
+    </div>}
+  </div>;
+}
+
+function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled }: {
+  inventory: Inventory; slot: PMTSlot; catalog: Catalog | undefined; transport: ProviderUiTransport; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<ModelTestPreview | null>(null);
+  const [status, setStatus] = useState<ModelTestStatus | null>(null);
+  const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    setOpen(false); setBusy(false); setPreview(null); setStatus(null); setError(''); setConfirm(false);
+    return () => { request.current?.abort(); request.current = null; };
+  }, [transport, disabled]);
+  async function read(kind: 'preview' | 'status', fresh = false) {
+    if (disabled || request.current || !transport.modelTestPreview || !transport.modelTestStatus) return;
+    const controller = new AbortController();
+    request.current = controller; setBusy(true); setError(''); setConfirm(false);
+    if (kind === 'preview') { setPreview(null); setStatus(null); }
+    else setStatus(null);
+    try {
+      if (kind === 'preview') {
+        const next = await transport.modelTestPreview(slot, controller.signal, fresh);
+        if (!modelTestPreviewMatches(next, inventory, slot, catalog)) throw new Error('Saved selection changed.');
+        if (!controller.signal.aborted) setPreview(next);
+      } else {
+        const next = await transport.modelTestStatus(slot, controller.signal);
+        if (!next) throw new Error('No original test.');
+        if (!controller.signal.aborted) setStatus(next);
+      }
+    } catch {
+      if (!controller.signal.aborted) setError(kind === 'preview'
+        ? 'Model test preview unavailable for this saved provider or settings changed. No generation request was sent.'
+        : 'No verified original model test status is available. No generation request was sent.');
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); }
+    }
+  }
+  const canRun = !!preview && !!transport.modelTestExecute && modelTestCanExecute(preview)
+    && modelTestPreviewMatches(preview, inventory, slot, catalog) && !disabled;
+  async function execute() {
+    if (!confirm || !canRun || !preview || !transport.modelTestExecute || request.current) return;
+    const controller = new AbortController();
+    request.current = controller; setBusy(true); setConfirm(false); setStatus(null); setError('');
+    const original = preview;
+    setPreview({ ...preview, client_execution_attempted: true });
+    try {
+      const next = await transport.modelTestExecute(original, controller.signal);
+      if (!controller.signal.aborted) setStatus(next);
+    } catch {
+      if (!controller.signal.aborted) setError('Original model test outcome unavailable. Check original test status; do not retry.');
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); }
+    }
+  }
+  const labels: Record<string, string> = {
+    dispatch_disabled: 'Execution disabled', receipt_conflict: 'Original receipt conflict',
+    response_not_verified: 'Original response not verified', model_responded: 'Original model response verified',
+    response_not_accepted: 'Original response not accepted', incomplete: 'Original response incomplete',
+    unknown_held: 'Original outcome unknown; hold retained',
+  };
+  return <div>
+    <button type="button" className="text-view-link" disabled={disabled || !transport.modelTestPreview || !transport.modelTestStatus}
+      aria-expanded={open} onClick={() => {
+        if (open) {
+          request.current?.abort(); request.current = null; setBusy(false); setPreview(null); setStatus(null); setError('');
+          setConfirm(false); setOpen(false);
+        } else { setOpen(true); void read('preview'); }
+      }}>Test model</button>
+    {open && !disabled && <div role="group" aria-label="Model test">
+      <p className="settings-hint">Preview the saved {slot === 'primary' ? 'Primary' : 'Secondary'} model test. No generation request is sent by preview or status checks.</p>
+      {busy && <p className="settings-hint" role="status">Checking model test…</p>}
+      {preview && <div role="status">
+        <p className="settings-hint">Gemini · {preview.model} · {preview.effort} · Mode: {preview.mode}. Funding: Google Cloud project.</p>
+        <p className="settings-hint">Maximum reviewed liability: ${preview.maximum_reviewed_liability_usd}. Execution ceiling: ${preview.maximum_test_liability_usd}.</p>
+        <p className="settings-hint">{preview.status === 'cost_bound_unavailable'
+          ? 'Blocked: reviewed maximum exceeds the execution ceiling.'
+          : preview.client_execution_attempted ? 'An original test was attempted; check original status.'
+            : canRun ? 'Server reports execution available; explicit confirmation is required.'
+              : 'Physical model test execution is disabled.'} No model call was made by this preview.</p>
+      </div>}
+      <button type="button" className="text-view-link" disabled={busy || !canRun} onClick={() => setConfirm(true)}>Run model test</button>
+      {confirm && canRun && preview && <div role="group" aria-label="Confirm model test">
+        <p className="settings-hint">Send one model test using this exact saved slot and payer, with maximum reviewed liability ${preview.maximum_reviewed_liability_usd}?</p>
+        <button type="button" className="text-view-link" disabled={busy} onClick={() => void execute()}>Confirm model test</button>
+        <button type="button" className="text-view-link" onClick={() => setConfirm(false)}>Cancel</button>
+      </div>}
+      <button type="button" className="text-view-link" disabled={busy} onClick={() => void read('preview')}>Refresh preview</button>
+      <button type="button" className="text-view-link" disabled={busy || !!preview?.client_execution_attempted} onClick={() => void read('preview', true)}>Start new preview</button>
+      <button type="button" className="text-view-link" disabled={busy} onClick={() => void read('status')}>Check original test status</button>
+      {status && <p className="settings-hint" role="status">{labels[status.status]}{status.http_status !== null ? ' · HTTP ' + status.http_status : ''}. {status.physical_receipt_verified ? 'Original physical receipt verified.' : 'No verified physical receipt.'}</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>}
   </div>;
@@ -877,6 +976,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {enabled && master && !changing && !!savedConnectionId && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
       {enabled && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
       {enabled && master && activeCatalog && !catalogSelectionUsable(activeCatalog) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Google sign-in alone is not a usable model connection.</p>}
+      <ProviderModelTestPanel
+        key={JSON.stringify(['model-test', slot, inventory.revision, currentInventory.revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
+        inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
+        disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
+          || existing?.connection_id !== setupConnectionId(inventory, slot)
+          || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>
       <ProviderSetupCheckPanel
         key={JSON.stringify([slot, inventory.revision, currentInventory.revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}

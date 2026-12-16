@@ -7,7 +7,7 @@ atomicity assertions are independent of the dialog's own local state.
 
 import os
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from dual_pmt_assertions import (
     SlotPMT,
@@ -26,6 +26,7 @@ def main():
     fixture = SettingsFixture()
     escaped = []
     api_requests = []
+    test_ids = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get(
@@ -46,7 +47,43 @@ def main():
                     route.abort()
                 elif url.path.startswith("/api/"):
                     api_requests.append((route.request.method, url.path, url.query))
-                    fixture.route(route)
+                    if url.path == "/api/ai/providers/model-test/preview":
+                        assert route.request.method == "POST"
+                        query = parse_qs(url.query)
+                        slot = query["slot"][0]
+                        operation_id = query["operation_id"][0]
+                        test_ids.append(operation_id)
+                        assert slot == "secondary" and fixture.selected[slot] == GEMINI
+                        catalog = fixture.catalog(GEMINI, slot)
+                        route.fulfill(
+                            json={
+                                "operation_id": operation_id,
+                                "slot": slot,
+                                "model": catalog["selected_model_id"],
+                                "effort": catalog["selected_thinking_id"],
+                                "mode": "standard",
+                                "transport": "gemini",
+                                "funding": "google_project",
+                                "region": "global",
+                                "selection_revision": str(fixture.revision),
+                                "preference_revision": catalog["revision"],
+                                "budget_commitment": "a" * 64,
+                                "scope_commitment": "b" * 64,
+                                "maximum_reviewed_liability_usd": "1.576704",
+                                "maximum_test_liability_usd": "0.01",
+                                "total_token_bound": 1049088,
+                                "output_token_bound": 512,
+                                "execution_available": False,
+                                "status": "cost_bound_unavailable",
+                            }
+                        )
+                    elif url.path.startswith("/api/ai/providers/model-test/status/"):
+                        assert route.request.method == "GET" and url.path.endswith(test_ids[-1])
+                        route.fulfill(
+                            status=404, json={"detail": "Original model test unavailable."}
+                        )
+                    else:
+                        fixture.route(route)
                 else:
                     route.continue_()
 
@@ -101,7 +138,7 @@ def main():
             expect(master).to_have_count(0)
             visible_pair(start.primary)
             expect(swap_primary).to_be_disabled()
-            test_connection = dialog.get_by_role("button", name="Test connection", exact=True)
+            test_connection = dialog.get_by_role("button", name="Check setup", exact=True)
             request_count = len(api_requests)
             test_connection.click()
             setup = dialog.get_by_role("group", name="Connection setup check")
@@ -287,6 +324,24 @@ def main():
             )
             open_dialog()
             ready_slot(secondary, start.secondary)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            test_model.click()
+            model_test = dialog.get_by_role("group", name="Model test")
+            expect(model_test).to_contain_text("$1.576704")
+            expect(model_test).to_contain_text("$0.01")
+            expect(model_test).to_contain_text("Blocked: reviewed maximum exceeds")
+            expect(model_test.get_by_role("button", name="Run model test")).to_be_disabled()
+            model_test.get_by_role("button", name="Check original test status").click()
+            expect(model_test).to_contain_text("No verified original model test status")
+            close_dialog()
+            open_dialog()
+            ready_slot(secondary, start.secondary)
+            test_model.click()
+            expect(model_test).to_contain_text("$1.576704")
+            assert len(test_ids) == 2 and test_ids[0] == test_ids[1]
+            assert not any(path.endswith("/model-test/execute") for _, path, _ in api_requests)
+            assert_unchanged(start, fixture.readback())
+            test_model.click()
             test_connection.click()
             setup.get_by_role("button", name="Check setup (no generation request)").click()
             warning = setup.get_by_text("Previously active projects retain access", exact=False)

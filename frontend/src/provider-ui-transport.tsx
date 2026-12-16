@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
@@ -153,7 +153,49 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       }
     });
   }
-  return { pending, reconcile, execute };
+  // Separate diagnostic journal: persist only UUID, opaque commitments and
+  // the attempted flag, never credentials or private selection fields.
+  type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean };
+  const diagnosticKey = (slot: PMTSlot) => 'sigma.model-test.' + epoch + '.' + slot;
+  function diagnostic(slot: PMTSlot): Diagnostic | null {
+    const raw = window.sessionStorage.getItem(diagnosticKey(slot));
+    if (!raw) return null;
+    const value: unknown = JSON.parse(raw);
+    if (!record(value) || typeof value.id !== 'string'
+      || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.id)
+      || typeof value.attempted !== 'boolean'
+      || (value.scope === undefined) !== (value.budget === undefined)
+      || (value.scope !== undefined && (typeof value.scope !== 'string' || !/^[a-f0-9]{64}$/.test(value.scope)))
+      || (value.budget !== undefined && (typeof value.budget !== 'string' || !/^[a-f0-9]{64}$/.test(value.budget)))
+      || (value.attempted && !value.scope)) throw new OperationUnresolved();
+    return value as unknown as Diagnostic;
+  }
+  function storeDiagnostic(slot: PMTSlot, value: Diagnostic) {
+    window.sessionStorage.setItem(diagnosticKey(slot), JSON.stringify(value));
+  }
+  function modelTestId(slot: PMTSlot, fresh = false): string {
+    const saved = diagnostic(slot);
+    if (saved && !fresh) return saved.id;
+    // A previous possible physical send can only be reconciled by original GET.
+    if (saved?.attempted) throw new OperationUnresolved();
+    const id = crypto.randomUUID();
+    storeDiagnostic(slot, { id, attempted: false });
+    return id;
+  }
+  function bindPreview(preview: ModelTestPreview, signal: AbortSignal): ModelTestPreview {
+    const saved = diagnostic(preview.slot);
+    if (signal.aborted || !saved || saved.id !== preview.operation_id
+      || (saved.scope !== undefined && (saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment))) throw new OperationUnresolved();
+    storeDiagnostic(preview.slot, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment });
+    return { ...preview, client_execution_attempted: saved.attempted };
+  }
+  function markDiagnosticAttempt(preview: ModelTestPreview) {
+    const saved = diagnostic(preview.slot);
+    if (!saved || saved.attempted || saved.id !== preview.operation_id
+      || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment) throw new OperationUnresolved();
+    storeDiagnostic(preview.slot, { ...saved, attempted: true });
+  }
+  return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt };
 }
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
@@ -166,6 +208,28 @@ return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
+  async modelTestPreview(slot, signal, fresh = false) {
+    return fence.run(signal, async scoped => {
+      const id = journal.modelTestId(slot, fresh);
+      const query = new URLSearchParams({ slot, operation_id: id });
+      const preview = modelTestPreviewValue(await request('providers/model-test/preview?' + query, scoped, 'POST'), slot, id);
+      return journal.bindPreview(preview, scoped);
+    });
+  },
+  async modelTestStatus(slot, signal) {
+    const id = journal.diagnostic(slot)?.id;
+    if (!id) return null;
+    return modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(id), signal), slot);
+  },
+  async modelTestExecute(preview, signal) {
+    return fence.run(signal, async scoped => {
+      const body = modelTestConsentBody(preview);
+      if (scoped.aborted) throw new OperationUnresolved();
+      // Record before POST. Never resend after a timeout, close or ambiguous error.
+      journal.markDiagnosticAttempt(preview);
+      return modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot);
+    });
+  },
   async select(connectionId, revision, signal, enabled = true, slot = 'primary') {
     await journal.execute('providers', 'providers/select', {
       connection_id: connectionId, expected_revision: revision, ...slotBody(slot), ...(enabled ? {} : { model_selection_enabled: false }),
