@@ -189,7 +189,9 @@ class _CatalogResult:
     order: list[str] = field(default_factory=list)
 
 
-async def _check(key: str, mode: str = "api_key") -> _CatalogResult:
+async def _check(
+    key: str, mode: str = "api_key", *, transport: httpx.MockTransport | None = None
+) -> _CatalogResult:
     status = "unavailable"
     known: set[str] = set()
     labels: dict[str, str] = {}
@@ -197,7 +199,9 @@ async def _check(key: str, mode: str = "api_key") -> _CatalogResult:
     try:
         async with (
             asyncio.timeout(TIMEOUT),
-            httpx.AsyncClient(timeout=TIMEOUT, trust_env=False, follow_redirects=False) as client,
+            httpx.AsyncClient(
+                timeout=TIMEOUT, trust_env=False, follow_redirects=False, transport=transport
+            ) as client,
             client.stream(
                 "GET",
                 provider_endpoint("models"),
