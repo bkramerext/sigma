@@ -3060,7 +3060,13 @@ def research_session_log_view(
 ):
     try:
         if original_compiler_attempt:
-            return session_log.original_compiler_attempt_diagnostic(path, session_id)
+            return JSONResponse(
+                session_log.original_compiler_attempt_diagnostic(path, session_id),
+                headers={
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
         if state_version is not None:
             return session_log.read(path, session_id, max(0, after), state_version)
         return session_log.read(path, session_id, max(0, after))

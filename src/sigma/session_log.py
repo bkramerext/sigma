@@ -2320,6 +2320,7 @@ def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> di
                 ).fetchone()
                 held = row["held_units"]
                 tokens = row["token_hold"]
+                incoming, outgoing = row["input_bound"], row["output_bound"]
                 if (
                     cap is None
                     or type(held) is not int
@@ -2327,7 +2328,17 @@ def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> di
                     or not 0 < held <= cap["cost_limit_units"]
                     or type(tokens) is not int
                     or not 0 < tokens <= cap["token_limit"]
-                    or tokens != row["input_bound"] + row["output_bound"]
+                    or type(incoming) is not int
+                    or type(outgoing) is not int
+                    or not 0 < incoming <= cap["token_limit"]
+                    or not 0 < outgoing <= cap["token_limit"]
+                    or type(row["wire_bytes"]) is not int
+                    or not 0 < row["wire_bytes"] <= incoming
+                    or (
+                        original.cumulative_input_limit is not None
+                        and incoming > original.cumulative_input_limit
+                    )
+                    or tokens != incoming + outgoing
                     or row["charged_units"] is not None
                     or call is None
                     or tuple(call) != (workspace.workspace_id, session_id, "unknown", tokens)
