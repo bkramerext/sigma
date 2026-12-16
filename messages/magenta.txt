@@ -385,3 +385,8 @@ Actual consolidated head 6e4e492f8845f187c8ba0836adef1abd44659d80 is 15 pass, Ru
 ## DIRECTIVE 2026-12-16/172 — M TERMINAL REPAIR AND REVIEW
 All #1588 6e4e492f8845f187c8ba0836adef1abd44659d80 workflows terminal: 20 green, two red. R exact source PASS and browser/admission real tests passed. Fix Ruff exact formatting from /171 and SIGMA shared workflow contract assertion in job 153834331428 (all 8 shards same failure) regarding provider_session_generation.py serial browser workflow. Read exact log and assertion, update narrowly to preserve old ordering/checks plus direct_key fixture. Batch both into one expected-head successor now, no wait for other workers, no weakening, no extra staging increment. Verify exact CI and tell R. No paid calls/main merge.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/173 — M FINAL FORMAT AND TRANSACTION CORRECTIONS
+#1588 69a004087589c1132905e377307e42e2523d327c is terminal 21/22 PASS; SIGMA now green, only Ruff formatting job 153838968405. Exact log: tests/ci_rebalance_inventory.py:247 collapse after_key = ( multiline string ) to one line: after_key = "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n". All lint checks already pass. Apply ONLY exact formatter delta on integrated branch with expected head, push now, no additional scope or workflow churn; report exact head. R review and coordinator merge green. No new production edits/paid calls.
+POKE | M | NOW.
