@@ -9,6 +9,8 @@ is exposed. This module does not perform generation or grant normal dispatch.
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -16,7 +18,7 @@ from uuid import uuid4
 from sigma import ai_store, cloud_research, provider_api_key, provider_key_draft
 from sigma.inference_adapter import InferenceBinding
 from sigma.projects import ProjectError
-from sigma.provider_admission import _binding_json, _digest, _units
+from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota
 from sigma.provider_model_test import LIMITS, PROMPT
 from sigma.provider_openai_model_test import prepare_api_key_test
@@ -60,6 +62,8 @@ def _intent(browser: BrowserAuthority, draft: dict) -> dict:
     binding = _binding(browser, draft)
     test = prepare_api_key_test(binding)
     wire = test.prepared.admission
+    if test.bounds.tariff is None:
+        raise ProjectError("Draft diagnostic tariff unavailable.")
     return {
         "version": 1,
         "purpose": "staged_direct_key_model_test",
@@ -234,7 +238,15 @@ def original_draft_status(browser: BrowserAuthority, operation_id: str) -> dict:
     This adapter is read-only and never dispatches, releases holds or commits.
     """
     workspace = verified_workspace(browser)
-    with provider_api_key.role_fence(browser), cloud_research._transaction() as db:
+    database = cloud_research._database().resolve()
+    if not database.exists():
+        return {"operation_id": operation_id, "status": "unknown"}
+    uri = database.as_uri() + "?mode=ro"
+    with provider_api_key.role_fence(browser), closing(
+        sqlite3.connect(uri, uri=True, timeout=5)
+    ) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='admitted_workspace_operations_v1'"
@@ -273,7 +285,9 @@ def original_draft_status(browser: BrowserAuthority, operation_id: str) -> dict:
         ):
             raise ProjectError("Original draft diagnostic identity changed.")
         if row["result"] is None:
-            return {"operation_id": operation_id, "status": "unknown_held"}
+            # A reserved workspace journal is not proof of a physical claim
+            # or a monetary hold. Do not label a missing claim as held.
+            return {"operation_id": operation_id, "status": "unknown"}
         _settlement(db, row, op, browser.owner)
         saved = json.loads(row["result"])
         attempt = db.execute(
@@ -298,6 +312,7 @@ def original_draft_status(browser: BrowserAuthority, operation_id: str) -> dict:
             or attempt["binding_digest"] != _digest(binding)
             or attempt["input_bound"] != test.bounds.input_tokens
             or attempt["output_bound"] != test.bounds.output_tokens
+            or _read_tariff(attempt["tariff"]) != test.bounds.tariff
             or semantic_digest(saved) != row["result_sha"]
             or saved
             != {
