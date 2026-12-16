@@ -7,7 +7,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, modelTestPreviewMatches, type ModelTestPreview, type ModelTestStatus, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, checkProviderSetup, modelTestPreviewMatches, modelTestCanExecute, type ModelTestPreview, type ModelTestStatus, type SetupCheck, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -15,7 +15,8 @@ import type { createGeminiSetupRequest } from './provider-session-fence';
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
-  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal) => Promise<ModelTestPreview>;
+  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, fresh?: boolean) => Promise<ModelTestPreview>;
+  modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal) => Promise<ModelTestStatus>;
   modelTestStatus?: (slot: PMTSlot, signal: AbortSignal) => Promise<ModelTestStatus | null>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   reconcile?: (signal: AbortSignal) => Promise<boolean>;
@@ -448,20 +449,21 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
   const [preview, setPreview] = useState<ModelTestPreview | null>(null);
   const [status, setStatus] = useState<ModelTestStatus | null>(null);
   const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState(false);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
-    setOpen(false); setBusy(false); setPreview(null); setStatus(null); setError('');
+    setOpen(false); setBusy(false); setPreview(null); setStatus(null); setError(''); setConfirm(false);
     return () => { request.current?.abort(); request.current = null; };
   }, [transport, disabled]);
-  async function read(kind: 'preview' | 'status') {
+  async function read(kind: 'preview' | 'status', fresh = false) {
     if (disabled || request.current || !transport.modelTestPreview || !transport.modelTestStatus) return;
     const controller = new AbortController();
-    request.current = controller; setBusy(true); setError('');
+    request.current = controller; setBusy(true); setError(''); setConfirm(false);
     if (kind === 'preview') { setPreview(null); setStatus(null); }
     else setStatus(null);
     try {
       if (kind === 'preview') {
-        const next = await transport.modelTestPreview(slot, controller.signal);
+        const next = await transport.modelTestPreview(slot, controller.signal, fresh);
         if (!modelTestPreviewMatches(next, inventory, slot, catalog)) throw new Error('Saved selection changed.');
         if (!controller.signal.aborted) setPreview(next);
       } else {
@@ -477,6 +479,23 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
       if (request.current === controller) { request.current = null; setBusy(false); }
     }
   }
+  const canRun = !!preview && !!transport.modelTestExecute && modelTestCanExecute(preview)
+    && modelTestPreviewMatches(preview, inventory, slot, catalog) && !disabled;
+  async function execute() {
+    if (!confirm || !canRun || !preview || !transport.modelTestExecute || request.current) return;
+    const controller = new AbortController();
+    request.current = controller; setBusy(true); setConfirm(false); setStatus(null); setError('');
+    const original = preview;
+    setPreview({ ...preview, client_execution_attempted: true });
+    try {
+      const next = await transport.modelTestExecute(original, controller.signal);
+      if (!controller.signal.aborted) setStatus(next);
+    } catch {
+      if (!controller.signal.aborted) setError('Original model test outcome unavailable. Check original test status; do not retry.');
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); }
+    }
+  }
   const labels: Record<string, string> = {
     dispatch_disabled: 'Execution disabled', receipt_conflict: 'Original receipt conflict',
     response_not_verified: 'Original response not verified', model_responded: 'Original model response verified',
@@ -488,7 +507,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
       aria-expanded={open} onClick={() => {
         if (open) {
           request.current?.abort(); request.current = null; setBusy(false); setPreview(null); setStatus(null); setError('');
-          setOpen(false);
+          setConfirm(false); setOpen(false);
         } else { setOpen(true); void read('preview'); }
       }}>Test model</button>
     {open && !disabled && <div role="group" aria-label="Model test">
@@ -499,10 +518,18 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
         <p className="settings-hint">Maximum reviewed liability: ${preview.maximum_reviewed_liability_usd}. Execution ceiling: ${preview.maximum_test_liability_usd}.</p>
         <p className="settings-hint">{preview.status === 'cost_bound_unavailable'
           ? 'Blocked: reviewed maximum exceeds the execution ceiling.'
-          : 'Physical model test execution is not enabled in this client.'} No model call was made by this preview.</p>
+          : preview.client_execution_attempted ? 'An original test was attempted; check original status.'
+            : canRun ? 'Server reports execution available; explicit confirmation is required.'
+              : 'Physical model test execution is disabled.'} No model call was made by this preview.</p>
       </div>}
-      <button type="button" className="text-view-link" disabled>Run model test</button>
+      <button type="button" className="text-view-link" disabled={busy || !canRun} onClick={() => setConfirm(true)}>Run model test</button>
+      {confirm && canRun && preview && <div role="group" aria-label="Confirm model test">
+        <p className="settings-hint">Send one model test using this exact saved slot and payer, with maximum reviewed liability ${preview.maximum_reviewed_liability_usd}?</p>
+        <button type="button" className="text-view-link" disabled={busy} onClick={() => void execute()}>Confirm model test</button>
+        <button type="button" className="text-view-link" onClick={() => setConfirm(false)}>Cancel</button>
+      </div>}
       <button type="button" className="text-view-link" disabled={busy} onClick={() => void read('preview')}>Refresh preview</button>
+      <button type="button" className="text-view-link" disabled={busy || !!preview?.client_execution_attempted} onClick={() => void read('preview', true)}>Start new preview</button>
       <button type="button" className="text-view-link" disabled={busy} onClick={() => void read('status')}>Check original test status</button>
       {status && <p className="settings-hint" role="status">{labels[status.status]}{status.http_status !== null ? ' · HTTP ' + status.http_status : ''}. {status.physical_receipt_verified ? 'Original physical receipt verified.' : 'No verified physical receipt.'}</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}

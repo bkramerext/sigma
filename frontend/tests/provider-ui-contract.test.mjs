@@ -325,12 +325,20 @@ test('setup checks distinct slot preferences on one connection without inventing
   assert.equal(c.cutoffWarning, true);
 });
 
-import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue } from '../src/provider-ui-contract.ts';
+import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody } from '../src/provider-ui-contract.ts';
 test('model test preview binds to original UUID, exact saved slot and PMT; status cannot invent success', () => {
   const id = 'a0000000-0000-4000-8000-000000000001';
   const preview = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.576704', maximum_test_liability_usd: '0.01', total_token_bound: 1049088, output_token_bound: 512, execution_available: false, status: 'cost_bound_unavailable'};
   const accepted = modelTestPreviewValue(preview, 'secondary', id);
   assert.equal(accepted.execution_available, false);
+  assert.equal(modelTestCanExecute(accepted), false);
+  assert.throws(() => modelTestConsentBody(accepted));
+  const ready = modelTestPreviewValue({...preview, maximum_reviewed_liability_usd: '0.005', execution_available: true, status: 'ready'}, 'secondary', id);
+  assert.equal(modelTestCanExecute(ready), true);
+  assert.deepEqual(Object.keys(modelTestConsentBody(ready)).sort(), ['operation_id', 'slot', 'model', 'effort', 'mode', 'transport', 'funding', 'region', 'selection_revision', 'preference_revision', 'budget_commitment', 'scope_commitment', 'consented'].sort());
+  assert.equal(modelTestConsentBody(ready).consented, true);
+  assert.equal(modelTestCanExecute({...ready, client_execution_attempted: true}), false);
+  assert.equal(modelTestCanExecute({...ready, maximum_test_liability_usd: '1.58'}), false);
   assert.equal(modelTestPreviewMatches(accepted, setupInventory, 'secondary', setupCatalog), true);
   assert.equal(modelTestPreviewMatches(accepted, {...setupInventory, revision: '2'}, 'secondary', setupCatalog), false);
   assert.equal(modelTestPreviewMatches(accepted, {...setupInventory, secondary: undefined}, 'secondary', setupCatalog), false);

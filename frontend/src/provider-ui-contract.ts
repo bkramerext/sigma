@@ -178,6 +178,7 @@ export type ModelTestPreview = {
   maximum_reviewed_liability_usd: string; maximum_test_liability_usd: string;
   total_token_bound: number; output_token_bound: number; execution_available: boolean;
   status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready';
+  client_execution_attempted?: boolean;
 };
 export type ModelTestStatus = {
   slot: PMTSlot; status: string; http_status: number | null;
@@ -210,6 +211,22 @@ export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: In
     && preview.slot === slot && preview.selection_revision === inventory.revision && !!catalog && catalog.connection_id === id
     && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
     && preview.effort === catalog.selected_thinking_id && preview.mode === (catalog.selected_mode_id ?? 'standard');
+}
+/** The production cap remains $0.01. Only a validated server-ready preview
+ * and an explicit confirmation can construct the public consent body. */
+export function modelTestCanExecute(preview: ModelTestPreview): boolean {
+  return preview.execution_available === true && preview.status === 'ready'
+    && !preview.client_execution_attempted
+    && Number(preview.maximum_reviewed_liability_usd) > 0
+    && Number(preview.maximum_reviewed_liability_usd) <= Number(preview.maximum_test_liability_usd)
+    && Number(preview.maximum_test_liability_usd) <= 0.01;
+}
+export function modelTestConsentBody(preview: ModelTestPreview) {
+  if (!modelTestCanExecute(preview)) throw new Error('Model test execution unavailable.');
+  const { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
+    preference_revision, budget_commitment, scope_commitment } = preview;
+  return { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
+    preference_revision, budget_commitment, scope_commitment, consented: true as const };
 }
 export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestStatus {
   if (!modelTestRecord(value) || value.slot !== slot
