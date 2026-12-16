@@ -179,6 +179,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         "reference_compiler",
         "a" * 64,
     )
+
     def read_case(
         db: sqlite3.Connection,
         *,
@@ -219,9 +220,7 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
         assert read_case(db, claim_id="wrong") is None
         assert read_case(db, owner="wrong") is None
         assert read_case(db, auxiliary=None) is None
-        assert (
-            read_case(db, auxiliary=replace(intent, context_sha256="b" * 64)) is None
-        )
+        assert read_case(db, auxiliary=replace(intent, context_sha256="b" * 64)) is None
         assert tuple(db.execute("SELECT * FROM calls").fetchone()) == before
     tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
     policy = AdmissionPolicy(
