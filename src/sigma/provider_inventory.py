@@ -209,6 +209,7 @@ async def discover_inventory(
     authority: BrowserAuthority,
     *,
     on_incomplete: Callable[[], None] | None = None,
+    direct_key_enabled: bool = False,
 ) -> tuple[tuple[DiscoveredConnection, ...], bool, bool, Kind | None]:
     """Collect actual independent owner-bound connection status.
 
@@ -269,7 +270,7 @@ async def discover_inventory(
         options.append(
             DiscoveredConnection(option, openai_scope(authority.owner, option, personal))
         )
-    if cfg.local:
+    if cfg.local and direct_key_enabled:
         try:
             options.append(await _api_key_row(authority, forced=forced))
         except ValueError:
@@ -678,7 +679,7 @@ def make_snapshot_fence(
             complete = False
 
         discovered, eligible, forced, legacy = await discover_inventory(
-            browser, on_incomplete=mark_incomplete
+            browser, on_incomplete=mark_incomplete, direct_key_enabled=bounded_vertex_admission
         )
         selected = next(
             (row for row in discovered if row.option.connection_id == connection_id), None
@@ -822,6 +823,9 @@ def make_snapshot_fence(
                 inventory_complete=complete
                 and not any(row.verification_pending for row in discovered),
                 connection_scopes=tuple(row.scope for row in discovered if row.scope is not None),
+                api_key_configuration_available=bounded_vertex_admission
+                and cloud_auth.config().local
+                and not forced,
             )
 
         if selected is None:
