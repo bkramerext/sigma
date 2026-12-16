@@ -90,9 +90,12 @@ def _one_shot_used() -> bool:
                 (_ONE_SHOT_TABLE,),
             ).fetchone():
                 return False
-            return db.execute(
-                "SELECT 1 FROM model_test_one_shot_v1 WHERE grant_id=?", (_ONE_SHOT_GRANT,)
-            ).fetchone() is not None
+            return (
+                db.execute(
+                    "SELECT 1 FROM model_test_one_shot_v1 WHERE grant_id=?", (_ONE_SHOT_GRANT,)
+                ).fetchone()
+                is not None
+            )
     except (OSError, sqlite3.Error, cloud_research.CloudResearchUnavailable):
         raise ProjectError("One-shot authorization ledger unavailable.") from None
 

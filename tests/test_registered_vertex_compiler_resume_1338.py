@@ -838,15 +838,15 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(over["status"], "cost_bound_unavailable")
                 self.assertFalse(over["execution_available"])
 
-            first = await one_preview()
+            first_preview = await one_preview()
             second = await one_preview("primary")
-            for candidate in (first, second):
+            for candidate in (first_preview, second):
                 self.assertEqual(candidate["status"], "ready")
                 self.assertTrue(candidate["execution_available"])
                 self.assertTrue(candidate["one_shot"])
                 self.assertEqual(candidate["maximum_test_liability_usd"], "1.58")
 
-            first_body = {**execute_body(first), "one_shot": True}
+            first_body = {**execute_body(first_preview), "one_shot": True}
             second_body = {**execute_body(second), "one_shot": True}
             invalid = await diagnostic_request(
                 "POST", "execute", json={**first_body, "scope_commitment": "0" * 64}
@@ -864,7 +864,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 )
                 with cloud_research._transaction() as db:
                     grant = db.execute("SELECT * FROM model_test_one_shot_v1").fetchone()
-                    self.assertEqual(grant["operation_id"], first["operation_id"])
+                    self.assertEqual(grant["operation_id"], first_preview["operation_id"])
                     self.assertEqual(grant["owner"], browser.owner)
                     self.assertEqual(
                         grant["cost_units"], int(Decimal("1.576704") * cloud_research.USD_UNITS)
@@ -918,7 +918,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(used["execution_available"])
                     rejected = await diagnostic_request("POST", "execute", json=second_body)
                     self.assertEqual(rejected.status_code, 409, rejected.text)
-                    status = await diagnostic_request("GET", "status/" + first["operation_id"])
+                    status = await diagnostic_request("GET", "status/" + first_preview["operation_id"])
                     self.assertEqual(status.json(), result.json())
                 self.assertEqual(len(sends), 1)
                 with cloud_research._transaction() as db:
