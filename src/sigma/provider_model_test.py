@@ -506,7 +506,8 @@ def _original_status(db, tables, row, operation, marker):
             type(exact_ok) is not bool
             or reason not in ("STOP", "MAX_TOKENS")
             or (reason == "MAX_TOKENS" and exact_ok)
-            or proof != {
+            or proof
+            != {
                 "version": 1,
                 "claim_id": attempt["claim_id"],
                 "wire_sha": attempt["wire_sha"],
