@@ -7,12 +7,16 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
+
 from sigma import (
     ai_store,
     cloud_auth,
     cloud_research,
     cloud_workspaces,
     login_sessions,
+    provider_api_key,
+    provider_draft_dispatch,
     provider_draft_ledger,
     provider_key_draft,
 )
@@ -163,3 +167,82 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("back", reopened["actions"])
         self.assertFalse(reopened["generation_verified"])
         self.assertEqual(reopened["commit_policy"], "none")
+
+    async def test_mock_transport_actual_claim_and_settlement(self):
+        job = await self.reserve()
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            self.assertEqual(request.headers["Authorization"], "Bearer synthetic-draft-key-never-sent")
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "gpt-6-luna",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "OK"}],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 20,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 2},
+                    },
+                },
+            )
+
+        transport = httpx.MockTransport(respond)
+        status = await provider_draft_dispatch.execute_reserved_draft_offline(
+            self.browser, self.store, job, self.cache, self.rows, transport=transport
+        )
+        self.assertEqual(status["status"], "model_responded")
+        self.assertTrue(status["physical_receipt_verified"])
+        self.assertEqual(len(requests), 1)
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT state,funding,charged_units,conflict FROM provider_attempts_v1 "
+                "WHERE attempt_id=?",
+                (job.attempt_id,),
+            ).fetchone()
+            self.assertEqual(tuple(row), ("settled", "api_key", 4500, 0))
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
+        async with provider_api_key.credential_fence(self.browser) as credential:
+            self.assertIsNone(credential)
+        with self.assertRaises(ProjectError):
+            await provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser, self.store, job, self.cache, self.rows, transport=transport
+            )
+        self.assertEqual(len(requests), 1)
+
+    async def test_cancel_before_claim_never_sends(self):
+        job = await self.reserve()
+        await provider_key_draft.update_key_draft(
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            action="cancel",
+        )
+
+        def forbidden(_request):
+            raise AssertionError("Cancelled draft must not dispatch")
+
+        with self.assertRaises(ProjectError):
+            await provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser,
+                self.store,
+                job,
+                self.cache,
+                self.rows,
+                transport=httpx.MockTransport(forbidden),
+            )
+        self.assertEqual(
+            provider_draft_ledger.original_draft_status(self.browser, job.operation.operation_id),
+            {"operation_id": job.operation.operation_id, "status": "unknown"},
+        )
