@@ -1,0 +1,66 @@
+/** Adapter for the CURRENT unmounted provider_key_draft._project contract.
+ * Deliberately rejects new execution/publication states until their real
+ * durable receipt/status contract is integrated. No wire request or route.
+ */
+import type { DraftView, DraftAction } from './provider-draft-flow';
+type KeyDraftStep = 'model_selection' | 'test_unavailable' | 'cancelled' | 'expired' | 'stale';
+
+export type KeyDraftProjection = {
+  view: DraftView;
+  step: KeyDraftStep;
+  connectionId: string;
+  credentialConfigured: boolean;
+  model: string | null;
+  effort: string | null;
+};
+
+const steps = {
+  model_selection: ['choose_model', 'cancel'],
+  test_unavailable: ['back', 'cancel'],
+  cancelled: [],
+  expired: [],
+  stale: [],
+} as const;
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const nullableText = (value: unknown): value is string | null => value === null || text(value);
+
+export function projectKeyDraft(value: unknown): KeyDraftProjection {
+  if (!record(value) || !text(value.step) || !Object.hasOwn(steps, value.step)
+    || !text(value.draft_id) || !text(value.revision) || !text(value.connection_id)
+    || !text(value.operation_id) || !['primary', 'secondary'].includes(String(value.slot))
+    || value.mode !== 'standard' || value.generation_verified !== false
+    || value.committed !== false || value.execution_available !== false
+    || !nullableText(value.model) || !nullableText(value.effort)) {
+    throw new Error('Unsupported provider draft status.');
+  }
+  const step = value.step as KeyDraftStep;
+  const expected = steps[step];
+  if (!Array.isArray(value.actions) || value.actions.length !== expected.length
+    || !expected.every(action => value.actions instanceof Array && value.actions.includes(action))) {
+    throw new Error('Unsupported provider draft actions.');
+  }
+  const active = step === 'model_selection' || step === 'test_unavailable';
+  if (value.credential_configured !== active
+    || (step === 'model_selection' && (value.model !== null || value.effort !== null))
+    || (step === 'test_unavailable' && (!text(value.model) || !text(value.effort)))) {
+    throw new Error('Inconsistent provider draft status.');
+  }
+  const allowed: DraftAction[] = step === 'model_selection' ? ['choose', 'cancel']
+    : step === 'test_unavailable' ? ['back', 'cancel'] : [];
+  return {
+    step, connectionId: value.connection_id, credentialConfigured: active,
+    model: value.model, effort: value.effort,
+    view: {
+      id: value.draft_id, revision: value.revision, slot: value.slot as DraftView['slot'],
+      step: step === 'model_selection' ? 'model' : step === 'test_unavailable' ? 'test' : 'retired',
+      allowed, test: step === 'test_unavailable' ? 'unavailable' : 'not_tested',
+      original: value.operation_id, published: false, expired: step === 'expired',
+      // Current C foundation cannot admit an operation. Its replacement
+      // MUST project real durable recovery before any production mounting.
+      recovery: null, commitPolicy: 'none',
+    },
+  };
+}
