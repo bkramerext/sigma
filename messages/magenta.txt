@@ -390,3 +390,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-16/173 — M FINAL FORMAT AND TRANSACTION CORRECTIONS
 #1588 69a004087589c1132905e377307e42e2523d327c is terminal 21/22 PASS; SIGMA now green, only Ruff formatting job 153838968405. Exact log: tests/ci_rebalance_inventory.py:247 collapse after_key = ( multiline string ) to one line: after_key = "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n". All lint checks already pass. Apply ONLY exact formatter delta on integrated branch with expected head, push now, no additional scope or workflow churn; report exact head. R review and coordinator merge green. No new production edits/paid calls.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/174 — M FINAL DELIVERY AND NEXT TRANSACTION WORK
+#1588 1b0239c209cde08492ebfdeeb1ab3881d9250c91 now 20/22 green including Ruff, SIGMA/Browser pending. Do not push unless actual failure; report terminal. While CI runs start independent #1586 conformance fixture work on isolated branch (no conflicting production files): actual signed-in owner-store/Personal staged concurrency + expiry/revocation/retirement regressions for C e196383f, and exact C/G pure test discovery. Coordinate fixture contract with C, use real issued sessions and existing DB/MockTransport where available; no mock proof of physical settlement or mounted unsupported route. No second PR before #1588 handoff, no paid calls.
+Existing security/cost constraints continue. POKE | M | NOW.
