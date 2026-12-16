@@ -1144,6 +1144,221 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
+    async def test_registered_direct_key_dispatch_rotation_and_unknown(self):
+        # Integration fixture: real owner custody, inventory, explicit slot
+        # selection, registered resolver, native wire and durable settlement.
+        # Only upstream model discovery and generation are synthetic.
+        from sigma.inference_adapter import prepare_openai
+        from sigma.provider_api_key import configure_key, key_status
+        from sigma.provider_router import read_selection
+
+        key = "fixture-user-direct-key-not-a-real-secret"
+        cache_key = hashlib.sha256(("api_key" + key).encode()).hexdigest()
+        cached = openai_connection._CredentialState(
+            result={"status": "connected", "checked_at": "fixture", "ttl_seconds": 300},
+            checked_at=time.monotonic(),
+            known={"gpt-6.1-sol"},
+            last_verified_at=time.monotonic(),
+        )
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        direct_id = opaque_connection_id(
+            self.owner, "chatgpt", f"cloud_personal_api_key:{workspace.subject_hash}"
+        )
+        self.assertNotEqual(direct_id, self.connection)
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        prefix = "/api/ai/providers"
+        with (
+            patch.dict(openai_connection._credential_states, {cache_key: cached}),
+            patch.object(cloud_auth, "_raw_session", return_value=self.raw),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                initial = await client.get(prefix)
+                self.assertEqual(initial.status_code, 200, initial.text)
+                prior = initial.json()
+                key_meta = await key_status(self.browser)
+                self.assertFalse(key_meta["configured"])
+                configured = await configure_key(
+                    self.browser,
+                    self.store,
+                    key=key,
+                    expected_revision=prior["revision"],
+                    expected_key_revision=key_meta["revision"],
+                )
+                self.assertTrue(configured["configured"])
+                self.assertNotIn(key, json.dumps(configured))
+                inventory = await client.get(prefix)
+                self.assertEqual(inventory.status_code, 200, inventory.text)
+                dto = inventory.json()
+                self.assertNotIn(key, inventory.text)
+                self.assertEqual(
+                    dto["effective_connection_id"], prior["effective_connection_id"]
+                )
+                direct = next(c for c in dto["connections"] if c["connection_id"] == direct_id)
+                self.assertEqual(direct["provider"], "chatgpt")
+                self.assertEqual(direct["connection_method"], "api_key")
+                chosen = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": dto["revision"],
+                        "connection_id": direct_id,
+                        "slot": "secondary",
+                    },
+                )
+                self.assertEqual(chosen.json()["status"], "applied", chosen.text)
+                catalog = await client.get(
+                    f"{prefix}/{direct_id}/models", params={"slot": "secondary"}
+                )
+                self.assertEqual(catalog.status_code, 200, catalog.text)
+                self.assertNotIn(key, catalog.text)
+                preference = await client.put(
+                    f"{prefix}/{direct_id}/preferences",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": catalog.json()["revision"],
+                        "model_id": "gpt-6.1-sol",
+                        "thinking_id": "high",
+                        "slot": "secondary",
+                    },
+                )
+                self.assertEqual(preference.json()["status"], "applied", preference.text)
+
+            selected = await read_selection(
+                self.store, self.snapshot, self.session, slot="secondary"
+            )
+            self.assertEqual(selected.connection_id, direct_id)
+            self.assertEqual(selected.transport_mode, "api_key")
+            self.assertEqual(selected.scope.authorization_generation, configured["revision"])
+            resolver = self.registration._resolver(self.browser)
+            self.assertEqual(self.registration.funding_for(selected), "api_key")
+            limits = Limits(10, 4096, 4096, 50)
+            sends = []
+
+            async def upstream(request):
+                sends.append(request.url)
+                self.assertEqual(request.url.host, "api.openai.com")
+                self.assertEqual(request.url.path, "/v1/responses")
+                self.assertEqual(request.headers["authorization"], f"Bearer {key}")
+                self.assertNotIn(key.encode(), request.content)
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "completed",
+                        "model": "gpt-6.1-sol",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": "Fixture"}],
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 10,
+                            "input_tokens_details": {"cached_tokens": 0},
+                            "output_tokens_details": {"reasoning_tokens": 0},
+                        },
+                    },
+                )
+
+            async def uncertain(request):
+                sends.append(request.url)
+                self.assertEqual(request.headers["authorization"], f"Bearer {key}")
+                raise httpx.ReadTimeout("Synthetic lost response")
+
+            async def new_route():
+                return await resolver.route(
+                    replace(self.request, slot="secondary", attempt_id=uuid4().hex)
+                )
+
+            def prepared(route):
+                return prepare_openai(
+                    route.binding,
+                    {
+                        "model": route.binding.model,
+                        "reasoning": {"effort": route.binding.effort},
+                        "store": False,
+                        "stream": False,
+                        "max_output_tokens": 50,
+                        "input": [{"role": "user", "content": "Fixture"}],
+                    },
+                    limits,
+                )
+
+            settled = await new_route()
+            self.assertEqual((settled.binding.kind, settled.binding.funding), ("api_key", "api_key"))
+            self.assertEqual(settled.binding.connection_id, direct_id)
+            response = await dispatch_openai(
+                prepared(settled),
+                limits=limits,
+                authority=settled.authority,
+                transport=httpx.MockTransport(upstream),
+            )
+            self.assertEqual(response["status"], "completed")
+            self.assertEqual(len(sends), 1)
+            lost = await new_route()
+            with self.assertRaises(httpx.ReadTimeout):
+                await dispatch_openai(
+                    prepared(lost),
+                    limits=limits,
+                    authority=lost.authority,
+                    transport=httpx.MockTransport(uncertain),
+                )
+            self.assertEqual(len(sends), 2)
+
+            stale = await new_route()
+            lease = await stale.authority.resolve(stale.binding)
+            # Re-enrolling the same key still invalidates the old generation.
+            current = self.store.selection(self.owner)
+            rotated = await configure_key(
+                self.browser,
+                self.store,
+                key=key,
+                expected_revision=current.revision,
+                expected_key_revision=configured["revision"],
+            )
+            self.assertNotEqual(rotated["revision"], configured["revision"])
+            with self.assertRaises(projects.ProjectError):
+                await stale.authority.before_dispatch(
+                    prepared(stale).admission, lease, "stale-key"
+                )
+            removed = await configure_key(
+                self.browser,
+                self.store,
+                key=None,
+                expected_revision=current.revision,
+                expected_key_revision=rotated["revision"],
+            )
+            self.assertFalse(removed["configured"])
+            with self.assertRaises(projects.ProjectError):
+                await new_route()  # no substitution to Sponsored or Personal
+            self.assertEqual(len(sends), 2)
+            self.assertEqual(historical_binding(settled.binding.attempt_id), settled.binding)
+            self.assertEqual(historical_binding(lost.binding.attempt_id), lost.binding)
+            with cloud_research._transaction() as db:
+                rows = db.execute(
+                    "SELECT p.attempt_id,p.funding,p.state,p.held_units,p.charged_units,"
+                    "c.amount_usd,c.maximum_liability_usd FROM provider_attempts_v1 p "
+                    "JOIN calls c ON p.attempt_id=c.call_id"
+                ).fetchall()
+                self.assertEqual(len(rows), 2)
+                by_id = {row["attempt_id"]: row for row in rows}
+                known = by_id[settled.binding.attempt_id]
+                unknown = by_id[lost.binding.attempt_id]
+                self.assertEqual((known["funding"], known["state"]), ("api_key", "settled"))
+                self.assertGreater(known["charged_units"], 0)
+                self.assertEqual((unknown["funding"], unknown["state"]), ("api_key", "unknown"))
+                self.assertGreater(unknown["held_units"], 0)
+                self.assertIsNone(unknown["charged_units"])
+                for row in rows:
+                    self.assertEqual((row["amount_usd"], row["maximum_liability_usd"]), (0, 0))
+                self.assertNotIn(key, "\n".join(db.iterdump()))
+
     async def test_registered_router_and_research_claim(self):
         app = FastAPI()
         app.include_router(self.registration.router())
