@@ -227,6 +227,10 @@ async def transaction_at(path: Path):
             from sigma.personal_staged_auth import recover_selection
 
             recover_selection(state_path, value)
+        if "prepared_direct_key_selection" in value:
+            from sigma.provider_draft_publication import recover_direct_key_selection
+
+            recover_direct_key_selection(state_path, value)
         # Expire private, uncommitted key drafts under the owner lock, even
         # when the obsolete browser never returns. This never touches ledger
         # evidence or committed credentials.

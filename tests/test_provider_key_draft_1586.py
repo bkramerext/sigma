@@ -100,9 +100,7 @@ class KeyDraftTests(IsolatedAsyncioTestCase):
         cancelled = await self.update(backed, action="cancel")
         self.assertEqual(cancelled["step"], "cancelled")
         reopened = ProviderSettings(self.root / "settings.sqlite3", explicit_only=True)
-        after = await provider_key_draft.update_key_draft(
-            self.browser, reopened, draft["draft_id"]
-        )
+        after = await provider_key_draft.update_key_draft(self.browser, reopened, draft["draft_id"])
         self.assertEqual(after, cancelled)
         self.assertEqual(after["operation_id"], draft["operation_id"])
         async with ai_store.transaction_at(self.root / self.browser.owner) as state:
@@ -117,9 +115,7 @@ class KeyDraftTests(IsolatedAsyncioTestCase):
             BrowserAuthority(self.browser.owner, "another-session", "another-proof"),
         ):
             with self.assertRaises(ProjectError):
-                await provider_key_draft.update_key_draft(
-                    browser, self.store, draft["draft_id"]
-                )
+                await provider_key_draft.update_key_draft(browser, self.store, draft["draft_id"])
         with patch.object(provider_key_draft.time, "time", return_value=10**12):
             expired = await self.update(draft)
         self.assertEqual(expired["step"], "expired")
@@ -180,21 +176,26 @@ class KeyDraftTests(IsolatedAsyncioTestCase):
     async def test_full_possible_send_history_does_not_lose_identity_or_secret_cleanup(self):
         # Simulate only the conservative marker that a future real admission
         # must persist BEFORE reservation. This does not claim any ledger row.
+        drafts = []
         for _ in range(32):
             draft = await self.begin()
+            drafts.append(draft)
             async with ai_store.transaction_at(self.root / self.browser.owner) as state:
                 state[provider_key_draft._DRAFTS][draft["draft_id"]]["admission_state"] = (
                     "possible_send"
                 )
-        with patch.object(provider_key_draft.time, "time", return_value=10**12):
-            with self.assertRaises(ProjectError):
-                await self.begin()
+        with (
+            patch.object(provider_key_draft.time, "time", return_value=10**12),
+            self.assertRaises(ProjectError),
+        ):
+            await self.begin()
         async with ai_store.transaction_at(self.root / self.browser.owner) as state:
             saved = state[provider_key_draft._DRAFTS]
             self.assertEqual(len(saved), 32)
             self.assertTrue(all(item["step"] == "expired" for item in saved.values()))
             self.assertTrue(all("token" not in item for item in saved.values()))
-            self.assertEqual(saved[draft["draft_id"]]["operation_id"], draft["operation_id"])
+            for draft in drafts:
+                self.assertEqual(saved[draft["draft_id"]]["operation_id"], draft["operation_id"])
         await self.assert_committed_unchanged()
 
     async def test_pending_personal_baseline_ignores_only_private_draft(self):

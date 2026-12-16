@@ -7,13 +7,18 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
+
 from sigma import (
     ai_store,
     cloud_auth,
     cloud_research,
     cloud_workspaces,
     login_sessions,
+    provider_api_key,
+    provider_draft_dispatch,
     provider_draft_ledger,
+    provider_draft_publication,
     provider_key_draft,
 )
 from sigma.projects import ProjectError
@@ -65,7 +70,10 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             fixture = patch.object(target, name, return_value=value)
             fixture.start()
             self.addCleanup(fixture.stop)
-        self.store = ProviderSettings(root / "settings.sqlite3", explicit_only=True)
+        assert cfg.database is not None
+        directory = cfg.database.parent / "provider-registration"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        self.store = ProviderSettings(directory / "provider-settings.sqlite3", explicit_only=True)
         self.selection = self.store.initialize(owner)
         draft = await provider_key_draft.begin_key_draft(
             self.browser,
@@ -145,6 +153,14 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ProjectError):
             await self.reserve()
+        with self.assertRaises(ProjectError):
+            await provider_draft_publication.publish_verified_draft(
+                self.browser,
+                self.store,
+                self.draft["draft_id"],
+                revision=self.draft["revision"],
+                operation_id=job.operation.operation_id,
+            )
         with cloud_research._transaction() as db:
             row = db.execute(
                 "SELECT attempt_id,result FROM admitted_workspace_operations_v1 "
@@ -152,9 +168,9 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
                 (job.operation.operation_id,),
             ).fetchone()
             self.assertEqual(tuple(row), (job.attempt_id, None))
-            self.assertIsNone(db.execute(
-                "SELECT 1 FROM calls WHERE session_id=?", (job.job_id,)
-            ).fetchone())
+            self.assertIsNone(
+                db.execute("SELECT 1 FROM calls WHERE session_id=?", (job.job_id,)).fetchone()
+            )
         self.assertEqual(self.store.selection(self.browser.owner), self.selection)
         reopened = await provider_key_draft.update_key_draft(
             self.browser, self.store, self.draft["draft_id"]
@@ -163,3 +179,110 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("back", reopened["actions"])
         self.assertFalse(reopened["generation_verified"])
         self.assertEqual(reopened["commit_policy"], "none")
+
+    async def test_mock_transport_actual_claim_and_settlement(self):
+        job = await self.reserve()
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            self.assertEqual(request.headers["Authorization"], "Bearer synthetic-draft-key-never-sent")
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "gpt-6-luna",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "OK"}],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 20,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 2},
+                    },
+                },
+            )
+
+        transport = httpx.MockTransport(respond)
+        status = await provider_draft_dispatch.execute_reserved_draft_offline(
+            self.browser, self.store, job, self.cache, self.rows, transport=transport
+        )
+        self.assertEqual(status["status"], "model_responded")
+        self.assertTrue(status["physical_receipt_verified"])
+        self.assertEqual(len(requests), 1)
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT state,funding,charged_units,conflict FROM provider_attempts_v1 "
+                "WHERE attempt_id=?",
+                (job.attempt_id,),
+            ).fetchone()
+            self.assertEqual(tuple(row), ("settled", "api_key", 4500, 0))
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)
+        async with provider_api_key.credential_fence(self.browser) as credential:
+            self.assertIsNone(credential)
+        with self.assertRaises(ProjectError):
+            await provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser, self.store, job, self.cache, self.rows, transport=transport
+            )
+        self.assertEqual(len(requests), 1)
+        receipt = await provider_draft_publication.publish_verified_draft(
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            operation_id=job.operation.operation_id,
+        )
+        self.assertEqual(receipt["status"], "applied")
+        self.assertEqual(
+            self.store.selection(self.browser.owner).requested, self.draft["connection_id"]
+        )
+        self.assertEqual(
+            self.store.preference(self.browser.owner, self.draft["connection_id"]).model_id,
+            "gpt-6-luna",
+        )
+        async with provider_api_key.credential_fence(self.browser) as credential:
+            assert credential is not None
+            self.assertEqual(credential.context["token"], "synthetic-draft-key-never-sent")
+            self.assertEqual(credential.generation, self.scope.authorization_generation)
+        replay = await provider_draft_publication.publish_verified_draft(
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            operation_id=job.operation.operation_id,
+        )
+        self.assertEqual(replay, receipt)
+        self.assertEqual(len(requests), 1)
+
+    async def test_cancel_before_claim_never_sends(self):
+        job = await self.reserve()
+        await provider_key_draft.update_key_draft(
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            action="cancel",
+        )
+
+        def forbidden(_request):
+            raise AssertionError("Cancelled draft must not dispatch")
+
+        with self.assertRaises(ProjectError):
+            await provider_draft_dispatch.execute_reserved_draft_offline(
+                self.browser,
+                self.store,
+                job,
+                self.cache,
+                self.rows,
+                transport=httpx.MockTransport(forbidden),
+            )
+        self.assertEqual(
+            provider_draft_ledger.original_draft_status(self.browser, job.operation.operation_id),
+            {"operation_id": job.operation.operation_id, "status": "unknown"},
+        )

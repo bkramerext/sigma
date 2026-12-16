@@ -44,9 +44,7 @@ def _baseline(db, store: ProviderSettings, owner: str, connection_id: str) -> di
             },
         }
         # Persisted JSON has lists, not tuples; compare the same representation.
-        slots[slot]["selection"]["last_selected"] = [
-            list(pair) for pair in selection.last_selected
-        ]
+        slots[slot]["selection"]["last_selected"] = [list(pair) for pair in selection.last_selected]
     return {"store_identity": store._read_identity(db), "slots": slots}
 
 
@@ -83,9 +81,8 @@ def _session_live(live: FencedRole, draft: dict) -> bool:
     return (
         row is not None
         and login_sessions.expiry(live.database, row) > cloud_auth._now()
-        and cloud_auth._authorization_in_db(
-            live.database, cfg, row["subject"], row["email"]
-        ) in ("member", "admin")
+        and cloud_auth._authorization_in_db(live.database, cfg, row["subject"], row["email"])
+        in ("member", "admin")
     )
 
 
@@ -129,6 +126,7 @@ def _project(draft: dict) -> dict:
         "cancelled": [],
         "expired": [],
         "stale": [],
+        "committed": [],
     }[step]
     possible_send = draft.get("admission_state") != _NEVER_ADMITTED
     if possible_send:
@@ -142,8 +140,8 @@ def _project(draft: dict) -> dict:
         "step": step,
         "actions": actions,
         "credential_configured": step in ("model_selection", "test_unavailable"),
-        "generation_verified": False,
-        "committed": False,
+        "generation_verified": step == "committed",
+        "committed": step == "committed",
         "execution_available": False,
         "recovery": (
             {
@@ -151,10 +149,11 @@ def _project(draft: dict) -> dict:
                 "phase": "test",
                 "revision": draft.get("diagnostic_intent", {}).get("revision", draft["revision"]),
             }
-            if possible_send
+            if possible_send and step != "committed"
             else None
         ),
         "commit_policy": "none",
+        "publication_receipt": draft.get("publication_receipt"),
         "model": draft.get("model"),
         "effort": draft.get("effort"),
         "mode": "standard",

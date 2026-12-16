@@ -62,9 +62,7 @@ def prepare_api_key_test(binding: InferenceBinding) -> OpenAIModelTest:
     bounds = reviewed_openai_bounds(prepared.admission)
     # Use the entire allowed diagnostic envelope for preview and consent,
     # not a guessed token count or a discounted cache price.
-    envelope = reviewed_openai_bounds(
-        admit_wire(binding, b" " * LIMITS.max_request_bytes, LIMITS)
-    )
+    envelope = reviewed_openai_bounds(admit_wire(binding, b" " * LIMITS.max_request_bytes, LIMITS))
     maximum = maximum_liability(envelope.tariff, envelope.input_tokens, envelope.output_tokens)
     actual = maximum_liability(bounds.tariff, bounds.input_tokens, bounds.output_tokens)
     from sigma.cloud_research import USD_UNITS

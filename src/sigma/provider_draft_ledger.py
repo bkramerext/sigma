@@ -237,20 +237,29 @@ def original_draft_status(browser: BrowserAuthority, operation_id: str) -> dict:
     No missing row, billing-only receipt or uncertain attempt is success.
     This adapter is read-only and never dispatches, releases holds or commits.
     """
+    with provider_api_key.role_fence(browser):
+        return _original_draft_status_locked(browser, operation_id)
+
+
+def _original_draft_status_locked(
+    browser: BrowserAuthority, operation_id: str, *, expected_intent: dict | None = None
+) -> dict:
+    """Read-only original proof while the caller already holds the role fence."""
     workspace = verified_workspace(browser)
     database = cloud_research._database().resolve()
     if not database.exists():
         return {"operation_id": operation_id, "status": "unknown"}
     uri = database.as_uri() + "?mode=ro"
-    with provider_api_key.role_fence(browser), closing(
-        sqlite3.connect(uri, uri=True, timeout=5)
-    ) as db:
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='admitted_workspace_operations_v1'"
-        ).fetchone() is None:
+        if (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admitted_workspace_operations_v1'"
+            ).fetchone()
+            is None
+        ):
             return {"operation_id": operation_id, "status": "unknown"}
         row = db.execute(
             "SELECT * FROM admitted_workspace_operations_v1 "
@@ -263,6 +272,8 @@ def original_draft_status(browser: BrowserAuthority, operation_id: str) -> dict:
         intent = marker.get("draft_model_test")
         if not isinstance(intent, dict) or intent.get("purpose") != "staged_direct_key_model_test":
             raise ProjectError("Original draft diagnostic unavailable.")
+        if expected_intent is not None and intent != expected_intent:
+            raise ProjectError("Original draft diagnostic intent changed.")
         binding = InferenceBinding(**intent["binding"])
         op = WorkspaceOperation(**marker["operation"])
         test = prepare_api_key_test(binding)

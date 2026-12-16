@@ -445,9 +445,14 @@ def check_workspace_claim(
         return
     op = job.operation
     if op.kind == "test_model":
-        from sigma.provider_model_test import validate_diagnostic_claim
+        if "draft_model_test" in json.loads(job.marker):
+            from sigma.provider_draft_dispatch import validate_draft_claim
 
-        validate_diagnostic_claim(policy, binding, wire, job)
+            validate_draft_claim(policy, binding, wire, job)
+        else:
+            from sigma.provider_model_test import validate_diagnostic_claim
+
+            validate_diagnostic_claim(policy, binding, wire, job)
         _require_no_native_claim(db, op)
     elif policy.diagnostic_claim is not None:
         raise ProjectError("Diagnostic authority cannot claim another operation.")

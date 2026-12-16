@@ -165,8 +165,10 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(attempt.status, "cancelled")
                 self.assertIsNone(attempt.staged_record)
                 return attempt_id
+
             async def interleave_after_validation(*args, **kwargs):
                 record = await original_validate(*args, **kwargs)
+                assert during_exchange is not None
                 await during_exchange()
                 return record
 
@@ -322,11 +324,11 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     # Interleave an actual OAuth callback and private key draft.
                     baseline_selection = store.selection(fixture.owner)
                     key_before = await provider_api_key.key_status(fixture.browser)
-                    drafts = []
+                    draft_tasks = []
 
                     async def stage_during_exchange():
-                        drafts.append(
-                            await provider_key_draft.begin_key_draft(
+                        task = asyncio.create_task(
+                            provider_key_draft.begin_key_draft(
                                 fixture.browser,
                                 store,
                                 slot="secondary",
@@ -335,13 +337,15 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                                 expected_key_revision=key_before["revision"],
                             )
                         )
+                        draft_tasks.append(task)
+                        await asyncio.sleep(0)
+                        self.assertFalse(task.done())
 
                     pending = await complete(client, during_exchange=stage_during_exchange)
+                    drafts = await asyncio.gather(*draft_tasks)
                     self.assertEqual(len(drafts), 1)
                     self.assertEqual(store.selection(fixture.owner), baseline_selection)
-                    self.assertEqual(
-                        await provider_api_key.key_status(fixture.browser), key_before
-                    )
+                    self.assertEqual(await provider_api_key.key_status(fixture.browser), key_before)
                     response = await client.post(
                         "/api/ai/personal/stage/commit-selection",
                         json={
@@ -357,9 +361,7 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(stale["step"], "stale")
                     self.assertFalse(stale["generation_verified"])
-                    self.assertEqual(
-                        await provider_api_key.key_status(fixture.browser), key_before
-                    )
+                    self.assertEqual(await provider_api_key.key_status(fixture.browser), key_before)
 
                     # Revoke a real second login, then retire its draft using
                     # the surviving owner session rather than obsolete proof.
@@ -401,9 +403,7 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn("token", expired)
                         self.assertEqual(expired["operation_id"], fresh["operation_id"])
                     self.assertEqual(store.selection(fixture.owner).revision, revision)
-                    self.assertEqual(
-                        await provider_api_key.key_status(fixture.browser), key_before
-                    )
+                    self.assertEqual(await provider_api_key.key_status(fixture.browser), key_before)
                 finally:
                     cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     for attempt in chatgpt_auth._attempts.values():
