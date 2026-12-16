@@ -30,6 +30,7 @@ def main():
     execute_ids = []
     test_scenario = "blocked"
     original_results = {}
+    one_shot_spent = False
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get(
@@ -43,6 +44,7 @@ def main():
             )
 
             def route_request(route):
+                nonlocal one_shot_spent
                 url = urlsplit(route.request.url)
                 origin = urlsplit(UI)
                 if (url.scheme, url.netloc) != (origin.scheme, origin.netloc):
@@ -62,7 +64,16 @@ def main():
                             )
                             return
                         catalog = fixture.catalog(GEMINI, slot)
-                        ready = test_scenario != "blocked"
+                        one_shot = test_scenario.startswith("one_shot")
+                        used = one_shot and one_shot_spent and test_scenario != "one_shot_race"
+                        ready = test_scenario != "blocked" and not used
+                        amount = "1.58" if one_shot else ("0.005" if ready else "1.576704")
+                        status = (
+                            "one_shot_used"
+                            if used
+                            else ("ready" if ready else "cost_bound_unavailable")
+                        )
+                        ceiling = "1.58" if one_shot and not used else "0.01"
                         route.fulfill(
                             json={
                                 "operation_id": operation_id,
@@ -77,12 +88,13 @@ def main():
                                 "preference_revision": catalog["revision"],
                                 "budget_commitment": "a" * 64,
                                 "scope_commitment": "b" * 64,
-                                "maximum_reviewed_liability_usd": "0.005" if ready else "1.576704",
-                                "maximum_test_liability_usd": "0.01",
+                                "one_shot": one_shot and not used,
+                                "maximum_reviewed_liability_usd": amount,
+                                "maximum_test_liability_usd": ceiling,
                                 "total_token_bound": 1049088,
                                 "output_token_bound": 512,
                                 "execution_available": ready,
-                                "status": "ready" if ready else "cost_bound_unavailable",
+                                "status": status,
                             }
                         )
                     elif url.path == "/api/ai/providers/model-test/execute":
@@ -90,16 +102,30 @@ def main():
                         consent = route.request.post_data_json
                         operation_id = consent["operation_id"]
                         assert operation_id == test_ids[-1] and operation_id not in execute_ids
-                        assert consent["slot"] == "secondary" and consent["consented"] is True
+                        assert consent["slot"] in ("primary", "secondary")
+                        assert consent["consented"] is True
                         assert (
                             consent["model"]
-                            == fixture.catalog(GEMINI, "secondary")["selected_model_id"]
+                            == fixture.catalog(GEMINI, consent["slot"])["selected_model_id"]
                         )
                         assert consent["effort"] == "high" and consent["mode"] == "standard"
                         assert consent["budget_commitment"] == "a" * 64
                         assert consent["scope_commitment"] == "b" * 64
+                        assert consent["one_shot"] is test_scenario.startswith("one_shot")
+                        assert "authorization_mode" not in consent
+                        assert "maximum_test_liability_usd" not in consent
+                        if test_scenario.startswith("one_shot"):
+                            if one_shot_spent:
+                                assert test_scenario == "one_shot_race"
+                                route.fulfill(status=409, json={"status": "one_shot_used"})
+                                return
+                            one_shot_spent = True
                         execute_ids.append(operation_id)
-                        http = 200 if test_scenario in ("success", "lost_success") else 404
+                        http = (
+                            200
+                            if test_scenario in ("success", "lost_success", "one_shot_lost")
+                            else 404
+                        )
                         result = {
                             "slot": "secondary",
                             "status": "model_responded" if http == 200 else "unknown_held",
@@ -108,7 +134,7 @@ def main():
                             "execution_available": False,
                         }
                         original_results[operation_id] = result
-                        if test_scenario == "lost_success":
+                        if test_scenario in ("lost_success", "one_shot_lost"):
                             route.abort()
                         else:
                             route.fulfill(json=result)
@@ -434,6 +460,60 @@ def main():
             assert_unchanged(start, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
+
+            # Separate mock browser session with a single deployment-wide grant.
+            # Original ordinary tests above use their own independent mock policy.
+            page.close()
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+            fixture.selected["primary"] = GEMINI
+            fixture.preferences["primary", GEMINI] = ("gemini-3.6-flash", "high", 1)
+            start = fixture.readback()
+            test_scenario = "one_shot_lost"
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            primary = dialog.get_by_role("tab", name="Primary", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            toast = dialog.locator(".model-provider-error-toast")
+            open_dialog()
+            ready_slot(secondary, start.secondary)
+            expect(
+                dialog.get_by_text("one-time Gemini test may cost up to $1.58", exact=False)
+            ).to_be_visible()
+            test_model.click()
+            expect(toast).to_contain_text("outcome is unknown")
+            assert one_shot_spent and len(execute_ids) == 4
+            original = execute_ids[-1]
+            close_dialog()
+            open_dialog()
+            ready_slot(secondary, start.secondary)
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
+            assert len(execute_ids) == 4
+            test_model.click()
+            expect(toast).to_contain_text("authorization has already been used")
+            assert len(execute_ids) == 4 and test_ids[-1] != original
+            ready_slot(primary, start.primary)
+            test_model.click()
+            expect(toast).to_contain_text("authorization has already been used")
+            assert len(execute_ids) == 4
+            # A stale ready preview may race with another window's consumption.
+            # The server's 409 must be truthful, not another physical dispatch.
+            test_scenario = "one_shot_race"
+            test_model.click()
+            expect(toast).to_contain_text("authorization has already been used")
+            expect(test_model).to_be_enabled()
+            assert len(execute_ids) == 4
+            assert sum(path.endswith("/model-test/execute") for _, path, _ in api_requests) == 5
+            close_dialog()
+            assert_unchanged(start, fixture.readback())
+            assert not fixture.mutations and not fixture.errors and not escaped
             print("Dual-PMT settings browser acceptance passed", flush=True)
         finally:
             browser.close()
