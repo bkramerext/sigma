@@ -35,7 +35,7 @@ export function projectKeyDraft(value: unknown): KeyDraftProjection {
   if (!record(value) || !text(value.step) || !Object.prototype.hasOwnProperty.call(steps, value.step)
     || Object.keys(value).some(key => !fields.has(key))
     || !text(value.draft_id) || !text(value.revision) || !text(value.connection_id)
-    || !text(value.operation_id) || !['primary', 'secondary'].includes(String(value.slot))
+    || !text(value.operation_id) || (value.slot !== 'primary' && value.slot !== 'secondary')
     || value.mode !== 'standard' || value.generation_verified !== false
     || value.committed !== false || value.execution_available !== false
     || !nullableText(value.model) || !nullableText(value.effort)
