@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from html import escape
-from urllib.parse import urlencode
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
+from html import escape
 from typing import TYPE_CHECKING, Literal, cast
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -1088,9 +1088,7 @@ async def diagnose_model_test(
         "effort": selected.effort,
         "region": selected.scope.location,
         "funding": "google_project",
-        "project_access": {
-            key: validation[key] for key in ("iam", "vertex_api", "billing")
-        },
+        "project_access": {key: validation[key] for key in ("iam", "vertex_api", "billing")},
         "generation_verified": False,
         "physical_receipt_verified": False,
         "execution_available": False,
@@ -1169,7 +1167,6 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                 )
         return JSONResponse(result, headers=headers)
 
-
     def cli_handoff(request: Request, state: str):
         cfg = cloud_auth.config()
         if (
@@ -1212,7 +1209,7 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
         return HTMLResponse(
             "<!doctype html><meta charset='utf-8'><title>SIGMA model diagnosis</title>"
             f"<h1>Confirm SIGMA account</h1><p>Signed in as {account}.</p>"
-            f"<p>Diagnose the saved {slot} model. No model generation or charge.</p>"
+            f"<p>Diagnose the saved {slot} model. No model generation.</p>"
             f"<form method='post' action='{action}'><button>Diagnose</button></form>",
             headers=cli_headers,
         )

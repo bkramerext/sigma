@@ -10,6 +10,8 @@ from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -28,6 +30,7 @@ from sigma import (
     cloud_personal,
     cloud_research,
     cloud_workspaces,
+    local_model_test_cli,
     openai_connection,
     projects,
     research_auxiliary_ingress,
@@ -42,8 +45,8 @@ from sigma.provider_admission import _receipt_digest, _receipt_from_row
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_model_test import (
     ModelTestConsent,
-    diagnose_model_test,
     budget_commitment,
+    diagnose_model_test,
     execute_model_test,
     model_test_budget,
     model_test_status,
@@ -222,9 +225,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             if private:
                 self.assertNotIn(private, preview.text)
 
-        diagnosis = await diagnose_model_test(
-            registration, browser, "secondary", str(uuid4())
-        )
+        diagnosis = await diagnose_model_test(registration, browser, "secondary", str(uuid4()))
         self.assertEqual(diagnosis["model"], selected.model)
         self.assertEqual(diagnosis["effort"], "high")
         self.assertEqual(diagnosis["project_access"]["iam"], "verified")
@@ -238,6 +239,36 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             selected.connection_id,
         ):
             self.assertNotIn(private, json.dumps(diagnosis))
+
+        with (
+            TemporaryDirectory() as root,
+            patch.object(local_model_test_cli, "auth_root", return_value=Path(root)),
+        ):
+            operation_id = str(uuid4())
+            with local_model_test_cli.handoff("secondary", operation_id, False, None) as state:
+                page = await diagnostic_request("GET", "cli-diagnose", params={"state": state})
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("Confirm SIGMA account", page.text)
+                invalid = await diagnostic_request(
+                    "POST", "cli-diagnose", params={"state": state, "confirmation": "wrong"}
+                )
+                self.assertEqual(invalid.status_code, 404)
+                confirmation = semantic_digest((state, browser.owner, browser.generation))
+                completed = await diagnostic_request(
+                    "POST", "cli-diagnose", params={"state": state, "confirmation": confirmation}
+                )
+                self.assertEqual(completed.status_code, 200, completed.text)
+                result = local_model_test_cli._read(
+                    local_model_test_cli._directory(state) / "result.json"
+                )
+                self.assertEqual(result["operation_id"], operation_id)
+                self.assertEqual(result["slot"], "secondary")
+                self.assertEqual(result["status"], "cost_bound_unavailable")
+                self.assertFalse(result["generation_verified"])
+                duplicate = await diagnostic_request(
+                    "POST", "cli-diagnose", params={"state": state, "confirmation": confirmation}
+                )
+                self.assertEqual(duplicate.status_code, 404)
 
         def execute_body(preview_data):
             keys = (

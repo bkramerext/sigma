@@ -63,10 +63,7 @@ def pending(state: str) -> dict:
         or UUID(data["operation_id"]).version != 4
         or (
             data.get("window") is not None
-            and (
-                not isinstance(data["window"], str)
-                or not _STATE.fullmatch(data["window"])
-            )
+            and (not isinstance(data["window"], str) or not _STATE.fullmatch(data["window"]))
         )
         or (directory / "result.json").exists()
     ):
@@ -80,7 +77,7 @@ def publish(state: str, result: dict) -> None:
     pending(state)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as stream:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, delete=False) as stream:
             temporary = Path(stream.name)
             json.dump(result, stream)
             stream.flush()
@@ -100,7 +97,7 @@ def handoff(slot: str, operation_id: str, status_only: bool, window: str | None)
     directory.mkdir(mode=0o700)
     try:
         fd = os.open(directory / "request.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(
                 {
                     "slot": slot,
