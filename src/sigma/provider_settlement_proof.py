@@ -254,9 +254,13 @@ def _read(
         "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
         (attempt_id,),
     ).fetchone()
-    if row is None and auxiliary is not None and db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
-    ).fetchone():
+    if (
+        row is None
+        and auxiliary is not None
+        and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+        ).fetchone()
+    ):
         return _read_native_compiler(
             db,
             workspace_id=workspace_id,
