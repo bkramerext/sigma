@@ -414,3 +414,8 @@ Previous scope/security constraints continue. POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/172 — R TERMINAL REPAIR AND REVIEW
 Your exact #1588 source PASS and terminal failure triage accepted. M directed to repair two known failures together. While M does this, independently review actual C #1586 staged draft successor 3412ff8c68baed249ca748b12cb55214f1725aab: existing owner store, mutual exclusion with Personal full-state staging, draft expiry/retirement/history, role/owner/session CAS, stable prospective nonce, no active mutation, shared rotation denial, no fake status; verify concrete code/test findings only. Review G successor when published. Review #1588 exact repair diff and new CI on publication, especially no weakening workflow contract and real browser evidence. No edits, paid calls or repeat baseline.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/173 — R FINAL FORMAT AND TRANSACTION CORRECTIONS
+#1588 69a00408 terminal 21/22 pass including SIGMA; only Ruff formatter on tests/ci_rebalance_inventory.py:247. M assigned exact one-line repair. Review successor on publication and verify green, no repeated baseline. C/G assigned specific #1586 fixes from your review; review actual deltas when available, especially Personal mutual exclusion, bounded retired identity, expiry, authoritative retry suppression. No edits or paid calls.
+POKE | R | NOW.
