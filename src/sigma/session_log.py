@@ -2075,6 +2075,349 @@ def _transcript_state_version(
     return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
 
 
+def original_interrupted_attempt_diagnostic(path_value: str, session_id: str) -> dict[str, Any]:
+    """Inspect one original registered Vertex unknown receipt, never authorize replay.
+
+    The saved role is descriptive session metadata. The ledger authenticates
+    the physical claim, not an independent historical role/semantic commitment.
+    A recorded per-attempt hold is not proof of the entire historical budget.
+    """
+    import sqlite3
+    from contextlib import closing
+    from dataclasses import asdict
+
+    from sigma import cloud_auth, cloud_research, project_collaboration, research_sessions
+    from sigma.inference_adapter import InferenceBinding
+    from sigma.projects import ProjectError, project_read_lock
+    from sigma.provider_accounting import maximum_liability
+    from sigma.provider_admission import (
+        _binding_json,
+        _digest,
+        _read_tariff,
+        _receipt_digest,
+        _receipt_from_row,
+        _units,
+    )
+    from sigma.provider_pmt import pmt_for_binding
+    from sigma.provider_settlement_proof import _read_original_run
+    from sigma.provider_vertex_models import VERTEX_MODELS
+    from sigma.research_role_ingress import VERSION
+
+    def deny() -> ProjectError:
+        return ProjectError("Original interrupted attempt unavailable or access denied.")
+
+    try:
+        if str(UUID(session_id)) != session_id:
+            raise deny()
+        principal = cloud_auth.current_principal()
+        workspace = cloud_workspaces.current()
+        if (
+            principal is None
+            or workspace is None
+            or workspace.guest
+            or principal.subject != workspace.verified_subject
+            or principal.email.casefold() != (workspace.email or "").casefold()
+        ):
+            raise deny()
+        with project_read_lock(path_value) as resolved:
+            path = str(resolved)
+            project_id = inspect_project(path).project.id
+            project_collaboration.require_execution_operator(
+                path, "session", session_id, "Research session"
+            )
+            record = research_sessions._read(path, session_id)
+            if (
+                record.get("id") != session_id
+                or record.get("project_id") != project_id
+                or record.get("status") not in ("paused", "stopped")
+                or record.get("inference_admission_version") != VERSION
+            ):
+                raise deny()
+            candidates = [step for step in record["steps"] if step.get("status") == "interrupted"]
+            if len(candidates) != 1:
+                raise deny()
+            step = candidates[0]
+            observation = step["inference_observation"]
+            attempt_id, claim_id, wire = (
+                step["attempt_id"],
+                observation["claim_id"],
+                observation["request_sha256"],
+            )
+            role = step["role"]
+            model, effort = observation["model"], observation["reasoning_effort"]
+            checkpoint = step["semantic_checkpoint"]
+            if (
+                role not in ("investigator", "skeptic")
+                or str(UUID(attempt_id)) != attempt_id
+                or step["id"] != attempt_id
+                or sum(item.get("id") == attempt_id for item in record["steps"]) != 1
+                or not re.fullmatch(r"[0-9a-f]{32}", claim_id)
+                or not re.fullmatch(r"[0-9a-f]{64}", wire)
+                or type(step["cycle"]) is not int
+                or step["cycle"] < 1
+                or sum(
+                    branch.get("strategy_id") == step["strategy_id"]
+                    for branch in record["strategy_runs"]
+                )
+                != 1
+                or checkpoint.get("version") != VERSION
+                or checkpoint.get("role") != role
+                or not re.fullmatch(r"[0-9a-f]{64}", checkpoint["sha256"])
+                or step.get("inference_admission_version") != VERSION
+                or step.get("failure_kind") != "admitted_attempt_not_accepted"
+                or observation["attempt_id"] != attempt_id
+                or observation["provider"] != "vertex"
+                or observation["funding"] != "google_project"
+                or observation["receipt_state"] != "unknown"
+                or model not in VERTEX_MODELS
+                or effort not in VERTEX_MODELS[model].efforts
+                or (step["model"], step["reasoning_effort"]) != (model, effort)
+            ):
+                raise deny()
+            locator = cloud_research._project_relpath({"project_path": path}, workspace.path)
+            key = record.get("idempotency_key")
+            if not locator or not isinstance(key, str) or not key:
+                raise deny()
+            uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                job = db.execute(
+                    "SELECT owner,workspace_id,project_id,project_relpath,idempotency_key "
+                    "FROM admitted_research_jobs_v1 WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+                if job is None or tuple(job) != (
+                    principal.subject,
+                    workspace.workspace_id,
+                    project_id,
+                    locator,
+                    key,
+                ):
+                    raise deny()
+                original = _read_original_run(
+                    db,
+                    project_id=project_id,
+                    session_id=session_id,
+                    idempotency_key=key,
+                    required_workspace_id=workspace.workspace_id,
+                )
+                if (
+                    original is None
+                    or not original.input_policy_present
+                    or original.job_status not in ("paused", "terminal", "interrupted")
+                    or not any(
+                        item.attempt_id == attempt_id and item.state in ("unknown", "unverified")
+                        for item in original.attempts
+                    )
+                ):
+                    raise deny()
+                for table in (
+                    "native_session_attempts_v1",
+                    "admitted_research_auxiliary_intents_v1",
+                ):
+                    if (
+                        db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                        ).fetchone()
+                        and db.execute(
+                            f"SELECT 1 FROM {table} WHERE attempt_id=?", (attempt_id,)
+                        ).fetchone()
+                    ):
+                        raise deny()
+                row = db.execute(
+                    "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+                ).fetchone()
+                snapshot = db.execute(
+                    "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 "
+                    "WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                if (
+                    row is None
+                    or snapshot is None
+                    or not snapshot["session_generation"]
+                    or (
+                        row["workspace_id"],
+                        row["job_id"],
+                        row["operation_id"],
+                        row["claim_id"],
+                        row["wire_sha"],
+                        row["family"],
+                        row["kind"],
+                        row["funding"],
+                        row["model"],
+                        row["effort"],
+                    )
+                    != (
+                        workspace.workspace_id,
+                        session_id,
+                        session_id,
+                        claim_id,
+                        wire,
+                        "vertex",
+                        "gemini",
+                        "google_project",
+                        model,
+                        effort,
+                    )
+                    or row["wire_bytes"] != observation["request_bytes"]
+                    or row["state"] != "unknown"
+                    or row["conflict"] not in (0, 1)
+                ):
+                    raise deny()
+                binding = InferenceBinding(**json.loads(snapshot["binding_json"]))
+                if (
+                    _binding_json(binding) != snapshot["binding_json"]
+                    or _digest(binding) != row["binding_digest"]
+                    or (
+                        binding.owner,
+                        binding.project,
+                        binding.operation_id,
+                        binding.attempt_id,
+                        binding.family,
+                        binding.kind,
+                        binding.model,
+                        binding.effort,
+                        binding.funding,
+                        binding.connection_id,
+                        binding.location,
+                        binding.reasoning_mode,
+                    )
+                    != (
+                        principal.subject,
+                        project_id,
+                        session_id,
+                        attempt_id,
+                        "vertex",
+                        "gemini",
+                        model,
+                        effort,
+                        "google_project",
+                        observation["connection_id"],
+                        "global",
+                        "standard",
+                    )
+                    or step["pmt"] != asdict(pmt_for_binding(binding))
+                ):
+                    raise deny()
+                cap = db.execute(
+                    "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                    "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                    (workspace.workspace_id, session_id),
+                ).fetchone()
+                count, reserved = db.execute(
+                    "SELECT COUNT(*),COALESCE(SUM(token_reservation),0) FROM calls "
+                    "WHERE workspace_id=? AND session_id=?",
+                    (workspace.workspace_id, session_id),
+                ).fetchone()
+                if cap is None or count > cap["call_limit"] or reserved > cap["token_limit"]:
+                    raise deny()
+                # Match the mixed-history admission rule without granting new authority.
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='native_session_attempts_v1'"
+                ).fetchone():
+                    native = db.execute(
+                        "SELECT n.state,c.status FROM native_session_attempts_v1 n "
+                        "LEFT JOIN calls c ON c.call_id=n.attempt_id "
+                        "AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
+                        "WHERE n.workspace_id=? AND n.job_id=?",
+                        (workspace.workspace_id, session_id),
+                    ).fetchall()
+                    if native and (
+                        cap["cost_scope"] != "metered"
+                        or original.cumulative_input_limit is not None
+                        or any(tuple(item) != ("settled", "usage_estimated") for item in native)
+                    ):
+                        raise deny()
+                call = db.execute(
+                    "SELECT workspace_id,session_id,status,token_reservation,input_tokens,"
+                    "output_tokens,amount_usd,maximum_liability_usd FROM calls WHERE call_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                held, tokens = row["held_units"], row["token_hold"]
+                incoming, outgoing = row["input_bound"], row["output_bound"]
+                if (
+                    type(held) is not int
+                    or type(cap["cost_limit_units"]) is not int
+                    or not 0 < held <= cap["cost_limit_units"]
+                    or type(tokens) is not int
+                    or not 0 < tokens <= cap["token_limit"]
+                    or type(incoming) is not int
+                    or type(outgoing) is not int
+                    or not 0 < incoming <= cap["token_limit"]
+                    or not 0 < outgoing <= cap["token_limit"]
+                    or type(row["wire_bytes"]) is not int
+                    or not 0 < row["wire_bytes"] <= incoming
+                    or (
+                        original.cumulative_input_limit is not None
+                        and incoming > original.cumulative_input_limit
+                    )
+                    or tokens != incoming + outgoing
+                    or held
+                    != _units(maximum_liability(_read_tariff(row["tariff"]), incoming, outgoing))
+                    or any(
+                        row[field] is not None
+                        for field in (
+                            "charged_units",
+                            "observed_input",
+                            "observed_output",
+                            "receipt_digest",
+                        )
+                    )
+                    or call is None
+                    or tuple(call)
+                    != (workspace.workspace_id, session_id, "unknown", tokens, None, None, 0, 0)
+                ):
+                    raise deny()
+                receipts = db.execute(
+                    "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? LIMIT 17",
+                    (attempt_id,),
+                ).fetchall()
+                conflict = bool(row["conflict"]) or len(receipts) > 1
+                status = None
+                if len(receipts) == 1 and not conflict:
+                    receipt = _receipt_from_row(receipts[0])
+                    if (
+                        _receipt_digest(receipt) != receipts[0]["digest"]
+                        or receipt.state != "unknown"
+                        or receipt.observed_effective_mode is not None
+                        or asdict(receipt.usage) != observation["usage"]
+                    ):
+                        conflict = True
+                    elif type(receipt.http_status) is int and 100 <= receipt.http_status <= 599:
+                        status = receipt.http_status
+                return {
+                    "saved_role": role,
+                    "semantic_role_ledger_verified": False,
+                    "physical_binding_matched": True,
+                    "provider": "vertex",
+                    "model": model,
+                    "reasoning_effort": effort,
+                    "funding": "google_project",
+                    "region": "global",
+                    "http_status": status,
+                    "receipt_state": "unknown",
+                    "ledger_state": "unknown",
+                    "per_attempt_hold_recorded": True,
+                    "usage_known": False,
+                    "conflict": conflict,
+                }
+    except (
+        sqlite3.Error,
+        cloud_research.CloudResearchUnavailable,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        DecimalException,
+    ) as exc:
+        raise deny() from exc
+
+
 def original_compiler_attempt_diagnostic(path_value: str, session_id: str) -> dict[str, Any]:
     """Owner-only, read-only diagnostic for the original closed Vertex 404.
 

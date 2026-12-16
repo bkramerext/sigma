@@ -3068,8 +3068,19 @@ def research_session_log_view(
     after: int = 0,
     state_version: str | None = None,
     original_compiler_attempt: bool = False,
+    original_interrupted_attempt: bool = False,
 ):
     try:
+        if original_interrupted_attempt:
+            if original_compiler_attempt:
+                raise ProjectError("Ambiguous diagnostic selection.")
+            return JSONResponse(
+                session_log.original_interrupted_attempt_diagnostic(path, session_id),
+                headers={
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
         if original_compiler_attempt:
             return JSONResponse(
                 session_log.original_compiler_attempt_diagnostic(path, session_id),

@@ -7,6 +7,8 @@ import os
 import time
 import unittest
 from contextlib import ExitStack, nullcontext
+from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -36,6 +38,7 @@ from sigma import (
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
+from sigma.provider_admission import _receipt_digest, _receipt_from_row
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
@@ -605,11 +608,186 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             self.assertIn("call.recovery_paused", event_kinds)
                             self.assertNotIn("research.context_blocked", event_kinds)
                             self.assertIn("Provider attempt was not accepted", saved["message"])
+                            await self._assert_original_interrupted_attempt(
+                                client, endpoint, run_id, path, saved, row, read
+                            )
+                            self.assertEqual(len(sends), 3)
                 finally:
                     worker = rs._tasks.get(run_id) if run_id is not None else None
                     if worker is not None and not worker.done():
                         worker.cancel()
                         await asyncio.gather(worker, return_exceptions=True)
+
+    async def _assert_original_interrupted_attempt(
+        self, client, endpoint, run_id, path, saved, physical, read
+    ):
+        attempt_id = physical["attempt_id"]
+        params = {"path": path, "original_interrupted_attempt": "true"}
+        url = f"{endpoint}/{run_id}/log"
+        expected = {
+            "saved_role": "skeptic",
+            "semantic_role_ledger_verified": False,
+            "physical_binding_matched": True,
+            "provider": "vertex",
+            "model": physical["model"],
+            "reasoning_effort": physical["effort"],
+            "funding": "google_project",
+            "region": "global",
+            "http_status": 404,
+            "receipt_state": "unknown",
+            "ledger_state": "unknown",
+            "per_attempt_hold_recorded": True,
+            "usage_known": False,
+            "conflict": False,
+        }
+
+        def ledger_snapshot():
+            with cloud_research._transaction() as db:
+                return tuple(db.iterdump())
+
+        async def check(status_code, expected_body=None):
+            before = ledger_snapshot()
+            response = await client.get(url, params=params)
+            self.assertEqual(response.status_code, status_code, response.text)
+            if expected_body is not None:
+                self.assertEqual(response.json(), expected_body)
+                # Authenticated middleware normalizes the response to no-store.
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+            else:
+                self.assertEqual(
+                    response.json(), {"detail": "Session log not found or access denied."}
+                )
+            self.assertEqual(ledger_snapshot(), before)
+            for secret in (attempt_id, physical["claim_id"], physical["wire_sha"]):
+                self.assertNotIn(secret, response.text)
+
+        await check(200, expected)
+        self.assertEqual(read(run_id), saved)
+        # The interrupted claim fits this forged ceiling alone, but the original
+        # mixed native/registered reservations no longer fit together.
+        with cloud_research._transaction() as db:
+            cap_args = (physical["workspace_id"], run_id)
+            cap_token_limit = db.execute(
+                "SELECT token_limit FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                cap_args,
+            ).fetchone()[0]
+            aggregate_tokens = db.execute(
+                "SELECT SUM(token_reservation) FROM calls WHERE workspace_id=? AND session_id=?",
+                cap_args,
+            ).fetchone()[0]
+            self.assertGreater(aggregate_tokens, physical["token_hold"])
+            db.execute(
+                "UPDATE provider_job_caps_v1 SET token_limit=? WHERE workspace_id=? AND job_id=?",
+                (physical["token_hold"], *cap_args),
+            )
+        try:
+            await check(404)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "UPDATE provider_job_caps_v1 SET token_limit=? "
+                    "WHERE workspace_id=? AND job_id=?",
+                    (cap_token_limit, *cap_args),
+                )
+        await check(200, expected)
+        for field, forged in (("owner", "wrong-owner"), ("project_id", "wrong-project")):
+            with cloud_research._transaction() as db:
+                original = db.execute(
+                    f"SELECT {field} FROM admitted_research_jobs_v1 WHERE session_id=?",
+                    (run_id,),
+                ).fetchone()[0]
+                db.execute(
+                    f"UPDATE admitted_research_jobs_v1 SET {field}=? WHERE session_id=?",
+                    (forged, run_id),
+                )
+            try:
+                await check(404)
+            finally:
+                with cloud_research._transaction() as db:
+                    db.execute(
+                        f"UPDATE admitted_research_jobs_v1 SET {field}=? WHERE session_id=?",
+                        (original, run_id),
+                    )
+
+        for field, forged in (
+            ("attempt_id", str(uuid4())),
+            ("claim_id", uuid4().hex),
+            ("request_sha256", "f" * 64),
+            ("connection_id", "other-connection"),
+        ):
+            altered = deepcopy(saved)
+            altered["steps"][1]["inference_observation"][field] = forged
+            with patch.object(research_sessions, "_read", return_value=altered):
+                await check(404)
+
+        with cloud_research._transaction() as db:
+            receipt_row = db.execute(
+                "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertIsNotNone(receipt_row)
+            conflicting = replace(_receipt_from_row(receipt_row), http_status=429)
+            conflicting_digest = _receipt_digest(conflicting)
+            db.execute(
+                "INSERT INTO provider_receipt_evidence_v1 "
+                "(attempt_id,digest,state,http_status,input_tokens,output_tokens,"
+                "cached_input_tokens,reasoning_output_tokens,invalid,observed_effective_mode) "
+                "SELECT attempt_id,?,state,429,input_tokens,output_tokens,"
+                "cached_input_tokens,reasoning_output_tokens,invalid,observed_effective_mode "
+                "FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                (conflicting_digest, attempt_id),
+            )
+        try:
+            await check(200, {**expected, "http_status": None, "conflict": True})
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+                    (attempt_id, conflicting_digest),
+                )
+
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,))
+        try:
+            await check(200, {**expected, "http_status": None})
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "INSERT INTO provider_receipt_evidence_v1 VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    tuple(receipt_row),
+                )
+
+        with cloud_research._transaction() as db:
+            db.execute(
+                "INSERT INTO native_session_attempts_v1 "
+                "(attempt_id,workspace_id,job_id,binding_json,claim_id,wire_sha,state) "
+                "SELECT ?,workspace_id,job_id,binding_json,claim_id,wire_sha,state "
+                "FROM native_session_attempts_v1 WHERE job_id=? LIMIT 1",
+                (attempt_id, run_id),
+            )
+        try:
+            await check(404)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "DELETE FROM native_session_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+                )
+
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,))
+        try:
+            await check(404)
+        finally:
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "INSERT INTO provider_attempts_v1 VALUES ("
+                    + ",".join("?" for _ in physical)
+                    + ")",
+                    tuple(physical),
+                )
+        await check(200, expected)
+        self.assertEqual(read(run_id), saved)
 
     async def _assert_original_404_diagnostic(
         self, client, endpoint, run_id, path, entry, physical, model, owner, project_id
