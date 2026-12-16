@@ -95,7 +95,7 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     if (path === 'providers/model-test/execute' && response.status === 409) {
       const value: unknown = await response.json().catch(() => null);
       if (record(value) && (value.status === 'cost_bound_unavailable' || value.status === 'consent_unavailable' || value.status === 'one_shot_used')) {
-        throw new ModelTestRequestError(value.status, value.authorization_mode === 'one_shot');
+        throw new ModelTestRequestError(value.status, value.one_shot === true);
       }
     }
     throw new ProviderRequestError(response.status);

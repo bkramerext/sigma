@@ -68,7 +68,10 @@ def main():
                         used = one_shot and one_shot_spent
                         ready = test_scenario != "blocked" and not used
                         amount = "1.58" if one_shot else ("0.005" if ready else "1.576704")
-                        status = "one_shot_used" if used else ("ready" if ready else "cost_bound_unavailable")
+                        status = (
+                            "one_shot_used" if used else ("ready" if ready else "cost_bound_unavailable")
+                        )
+                        ceiling = "1.58" if one_shot and not used else "0.01"
                         route.fulfill(
                             json={
                                 "operation_id": operation_id,
@@ -83,9 +86,9 @@ def main():
                                 "preference_revision": catalog["revision"],
                                 "budget_commitment": "a" * 64,
                                 "scope_commitment": "b" * 64,
-                                "authorization_mode": "one_shot" if one_shot else "ordinary",
+                                "one_shot": one_shot,
                                 "maximum_reviewed_liability_usd": amount,
-                                "maximum_test_liability_usd": "1.58" if one_shot and not used else "0.01",
+                                "maximum_test_liability_usd": ceiling,
                                 "total_token_bound": 1049088,
                                 "output_token_bound": 512,
                                 "execution_available": ready,
@@ -105,13 +108,18 @@ def main():
                         assert consent["effort"] == "high" and consent["mode"] == "standard"
                         assert consent["budget_commitment"] == "a" * 64
                         assert consent["scope_commitment"] == "b" * 64
+                        assert consent["one_shot"] is test_scenario.startswith("one_shot")
                         assert "authorization_mode" not in consent
                         assert "maximum_test_liability_usd" not in consent
                         if test_scenario.startswith("one_shot"):
                             assert not one_shot_spent
                             one_shot_spent = True
                         execute_ids.append(operation_id)
-                        http = 200 if test_scenario in ("success", "lost_success", "one_shot_lost") else 404
+                        http = (
+                            200
+                            if test_scenario in ("success", "lost_success", "one_shot_lost")
+                            else 404
+                        )
                         result = {
                             "slot": "secondary",
                             "status": "model_responded" if http == 200 else "unknown_held",
@@ -469,7 +477,9 @@ def main():
             toast = dialog.locator(".model-provider-error-toast")
             open_dialog()
             ready_slot(secondary, start.secondary)
-            expect(dialog.get_by_text("one-time Gemini test may cost up to $1.58", exact=False)).to_be_visible()
+            expect(
+                dialog.get_by_text("one-time Gemini test may cost up to $1.58", exact=False)
+            ).to_be_visible()
             test_model.click()
             expect(toast).to_contain_text("outcome is unknown")
             assert one_shot_spent and len(execute_ids) == 4

@@ -177,7 +177,7 @@ export type ModelTestPreview = {
   budget_commitment: string; scope_commitment: string;
   maximum_reviewed_liability_usd: string; maximum_test_liability_usd: string;
   total_token_bound: number; output_token_bound: number; execution_available: boolean;
-  authorization_mode?: 'ordinary' | 'one_shot';
+  one_shot?: boolean;
   status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready' | 'one_shot_used';
   client_execution_attempted?: boolean;
 };
@@ -194,19 +194,19 @@ function usdKey(value: string): string {
   const [whole, fraction = ''] = value.split('.');
   return whole.padStart(32, '0') + fraction.padEnd(32, '0');
 }
-function modelTestBudgetWithin(preview: Pick<ModelTestPreview, 'authorization_mode' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
-  const mode = preview.authorization_mode;
+function modelTestBudgetWithin(preview: Pick<ModelTestPreview, 'one_shot' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
+  const oneShot = preview.one_shot;
   const amount = preview.maximum_reviewed_liability_usd;
   const ceiling = preview.maximum_test_liability_usd;
-  if ((mode !== undefined && mode !== 'ordinary' && mode !== 'one_shot')
+  if ((oneShot !== undefined && typeof oneShot !== 'boolean')
     || !decimalUsd(amount) || !decimalUsd(ceiling)) return false;
   return usdKey(amount) > usdKey('0') && usdKey(amount) <= usdKey(ceiling)
-    && usdKey(ceiling) <= usdKey(mode === 'one_shot' ? '1.58' : '0.01');
+    && usdKey(ceiling) <= usdKey(oneShot === true ? '1.58' : '0.01');
 }
 export const ONE_SHOT_USED_MESSAGE = 'The one-time Gemini test authorization has already been used. No new model request was sent.';
 export function modelTestBlockedMessage(preview: ModelTestPreview): string {
   if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
-  if (preview.status === 'cost_bound_unavailable') return preview.authorization_mode === 'one_shot'
+  if (preview.status === 'cost_bound_unavailable') return preview.one_shot === true
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
     : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
   return 'Model test unavailable for this saved model. No model request was sent.';
@@ -215,7 +215,7 @@ export function modelTestPreviewValue(value: unknown, slot: PMTSlot, id: string)
   if (!modelTestRecord(value) || value.operation_id !== id || value.slot !== slot
     || value.transport !== 'gemini' || value.funding !== 'google_project' || value.region !== 'global'
     || !['standard', 'pro'].includes(String(value.mode))
-    || (value.authorization_mode !== undefined && value.authorization_mode !== 'ordinary' && value.authorization_mode !== 'one_shot')
+    || (value.one_shot !== undefined && typeof value.one_shot !== 'boolean')
     || !['cost_bound_unavailable', 'dispatch_disabled', 'ready', 'one_shot_used'].includes(String(value.status))
     || typeof value.execution_available !== 'boolean'
     || !decimalUsd(value.maximum_reviewed_liability_usd) || !decimalUsd(value.maximum_test_liability_usd)
@@ -250,7 +250,8 @@ export function modelTestConsentBody(preview: ModelTestPreview) {
   const { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
     preference_revision, budget_commitment, scope_commitment } = preview;
   return { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
-    preference_revision, budget_commitment, scope_commitment, consented: true as const };
+    preference_revision, budget_commitment, scope_commitment,
+    ...(preview.one_shot === undefined ? {} : { one_shot: preview.one_shot }), consented: true as const };
 }
 export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestStatus {
   if (!modelTestRecord(value) || value.slot !== slot

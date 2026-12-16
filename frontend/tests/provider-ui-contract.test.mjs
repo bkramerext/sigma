@@ -379,9 +379,9 @@ test('only verified terminal original receipts release the diagnostic journal', 
   }
 });
 
-test('distinct one-shot preview is exact-decimal capped and never submits authorization mode or cost', () => {
+test('distinct one-shot preview is exact-decimal capped and submits only the server-bound grant flag, not cost', () => {
   const id = 'a0000000-0000-4000-8000-000000000001';
-  const base = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.58', maximum_test_liability_usd: '1.58', total_token_bound: 1049088, output_token_bound: 512, execution_available: true, status: 'ready', authorization_mode: 'one_shot'};
+  const base = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.58', maximum_test_liability_usd: '1.58', total_token_bound: 1049088, output_token_bound: 512, execution_available: true, status: 'ready', one_shot: true};
   const ready = modelTestPreviewValue(base, 'secondary', id);
   assert.equal(modelTestCanExecute(ready), true);
   assert.equal(modelTestPreviewMatches(ready, setupInventory, 'secondary', setupCatalog), true);
@@ -390,14 +390,15 @@ test('distinct one-shot preview is exact-decimal capped and never submits author
     assert.equal(modelTestCanExecute({...ready, maximum_reviewed_liability_usd: amount}), false);
     assert.throws(() => modelTestPreviewValue({...ready, maximum_reviewed_liability_usd: amount}, 'secondary', id));
   }
-  for (const authorization_mode of [undefined, 'ordinary', 'unknown']) {
-    assert.equal(modelTestCanExecute({...ready, authorization_mode}), false);
-    assert.throws(() => modelTestPreviewValue({...ready, authorization_mode}, 'secondary', id));
+  for (const one_shot of [undefined, false, 'true']) {
+    assert.equal(modelTestCanExecute({...ready, one_shot}), false);
+    assert.throws(() => modelTestPreviewValue({...ready, one_shot}, 'secondary', id));
   }
   assert.equal(modelTestCanExecute({...ready, maximum_test_liability_usd: '1.580001'}), false);
   assert.equal(modelTestCanExecute({...ready, client_execution_attempted: true}), false);
   const consent = modelTestConsentBody(ready);
   assert.equal(consent.consented, true);
+  assert.equal(consent.one_shot, true);
   assert.equal('authorization_mode' in consent, false);
   assert.equal('maximum_test_liability_usd' in consent, false);
   assert.equal('maximum_reviewed_liability_usd' in consent, false);
@@ -405,7 +406,8 @@ test('distinct one-shot preview is exact-decimal capped and never submits author
   assert.equal(modelTestCanExecute(used), false);
   assert.match(modelTestBlockedMessage(used), /already been used/);
   assert.throws(() => modelTestPreviewValue({...used, execution_available: true}, 'secondary', id));
-  const ordinary = {...base, authorization_mode: 'ordinary', maximum_reviewed_liability_usd: '0.01', maximum_test_liability_usd: '0.01'};
+  const ordinary = {...base, one_shot: false, maximum_reviewed_liability_usd: '0.01', maximum_test_liability_usd: '0.01'};
   assert.equal(modelTestCanExecute(modelTestPreviewValue(ordinary, 'secondary', id)), true);
+  assert.equal(modelTestConsentBody(ordinary).one_shot, false);
   assert.equal(modelTestCanExecute({...ordinary, maximum_reviewed_liability_usd: '0.010001'}), false);
 });
