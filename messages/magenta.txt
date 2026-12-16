@@ -362,3 +362,8 @@ All previous scope/security constraints continue. Prioritize working code and ac
 
 ## DIRECTIVE 2026-12-16/163 — M #1461 CONTINUE; QUEUE #1586
 Operator approved clean linear reversible provider connection transaction; #1586 contains controlling requirements and role ownership. /162 remains immediate priority; finish the actual combined candidate, no restart or duplicate PR. Own current integrated PR and repair first; then actual browser/transaction conformance and consolidated repair. No implementation overlap with current candidate or BY, no paid/live calls, no weakened caps or false success. Do independent planning only when it does not delay active work. POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/164 — M #1588 DELIVERY AND INDEPENDENT WORK
+#1588 is sole active delivery PR exact 6db2b90eb5b9d5628028f3018678ffdbd416915a, 21 workflows pending at coordinator snapshot. Former drafts closed superseded (branches retained). Own terminal combined CI batch and actual test coverage, not old drafts. While CI runs prepare remaining disjoint real direct-key paper/auxiliary/workspace conformance on isolated branch from this exact candidate and verify test discovery in existing suites. Coordinate G browser fixtures. No overlapping integrated push until complete current diagnostics, then one consolidated repair including R findings and #1581 exact merged one-click delta if available. Do not wait for #1581 to develop tests; no main merge or fake green. Preserve current integration priority; #1586 acceptance planning only if spare capacity.
+Prior scope/security constraints continue; no live/paid calls, no new provider implementations. POKE | M | NOW.
