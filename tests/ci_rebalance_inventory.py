@@ -235,6 +235,21 @@ def check_ci_rebalance_inventory() -> None:
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         serial = _read(serial_path)
         if kind == "browser":
+            # #1461: reverse only the direct-key browser fixture at its
+            # reviewed position, preserving all historical digest checks.
+            before_key = (
+                "          uv run --with playwright python browser_checks/dual_pmt_settings.py\n"
+            )
+            key_fixture = (
+                "          # Real direct-key method/slot and credential-generation UI acceptance.\n"
+                "          uv run --with playwright python browser_checks/direct_key_settings_1576.py\n"
+            )
+            after_key = (
+                "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n"
+            )
+            serial = _replace_once(
+                serial, before_key + key_fixture + after_key, before_key + after_key
+            )
             # #1537: reverse the exact two new acceptance commands first.
             # Both adjacency guards retain the original serial recipe digest.
             before_settings = (

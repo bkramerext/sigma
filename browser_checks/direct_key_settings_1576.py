@@ -106,6 +106,7 @@ def main():
             def open_dialog():
                 page.get_by_role("button", name="Open provider fixture").click()
                 expect(dialog).to_be_visible()
+
             expect(dialog.get_by_role("button", name="Check setup", exact=True)).to_have_count(0)
 
             def close_dialog():
@@ -165,7 +166,9 @@ def main():
             # The old dialog must immediately retire its old key catalog.
             fixture.rotate()
             page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-            expect(dialog.get_by_text("Saved provider settings changed.", exact=False)).to_be_visible()
+            expect(
+                dialog.get_by_text("Saved provider settings changed.", exact=False)
+            ).to_be_visible()
             expect(model).to_have_count(0)
             expect(test_model).to_be_disabled()
             assert fixture.readback() == accepted
