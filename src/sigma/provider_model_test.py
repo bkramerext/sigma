@@ -11,11 +11,12 @@ import sqlite3
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from sigma import cloud_auth, cloud_research, gemini_connection
 from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
@@ -596,7 +597,7 @@ async def reserve_model_test(
     """Reserve an internal dormant intent only. No physical send.
 
     No execution endpoint calls this function while the cost gate is blocked.
-    The future consent POST must retain operation_id on duplicate clicks/timeouts.
+    The consent POST retains operation_id on duplicate clicks/timeouts.
     """
     verified_workspace(browser)
     store = registration.store
@@ -857,7 +858,7 @@ async def execute_model_test(
     *,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> dict:
-    """Internal, unmounted exact-slot execution; no production cost override.
+    """Exact-slot execution; no production cost override.
 
     The optional transport is a server-only injection for network-free tests.
     The ordinary registered workspace route remains unavailable to diagnostics.
@@ -976,8 +977,62 @@ async def execute_model_test(
         finish_workspace(job)
 
 
+class ModelTestExecuteBody(BaseModel):
+    """Public preview fields only; never accept credentials, payer IDs or a tariff."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    operation_id: str = Field(min_length=36, max_length=36)
+    slot: Literal["primary", "secondary"]
+    model: str = Field(min_length=1, max_length=256)
+    effort: str = Field(min_length=1, max_length=64)
+    mode: str = Field(min_length=1, max_length=64)
+    transport: str = Field(min_length=1, max_length=64)
+    funding: str = Field(min_length=1, max_length=64)
+    region: str = Field(min_length=1, max_length=64)
+    selection_revision: str = Field(min_length=1, max_length=256)
+    preference_revision: str = Field(min_length=1, max_length=256)
+    budget_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
+    scope_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
+    consented: bool
+
+
+async def _execute_consent(
+    registration: ProviderRegistration, browser: BrowserAuthority, body: ModelTestExecuteBody
+) -> tuple[ModelTestConsent, ExecutionBudget]:
+    if body.consented is not True:
+        raise ProjectError("Explicit model test consent required.")
+    selected = await _explicit_selection(registration, browser, body.slot)
+    budget = model_test_budget(selected)
+    expected = {
+        "operation_id": body.operation_id,
+        "slot": selected.slot,
+        "model": selected.model,
+        "effort": selected.effort,
+        "mode": selected.reasoning_mode,
+        "transport": selected.transport_mode,
+        "funding": "google_project",
+        "region": selected.scope.location,
+        "selection_revision": selected.selection_revision,
+        "preference_revision": selected.preference_revision,
+        "budget_commitment": budget_commitment(budget),
+        "scope_commitment": scope_commitment(browser, selected, budget, body.operation_id),
+        "consented": True,
+    }
+    if body.model_dump() != expected:
+        raise ProjectError("Original diagnostic consent changed.")
+    return (
+        ModelTestConsent(
+            **body.model_dump(),
+            connection_id=selected.connection_id,
+            browser_generation=browser.generation,
+        ),
+        budget,
+    )
+
+
 def model_test_router(registration: ProviderRegistration) -> APIRouter:
-    """Only metadata preview and original dormant status; no execution POST."""
+    """Authenticated preview, explicit one-shot execution and original status."""
     router = APIRouter(prefix="/api/ai/providers/model-test")
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -1000,6 +1055,46 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             )
         except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
             raise HTTPException(404, "Model test preview unavailable.") from None
+        return JSONResponse(result, headers=headers)
+
+    @router.post("/execute")
+    async def execute(request: Request):
+        browser = browser_for(request)
+        try:
+            # Manual validation prevents a framework validation response from
+            # reflecting arbitrary supplied data, including accidental secrets.
+            body = ModelTestExecuteBody.model_validate(await request.json())
+        except (ValidationError, ValueError, UnicodeError):
+            return JSONResponse({"status": "invalid_consent"}, status_code=422, headers=headers)
+        try:
+            consent, budget = await _execute_consent(registration, browser, body)
+        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
+            return JSONResponse({"status": "consent_unavailable"}, status_code=409, headers=headers)
+        if budget.cost_limit is None or not 0 < budget.cost_limit <= MAX_TEST_COST:
+            return JSONResponse(
+                {
+                    "status": "cost_bound_unavailable",
+                    "slot": consent.slot,
+                    "http_status": None,
+                    "physical_receipt_verified": False,
+                    "execution_available": False,
+                    "maximum_reviewed_liability_usd": str(budget.cost_limit),
+                    "maximum_test_liability_usd": str(MAX_TEST_COST),
+                },
+                status_code=409,
+                headers=headers,
+            )
+        try:
+            result = await execute_model_test(registration, browser, consent)
+        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
+            # A duplicate pending operation may already own the original
+            # claim. Never mint a replacement ID or repeat the physical call.
+            try:
+                result = model_test_status(browser, consent.operation_id)
+            except (ProjectError, ValueError):
+                return JSONResponse(
+                    {"status": "execution_unavailable"}, status_code=409, headers=headers
+                )
         return JSONResponse(result, headers=headers)
 
     @router.get("/status/{operation_id}")
