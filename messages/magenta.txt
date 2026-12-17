@@ -464,3 +464,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-17/190 — FINAL COMPACT ROW CI REPAIR
 Integrate Green exact 5f168420295b5a928fb30d279da1ac6994432caf browser_checks/provider_ui_1335.py blob 249373f9cf9c4c87fd2487dccec6c5a03a4641f2 into existing #1594 work/1587-integrated, currently 037b153e (10/11 CI green; only Provider UI mock job 154635714959). Rejected controlled radio must click rather than check; assert authoritative Pro retained and exactly one attempted write. Verify current branch and main conflict status, preserve all other changes, batch only concrete repairs; publish one successor and confirm exact CI. No further feature scope, native activation or paid calls. R reviews delta; report R4R when gates met.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-17/191 — REJECTION RECOVERY CI
+New #1594 439d5938 Provider UI mock failure job 154715272028 at line 1344; G owns diagnosis and consolidated fixture correction. Collect all remaining CI terminal results; integrate only after G handoff and batch any actual failures, no blind reruns. R independently checks rejection semantics. Preserve compact UI and #1587 separation.
+POKE | M | NOW.
