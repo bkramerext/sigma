@@ -305,3 +305,66 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
   }
   return { succeeded: false, message };
 }
+
+/** Offline native Personal contract. Distinct from metered Gemini: null is
+ * unverified, not zero. No execution consent builder or production route. */
+export type NativePersonalTestPreview = {
+  operation_id: string; slot: PMTSlot; model: string; effort: string; mode: 'standard';
+  transport: 'chatgpt'; funding: 'personal'; budget_kind: 'native_subscription_allowance';
+  region: null; selection_revision: string; preference_revision: string;
+  budget_commitment: string; scope_commitment: string;
+  maximum_reviewed_liability_usd: null; maximum_test_liability_usd: null;
+  total_token_bound: null; output_token_bound: null;
+  call_limit: 1; one_shot: false; execution_available: false; status: 'approval_required';
+  message: string;
+};
+const nativePreviewFields = new Set([
+  'operation_id', 'slot', 'model', 'effort', 'mode', 'transport', 'funding', 'budget_kind',
+  'region', 'selection_revision', 'preference_revision', 'budget_commitment', 'scope_commitment',
+  'maximum_reviewed_liability_usd', 'maximum_test_liability_usd', 'total_token_bound',
+  'output_token_bound', 'call_limit', 'one_shot', 'execution_available', 'status', 'message',
+]);
+export function nativePersonalPreviewValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestPreview {
+  if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
+    || Object.keys(value).some(k => !nativePreviewFields.has(k))
+    || value.transport !== 'chatgpt' || value.funding !== 'personal'
+    || value.budget_kind !== 'native_subscription_allowance' || value.mode !== 'standard'
+    || value.region !== null || value.one_shot !== false || value.call_limit !== 1
+    || value.execution_available !== false || value.status !== 'approval_required'
+    || !['maximum_reviewed_liability_usd', 'maximum_test_liability_usd', 'total_token_bound', 'output_token_bound'].every(k => value[k] === null)
+    || !['model', 'effort', 'selection_revision', 'preference_revision', 'message'].every(k => typeof value[k] === 'string' && !!value[k])
+    || !['budget_commitment', 'scope_commitment'].every(k => typeof value[k] === 'string' && /^[a-f0-9]{64}$/.test(value[k] as string))) {
+    throw new Error('Personal model test preview unavailable.');
+  }
+  return value as unknown as NativePersonalTestPreview;
+}
+export function nativePersonalPreviewMatches(preview: NativePersonalTestPreview, inventory: Inventory, slot: PMTSlot, catalog: Catalog | undefined): boolean {
+  const id = setupConnectionId(inventory, slot);
+  const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
+  return !!id && id === effective && inventory.connections.some(c =>
+    c.connection_id === id && c.provider === 'chatgpt' && !c.sponsored
+    && connectionMethod(c) === 'account' && c.availability === 'available')
+    && preview.slot === slot && preview.selection_revision === inventory.revision
+    && !!catalog && catalog.connection_id === id && catalogSelectionUsable(catalog)
+    && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
+    && preview.effort === catalog.selected_thinking_id && (catalog.selected_mode_id ?? 'standard') === 'standard';
+}
+export const NATIVE_PERSONAL_APPROVAL_REQUIRED =
+  'Personal model test requires approval. The subscription allowance has no verified hard output or dollar limit. No model request was sent.';
+export type NativePersonalTestStatus = {
+  operation_id: string; slot: PMTSlot; funding: 'personal'; budget_kind: 'native_subscription_allowance';
+  status: 'unknown' | 'not_dispatched' | 'response_not_verified' | 'model_responded';
+  http_status: null | 200; physical_receipt_verified: boolean;
+};
+export function nativePersonalStatusValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestStatus {
+  if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
+    || Object.keys(value).length !== 7 || value.funding !== 'personal'
+    || value.budget_kind !== 'native_subscription_allowance'
+    || !['unknown', 'not_dispatched', 'response_not_verified', 'model_responded'].includes(String(value.status))
+    || (value.status === 'model_responded'
+      ? value.http_status !== 200 || value.physical_receipt_verified !== true
+      : value.http_status !== null || value.physical_receipt_verified !== false)) {
+    throw new Error('Original Personal model test status unavailable.');
+  }
+  return value as unknown as NativePersonalTestStatus;
+}
