@@ -732,7 +732,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     setStagedModels([]); setStagedModel(''); setStagedThinking('');
     setCostPending(null); setError(''); setHandoff('');
     // Keep the previous authorization fenced until cancellation is confirmed.
-    setChanging(!!attempt.current);
+    setChanging(!!attempt.current); setAuthorizing(false); setChecking(false);
     setKind(next); setEnabled(active);
     if (next !== kind || !active) {setMethod('account'); setMethodChosen(false);}
     cancelling.current = true; setBusy(true);
@@ -914,6 +914,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     setStagedModels([]); setStagedModel(''); setStagedThinking('');
     setCostPending(null); setError(''); setHandoff('');
     setMethodChosen(true); setMethod(next);
+    setAuthorizing(false); setChecking(false);
   }
   async function configureKey(key: string | null, keyRevision: string) {
     if (!directKeySupported || !transport.configureApiKey || !writable || switchBlocked) return false;
@@ -1065,7 +1066,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></ProviderStep>}
           {showMode && !busy && !costPending && activeCatalog.selected_thinking_id && <ProviderStep label="Mode"><ProviderRadios name={heading + '-mode'} label="Mode"
-            value={savedMode ?? ''} options={modeChoices}
+            value={savedMode ?? ''} options={modeChoices.map(mode => ({value: mode.id, label: mode.label}))}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !activeCatalog.selected_thinking_id}
             onChange={value => { if (currentModel && activeCatalog.selected_thinking_id && modeChoices.some(mode => mode.id === value)) {setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, activeCatalog.selected_thinking_id, value as ReasoningMode);} }}/></ProviderStep>}
         {savedMode === 'pro' && !showMode && <p className="settings-hint">The saved Pro mode is no longer verified for this model. Restore a verified connection before changing the selection.</p>}
@@ -1207,7 +1208,7 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
 }
 
 const priceTier = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
-const modelLabel = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.label + ' · ' + model.relative_cost : model.label;
+const modelLabel = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) && !/\$+$/.test(model.label.trim()) ? model.label + ' · ' + model.relative_cost : model.label;
 /** Connection-keyed selector: only current catalog responses can update it. */
 export function ConnectionModelSelector({ connection, transport, runMutation, blocked = false, selectionRevision }: { connection: Connection; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>; blocked?: boolean; selectionRevision?: string }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
