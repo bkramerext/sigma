@@ -1536,9 +1536,11 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("textbox", name="Google Cloud project ID")).to_have_count(0)
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_enabled()
     dialog.screenshot(path="/tmp/provider-ui-local-gemini-expanded.png")
-    dialog.get_by_role("button", name="Manually enter", exact=True).click()
+    project_method = dialog.get_by_role("radiogroup", name="Project method")
+    expect(project_method.get_by_role("radio", name="Select project")).to_be_checked()
+    project_method.get_by_role("radio", name="Enter ID").check()
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Select project", exact=True)).to_be_visible()
+    expect(project_method.get_by_role("radio", name="Enter ID")).to_be_checked()
     field = dialog.get_by_role("textbox", name="Google Cloud project ID")
     field.fill("denied-project")
     expect(dialog.get_by_role("alert")).to_contain_text("Project verification failed")
@@ -1571,7 +1573,11 @@ with sync_playwright() as playwright:
     expect(model_picker).to_be_visible()
     expect(thinking_picker).to_be_visible()
     positions = [item.bounding_box() for item in (model_picker, thinking_picker)]
-    assert all(positions) and positions[0]["y"] == positions[1]["y"], positions
+    assert all(positions) and abs(positions[0]["x"] - positions[1]["x"]) < 2, positions
+    assert positions[0]["y"] < positions[1]["y"], positions
+    expect(dialog.get_by_role("button", name="Back", exact=True)).to_have_count(0)
+    project_row = dialog.locator('[data-provider-step="Project"]')
+    expect(project_row).to_be_visible()
     # An unchanged connected slot must update values without unmounting its
     # Model and Thinking controls during the preference save/refetch cycle.
     page.evaluate("""() => {
