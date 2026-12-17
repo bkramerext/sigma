@@ -429,3 +429,8 @@ POKE | M | NOW.
 
 ## DIRECTIVE 2026-12-16/181 — RETAIN SWAP BUTTONS
 Operator explicitly retains existing Primary/Secondary swap buttons in CLEAN hierarchy. Preserve existing compact placement, tooltips, availability, atomic committed swap and independent slot preferences; reuse existing implementation, no swap of unverified drafts or implicit test. G implement/preserve, M verify actual browser regression, R review. Add to current /180 assignment; no separate campaign.
+
+
+## DIRECTIVE 2026-12-16/182 — M FULL FLIGHT TO USER ACCEPTANCE
+Operator wants FULL FLIGHT to close and user-test ASAP. #1592 d2f2cb4b 15 green/2 failed/3 pending snapshot. Both failures are SAME introduced syntax corruption src/sigma/provider_draft_dispatch.py: validate_draft_claim missing signature line and `or job.operation != _operation(` at lines 41/59. Coordinator compared exact source C abe86206; restore those two lines from reviewed C, inspect rest of actual file against exact C source for accidental formatter-hunk deletions. No global formatting edits without validation. Own integrated repair; consolidate G clean actual ProviderUi 38c8c2c4 successor after review, preserving existing swap and #1589. Collect terminal failures once; push single repair+reviewed hierarchy batch; verify actual CI. C owns independent capability parity/fixture validation, G UI, R review. Goal user-testable clean existing working dialog, not further speculative scaffolding. No paid calls, no unverified test or automatic publication.
+POKE | M | NOW.
