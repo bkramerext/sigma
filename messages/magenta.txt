@@ -425,3 +425,7 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-16/180 — M CLEAN COMPLETE HIERARCHY
 Operator /180 CLEAN full hierarchy, compatible sticky settings, correct mode per existing provider acceptance now in #1586. Continue #1592 current consolidation/CI without waiting for C/G parity extensions, keep draft until actual release proof. Add focused real browser acceptance for parent-change hide/restore, model-specific Thinking, ChatGPT account Standard/Pro, slot/method independence, toast/tooltip and narrow viewport, using G actual implementation as available; avoid duplicated fixtures and mock fake verification. Coordinate exact disjoint code/test handoffs. Existing #1589 preserved, no paid calls/cap changes. Keep single PR, batch actual terminal CI repairs, do not merge unmounted slice as completed operator UI.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/181 — RETAIN SWAP BUTTONS
+Operator explicitly retains existing Primary/Secondary swap buttons in CLEAN hierarchy. Preserve existing compact placement, tooltips, availability, atomic committed swap and independent slot preferences; reuse existing implementation, no swap of unverified drafts or implicit test. G implement/preserve, M verify actual browser regression, R review. Add to current /180 assignment; no separate campaign.
