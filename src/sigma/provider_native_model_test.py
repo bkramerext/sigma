@@ -1,0 +1,540 @@
+"""One-call Personal subscription diagnostic, offline-only pending approval.
+
+Reuse the existing native workspace claim and settlement. This is deliberately
+not a mounted route: no upstream token or dollar ceiling is asserted. A mock
+transport is mandatory until an operator accepts the ordinary allowance policy.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING
+
+import httpx
+
+from sigma import cloud_research as ledger
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    InferenceObservation,
+    PreparedOpenAI,
+    WireAdmission,
+    dispatch_openai,
+    openai_usage,
+    prepare_openai,
+)
+from sigma.model_catalog import validate_pair
+from sigma.projects import ProjectError
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
+from sigma.provider_model_test import LIMITS, PROMPT, _explicit_selection
+from sigma.provider_native_claims import (
+    _authored,
+    _closed_projection_matches,
+    _fingerprint,
+    _original_rows,
+    _require_no_registered_result,
+    _require_result_settlement,
+    _result_digest,
+    reserve_native_workspace,
+)
+from sigma.provider_openai_authority import context_scope, credential_fence
+from sigma.provider_workspace_operations import (
+    WorkspaceOperation,
+    semantic_digest,
+    verified_workspace,
+    workspace_scope_key,
+)
+from sigma.reasoning_modes import assert_effective_reasoning_mode
+
+if TYPE_CHECKING:
+    from sigma.provider_registration import ProviderRegistration
+    from sigma.provider_router import SelectedProvider
+    from sigma.provider_settings import PMTSlot, ProviderSettings
+
+_POLICY = "personal_native_one_call_v1"
+
+
+@dataclass(frozen=True)
+class NativeTest:
+    operation: WorkspaceOperation
+    prepared: PreparedOpenAI
+    intent: dict
+
+
+def _payload(model: str, effort: str) -> dict:
+    return {
+        "model": model,
+        "reasoning": {"effort": effort},
+        "store": False,
+        "stream": True,
+        "input": [{"role": "user", "content": PROMPT}],
+    }
+
+
+def _selection_record(selected: SelectedProvider) -> dict:
+    record = asdict(selected)
+    record.pop("catalog_current", None)
+    return record
+
+
+def _require_selection(selected: SelectedProvider) -> None:
+    if (
+        selected.kind != "chatgpt"
+        or selected.family != "openai"
+        or selected.transport_mode != "chatgpt"
+        or selected.reasoning_mode != "standard"
+        or selected.scope.family != "openai"
+        or selected.scope.connection_id != selected.connection_id
+        or not selected.scope.inference_principal.startswith("cloud_personal_chatgpt:")
+        or selected.scope.billing_project is not None
+        or selected.scope.location is not None
+        or selected.require_secondary_absent
+        or selected.catalog_current is None
+        or not selected.catalog_current()
+    ):
+        raise ProjectError("Personal native diagnostic unavailable.")
+    validate_pair(selected.model, selected.effort)
+
+
+def _plan(
+    browser: BrowserAuthority, selected: SelectedProvider, operation_id: str
+) -> NativeTest:
+    _require_selection(selected)
+    workspace = verified_workspace(browser)
+    if selected.scope.owner != browser.owner:
+        raise ProjectError("Personal native diagnostic owner changed.")
+    binding = InferenceBinding(
+        browser.owner,
+        workspace_scope_key(workspace.workspace_id),
+        operation_id,
+        operation_id.replace("-", ""),
+        selected.connection_id,
+        "openai",
+        "chatgpt",
+        "personal",
+        selected.scope.inference_principal,
+        None,
+        None,
+        selected.scope.authorization_generation,
+        selected.model,
+        selected.effort,
+    )
+    prepared = prepare_openai(
+        binding, _payload(binding.model, binding.effort), LIMITS, native_allowance=True
+    )
+    wire = prepared.admission
+    intent = {
+        "policy": _POLICY,
+        "session_generation": browser.generation,
+        "selection": _selection_record(selected),
+        "binding": asdict(binding),
+        "wire_sha": wire.body_sha256,
+        "wire_bytes": wire.body_bytes,
+        "limits": {
+            "call_limit": 1,
+            "timeout_seconds": LIMITS.timeout_seconds,
+            "max_request_bytes": LIMITS.max_request_bytes,
+            "max_response_bytes": LIMITS.max_response_bytes,
+            "output_token_bound": None,
+            "maximum_liability_usd": None,
+        },
+    }
+    operation = WorkspaceOperation(
+        workspace.workspace_id, "test_model", operation_id, selected.slot, semantic_digest(intent)
+    )
+    return NativeTest(operation, prepared, intent)
+
+
+def _public_preview(test: NativeTest) -> dict:
+    selected = test.intent["selection"]
+    return {
+        "operation_id": test.operation.operation_id,
+        "slot": selected["slot"],
+        "model": selected["model"],
+        "effort": selected["effort"],
+        "mode": "standard",
+        "transport": "chatgpt",
+        "funding": "personal",
+        "budget_kind": "native_subscription_allowance",
+        "region": None,
+        "selection_revision": selected["selection_revision"],
+        "preference_revision": selected["preference_revision"],
+        "budget_commitment": semantic_digest(test.intent["limits"]),
+        "scope_commitment": test.operation.input_sha256,
+        "maximum_reviewed_liability_usd": None,
+        "maximum_test_liability_usd": None,
+        "total_token_bound": None,
+        "output_token_bound": None,
+        "call_limit": 1,
+        "one_shot": False,
+        "execution_available": False,
+        "status": "approval_required",
+        "message": "No model request was sent. Uses ordinary Personal subscription allowance; upstream output and dollar limits are not verified.",
+    }
+
+
+async def native_personal_preview(
+    registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
+) -> dict:
+    if not registration.managed_local_candidate:
+        raise ProjectError("Personal native diagnostic unavailable.")
+    selected = await _explicit_selection(registration, browser, slot)
+    return _public_preview(_plan(browser, selected, operation_id))
+
+
+def validate_personal_test_claim(
+    live: FencedRole,
+    selected: SelectedProvider,
+    operation: WorkspaceOperation,
+    payload: dict,
+    output_tokens: int,
+    intent: dict,
+) -> None:
+    """Narrow existing native reservation guard, no alternative payer or task."""
+    _require_selection(selected)
+    binding = InferenceBinding(**intent["binding"])
+    prepared = prepare_openai(
+        binding, _payload(selected.model, selected.effort), LIMITS, native_allowance=True
+    )
+    wire = prepared.admission
+    if (
+        operation.kind != "test_model"
+        or operation.resource_id != selected.slot
+        or operation.semantic_v2_sha256 is not None
+        or operation.input_sha256 != semantic_digest(intent)
+        or intent["policy"] != _POLICY
+        or intent["selection"] != _selection_record(selected)
+        or binding.owner != live.principal.subject
+        or binding.project != operation.scope_key
+        or binding.operation_id != operation.operation_id
+        or binding.connection_id != selected.connection_id
+        or binding.inference_principal != selected.scope.inference_principal
+        or binding.authorization_generation != selected.scope.authorization_generation
+        or (binding.family, binding.kind, binding.funding, binding.reasoning_mode)
+        != ("openai", "chatgpt", "personal", "standard")
+        or binding.effective_openai_mode() != "chatgpt"
+        or payload != _payload(selected.model, selected.effort)
+        or output_tokens != LIMITS.output_tokens
+        or intent["wire_sha"] != wire.body_sha256
+        or intent["wire_bytes"] != wire.body_bytes
+        or intent["limits"] != {
+            "call_limit": 1,
+            "timeout_seconds": LIMITS.timeout_seconds,
+            "max_request_bytes": LIMITS.max_request_bytes,
+            "max_response_bytes": LIMITS.max_response_bytes,
+            "output_token_bound": None,
+            "maximum_liability_usd": None,
+        }
+    ):
+        raise ProjectError("Personal native diagnostic claim changed.")
+
+
+class _PersonalTestAuthority:
+    def __init__(
+        self, browser: BrowserAuthority, store: ProviderSettings,
+        selected: SelectedProvider, test: NativeTest,
+    ) -> None:
+        self.browser = browser
+        self.store = store
+        self.selected = selected
+        self.test = test
+        self.attempt: ledger.ProviderAttempt | None = None
+        self.claim_id: str | None = None
+
+    def _check(self, binding: InferenceBinding, context) -> None:
+        if (
+            binding != self.test.prepared.admission.binding
+            or context["mode"] != "chatgpt"
+            or context["status"] != "connected"
+            or context.get("transport") is not None
+            or context_scope(self.browser, "chatgpt", context) != self.selected.scope
+        ):
+            raise ProjectError("Personal native diagnostic credential changed.")
+
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        async with credential_fence(self.browser, "chatgpt") as context:
+            self._check(binding, context)
+            return CredentialLease(
+                binding, {"mode": "chatgpt", "status": "connected", "token": context["token"]}
+            )
+
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
+        if (
+            self.attempt is not None
+            or wire != self.test.prepared.admission
+            or lease.binding != wire.binding
+            or not claim_id
+        ):
+            raise ProjectError("Personal native diagnostic cannot be repeated.")
+        async with credential_fence(self.browser, "chatgpt") as context:
+            self._check(wire.binding, context)
+            token = lease.credential.get("token")
+            if not isinstance(token, str) or not hmac.compare_digest(token, context["token"]):
+                raise ProjectError("Personal native diagnostic credential changed.")
+            with (
+                role_fence(self.browser) as live,
+                self.selected.dispatch_fence(self.store, self.browser.owner),
+            ):
+                quota = locked_job_quota(live, self.browser.owner, "personal")
+                if quota.workspace.workspace_id != self.test.operation.workspace_id:
+                    raise ProjectError("Personal native diagnostic workspace changed.")
+                if self.test.intent["session_generation"] != self.browser.generation:
+                    raise ProjectError("Personal native diagnostic session changed.")
+                self.attempt = reserve_native_workspace(
+                    live, self.selected, self.test.operation.operation_id,
+                    json.loads(wire.body), wire.output_limit,
+                    operation=self.test.operation, personal_test_intent=self.test.intent,
+                )
+                self.claim_id = claim_id
+                # From this point the original request may be sent. No retry.
+                self.attempt.dispatched = True
+
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
+        if self.attempt is None or claim_id != self.claim_id:
+            return
+        if binding != self.test.prepared.admission.binding:
+            raise ProjectError("Original Personal diagnostic binding changed.")
+        usage = receipt.usage
+        known = (
+            receipt.state == "terminal" and receipt.http_status == 200 and not usage.invalid
+        )
+        try:
+            from sigma.provider_native_claims import settle_native_workspace
+
+            settle_native_workspace(
+                self.attempt,
+                input_tokens=usage.input_tokens if known else None,
+                output_tokens=usage.output_tokens if known else None,
+                cached_input_tokens=usage.cached_input_tokens if known else None,
+                estimated_cost_usd=None,
+            )
+            self.attempt.settled = True
+        finally:
+            ledger.finish_provider_attempt(self.attempt)
+
+
+def _proof(test: NativeTest, raw: dict, observation: InferenceObservation) -> dict:
+    wire = test.prepared.admission
+    receipt = observation.receipt
+    usage = receipt.usage
+    if (
+        observation.binding != wire.binding
+        or observation.request_sha256 != wire.body_sha256
+        or observation.request_bytes != wire.body_bytes
+        or not observation.claim_id
+        or observation.terminal_reason != "completed"
+        or receipt.state != "terminal"
+        or receipt.http_status != 200
+        or raw.get("status") != "completed"
+        or raw.get("model") != wire.binding.model
+        or usage != openai_usage(raw)
+        or usage.invalid
+        or type(usage.input_tokens) is not int
+        or type(usage.output_tokens) is not int
+        or usage.input_tokens <= 0
+        or usage.output_tokens <= 0
+        or receipt.observed_effective_mode is not None
+    ):
+        raise ProjectError("Original Personal diagnostic response is not verified.")
+    assert_effective_reasoning_mode("standard", raw)
+    output = raw.get("output")
+    if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
+        raise ProjectError("Original Personal diagnostic output is not verified.")
+    messages = [item for item in output if item.get("type") != "reasoning"]
+    if (
+        len(messages) != 1
+        or messages[0].get("type") != "message"
+        or messages[0].get("role") != "assistant"
+        or messages[0].get("status") != "completed"
+        or messages[0].get("content") != [{"type": "output_text", "text": "OK"}]
+    ):
+        raise ProjectError("Original Personal diagnostic output is not verified.")
+    return {
+        "intent": test.intent,
+        "claim_id": observation.claim_id,
+        "terminal": "completed",
+        "http_status": 200,
+        "exact_ok": True,
+        "usage": asdict(usage),
+    }
+
+
+def _publish(
+    browser: BrowserAuthority, test: NativeTest,
+    authority: _PersonalTestAuthority, proof: dict,
+) -> None:
+    attempt = authority.attempt
+    if (
+        attempt is None or not attempt.dispatched or not attempt.settled
+        or proof["claim_id"] != authority.claim_id
+    ):
+        raise ProjectError("Original Personal diagnostic claim is unavailable.")
+    encoded = json.dumps(proof, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    with role_fence(browser), ledger._transaction() as db:
+        marker, job, call = _original_rows(db, attempt)
+        _require_no_registered_result(db, test.operation)
+        _require_result_settlement(marker, job, call)
+        if (
+            marker["authored_intent"] != _authored(test.operation)
+            or marker["fingerprint"] != _fingerprint(
+                authority.selected, json.loads(test.prepared.admission.body),
+                LIMITS.output_tokens, _authored(test.operation),
+            )
+            or json.loads(marker["usage_json"]) != [
+                "usage_reported", proof["usage"]["input_tokens"],
+                proof["usage"]["output_tokens"], None, proof["usage"]["cached_input_tokens"],
+            ]
+            or marker["result_text"] is not None
+            or marker["result_receipt_sha"] is not None
+        ):
+            raise ProjectError("Original Personal diagnostic proof changed.")
+        db.execute(
+            "UPDATE native_workspace_claims_v1 SET result_text=?,result_receipt_sha=? "
+            "WHERE workspace_id=? AND operation_id=?",
+            (encoded, _result_digest(marker, encoded),
+             test.operation.workspace_id, test.operation.operation_id),
+        )
+
+
+async def execute_native_personal_offline(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    slot: PMTSlot,
+    operation_id: str,
+    *,
+    consented: bool,
+    scope_commitment: str,
+    budget_commitment: str,
+    transport: httpx.MockTransport,
+) -> dict:
+    """Actual native adapter/ledger conformance; no production dispatch."""
+    if (
+        not isinstance(transport, httpx.MockTransport)
+        or consented is not True
+        or not registration.managed_local_candidate
+    ):
+        raise ProjectError("Personal native diagnostic production dispatch is disabled.")
+    selected = await _explicit_selection(registration, browser, slot)
+    test = _plan(browser, selected, operation_id)
+    if (
+        scope_commitment != test.operation.input_sha256
+        or budget_commitment != semantic_digest(test.intent["limits"])
+    ):
+        raise ProjectError("Original Personal diagnostic consent changed.")
+    authority = _PersonalTestAuthority(browser, registration.store, selected, test)
+    observations: list[InferenceObservation] = []
+    raw = await dispatch_openai(
+        test.prepared, limits=LIMITS, authority=authority, transport=transport,
+        on_observation=observations.append,
+    )
+    if len(observations) != 1:
+        raise ProjectError("Original Personal diagnostic observation unavailable.")
+    _publish(browser, test, authority, _proof(test, raw, observations[0]))
+    return original_native_personal_status(browser, operation_id)
+
+
+def original_native_personal_status(browser: BrowserAuthority, operation_id: str) -> dict:
+    """Read original owner-authorized native result only, independent of current payer."""
+    workspace = verified_workspace(browser)
+    database = ledger._database().resolve()
+    if not database.exists():
+        raise ProjectError("Original Personal diagnostic unavailable.")
+    try:
+        with role_fence(browser), closing(
+            sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)
+        ) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            marker = db.execute(
+                "SELECT * FROM native_workspace_claims_v1 WHERE workspace_id=? AND operation_id=?",
+                (workspace.workspace_id, operation_id),
+            ).fetchone()
+            if marker is None or marker["owner"] != browser.owner:
+                raise ProjectError("Original Personal diagnostic unavailable.")
+            operation = WorkspaceOperation(**json.loads(marker["authored_intent"]))
+            if (
+                operation.kind != "test_model"
+                or operation.workspace_id != workspace.workspace_id
+                or operation.operation_id != operation_id
+                or marker["funding"] != "personal"
+                or any(marker[key] is not None for key in (
+                    "job_id", "call_id", "reserved_units", "reserved_tokens",
+                ))
+            ):
+                raise ProjectError("Original Personal diagnostic unavailable.")
+            _require_no_registered_result(db, operation)
+            status = "unknown"
+            verified = False
+            http_status = None
+            if marker["state"] != "reserved":
+                if not _closed_projection_matches(marker, None, None):
+                    raise ProjectError("Original Personal diagnostic settlement changed.")
+                if marker["state"] == "not_dispatched":
+                    status = "not_dispatched"
+                elif marker["state"] == "usage_reported":
+                    status = "response_not_verified"
+            encoded = marker["result_text"]
+            if encoded is not None:
+                proof = json.loads(encoded)
+                intent = proof["intent"]
+                binding = InferenceBinding(**intent["binding"])
+                prepared = prepare_openai(
+                    binding, _payload(binding.model, binding.effort), LIMITS,
+                    native_allowance=True,
+                )
+                wire = prepared.admission
+                fingerprint = hashlib.sha256(json.dumps(
+                    [intent["selection"], json.loads(wire.body), LIMITS.output_tokens,
+                     _authored(operation)],
+                    sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+                ).encode()).hexdigest()
+                if (
+                    status != "response_not_verified"
+                    or marker["result_receipt_sha"] != _result_digest(marker, encoded)
+                    or intent["policy"] != _POLICY
+                    or semantic_digest(intent) != operation.input_sha256
+                    or marker["fingerprint"] != fingerprint
+                    or binding.owner != browser.owner
+                    or binding.project != operation.scope_key
+                    or binding.operation_id != operation_id
+                    or binding.model != marker["model"]
+                    or (binding.family, binding.kind, binding.funding, binding.reasoning_mode)
+                    != ("openai", "chatgpt", "personal", "standard")
+                    or intent["selection"]["slot"] != operation.resource_id
+                    or intent["wire_sha"] != wire.body_sha256
+                    or intent["wire_bytes"] != wire.body_bytes
+                    or proof["terminal"] != "completed"
+                    or proof["http_status"] != 200
+                    or proof["exact_ok"] is not True
+                    or not proof["claim_id"]
+                    or json.loads(marker["usage_json"]) != [
+                        "usage_reported", proof["usage"]["input_tokens"],
+                        proof["usage"]["output_tokens"], None,
+                        proof["usage"]["cached_input_tokens"],
+                    ]
+                ):
+                    raise ProjectError("Original Personal diagnostic proof changed.")
+                status, verified, http_status = "model_responded", True, 200
+            elif marker["result_receipt_sha"] is not None:
+                raise ProjectError("Original Personal diagnostic proof changed.")
+            return {
+                "operation_id": operation_id,
+                "slot": operation.resource_id,
+                "funding": "personal",
+                "budget_kind": "native_subscription_allowance",
+                "status": status,
+                "http_status": http_status,
+                "physical_receipt_verified": verified,
+            }
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        raise ProjectError("Original Personal diagnostic unavailable.") from exc
