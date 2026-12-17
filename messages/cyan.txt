@@ -461,3 +461,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/188 — C COMPACT STEP ROWS
 Continue P0 #1587 native ChatGPT actual Test model backend; user revised visual hierarchy (no Back, direct radio choice) in #1586, G owns UI. Coordinate safe existing cancellation/selection and ready preview/status contract with G, no additional backend redesign or delay. No paid calls or cap changes.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-17/189 — C COMPACT ROW ACCEPTANCE AND NATIVE TEST
+Native subscription blocker acknowledged: no enforced output ceiling. Do not spend or enable exception without explicit operator approval. Prepare concrete minimal one-call native diagnostic using existing ordinary Personal subscription allowance admission, exact explicit click/account/model/effort, no metered/sponsored fallback or extra allowance, original receipt/status only, no retries; prove whether existing allowance policy rules out extra metered liability, identify exact remaining gap. Keep production activation gated; coordinate actual typed contract with G/M. Do not invent token cap or relax .01 metered or Gemini grant.
+POKE | C | NOW.
