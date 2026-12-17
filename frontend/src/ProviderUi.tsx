@@ -68,7 +68,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
   const [started, setStarted] = useState(false);
   function invalidateHierarchyCatalog() {
     catalogFence.current += 1;
-    setCatalogs({}); setCatalogError('');
+    setCatalogs({}); setCatalogError(''); setCatalogErrorDismissed(false);
     setCatalogReload(value => value + 1);
     setHierarchyEpoch(value => value + 1);
   }
@@ -545,6 +545,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const requested = slot === 'secondary' ? inventory.secondary?.requested_connection_id : inventory.requested_connection_id;
   const [catalogs, setCatalogs] = useState<Partial<Record<PMTSlot, {catalog: Catalog; keyRevision?: string | null}>>>({});
   const [catalogError, setCatalogError] = useState('');
+  const [catalogErrorDismissed, setCatalogErrorDismissed] = useState(false);
   const [catalogReload, setCatalogReload] = useState(0);
   const [costPending, setCostPending] = useState<{ model: Model; thinking: string } | null>(null);
   const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse' && !!initial);
@@ -610,7 +611,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (primary === old.primary && secondary === old.secondary) return old;
       return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
     });
-    setCatalogError(''); setCostPending(null);
+    setCatalogError(''); setCatalogErrorDismissed(false); setCostPending(null);
     if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
     const generation = catalogFence.current;
@@ -618,7 +619,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (!identifier || (target === 'secondary' && !dual)) continue;
       void transport.catalog(identifier, controller.signal, target).then(next => {
         if (!controller.signal.aborted && generation === catalogFence.current && next.connection_id === identifier) setCatalogs(old => ({ ...old, [target]: {catalog: next, keyRevision} }));
-      }).catch(() => { if (!controller.signal.aborted && generation === catalogFence.current) setCatalogError('Model catalog unavailable.'); });
+      }).catch(() => { if (!controller.signal.aborted && generation === catalogFence.current) {setCatalogError('Model catalog unavailable.'); setCatalogErrorDismissed(false);} });
     }
     return () => controller.abort();
   }, [dual, signedIn, master, stale, currentRevision, primaryId, secondaryId, inventory.revision, primaryKeyRevision, secondaryKeyRevision, transport, catalogReload]);
@@ -626,7 +627,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const savedConnectionId = slot === 'primary' ? primaryId : secondaryId;
   const committedDraft = !!savedConnectionId && existing?.connection_id === savedConnectionId;
   const selectedKeyRevision = slot === 'primary' ? primaryKeyRevision : secondaryKeyRevision;
-  const activeCatalog = enabled && methodReady && !changing && currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
+  const activeCatalog = enabled && methodReady && !changing && !catalogError && currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
     && catalog.keyRevision === selectedKeyRevision ? catalog.catalog : undefined;
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const savedMode = activeCatalog?.selected_mode_id;
@@ -854,7 +855,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   }, [writable, enabled, busy, authorizing, checking, kind, method, changing, personal, personalSupported, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
   const locked = busy || unresolved || !currentRevision || stale;
   const switchBlocked = locked || authorizing || checking || changing || !!attempt.current || !!costPending;
-  const swapAllowed = enabled && methodReady && committedDraft && !switchBlocked;
+  const swapAllowed = enabled && methodReady && committedDraft && !switchBlocked && !catalogError;
   async function backFromAuthorization() {
     if (committing.current || cancelling.current || !writable) return;
     cancelling.current = true; setBusy(true);
@@ -1069,7 +1070,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)
           || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>}
-      {!error && enabled && methodReady && committedDraft && catalogError && <><ProviderErrorToast message={catalogError} dismiss={() => setCatalogError('')}/><button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => invalidateHierarchyCatalog()}>Retry</button></>}
+      {!error && enabled && methodReady && committedDraft && catalogError && <>{!catalogErrorDismissed && <ProviderErrorToast message={catalogError} dismiss={() => setCatalogErrorDismissed(true)}/>}<button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => invalidateHierarchyCatalog()}>Retry</button></>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
