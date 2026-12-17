@@ -27,7 +27,7 @@ from sigma import (
 from sigma.projects import ProjectError
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import PMTSlot, ProviderSettings
 
 
 class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
@@ -664,7 +664,8 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         def catalog_response(_request):
             return httpx.Response(200, json={"object": "list", "data": [{"id": "gpt-6-luna"}]})
 
-        for slot, effort in (("primary", "high"), ("secondary", "low")):
+        slot_efforts: tuple[tuple[PMTSlot, str], ...] = (("primary", "high"), ("secondary", "low"))
+        for slot, effort in slot_efforts:
             draft = await provider_key_draft.begin_key_draft(
                 self.browser,
                 self.store,
@@ -675,27 +676,42 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             )
             with patch.dict(model_catalog.CATALOG, {"gpt-6-luna": restricted}):
                 catalog, _ = await provider_draft_catalog.discover_draft_catalog(
-                    self.browser, self.store, draft["draft_id"],
-                    revision=draft["revision"], cache=CatalogCache(),
+                    self.browser,
+                    self.store,
+                    draft["draft_id"],
+                    revision=draft["revision"],
+                    cache=CatalogCache(),
                     transport=httpx.MockTransport(catalog_response),
                 )
                 row = next(model for model in catalog["models"] if model["id"] == "gpt-6-luna")
                 self.assertEqual([item["id"] for item in row["efforts"]], ["low", "high"])
-                self.assertEqual(catalog["saved_preference"], {
-                    "model_id": "gpt-6-luna", "thinking_id": effort,
-                    "mode_id": "standard", "compatible": True,
-                })
+                self.assertEqual(
+                    catalog["saved_preference"],
+                    {
+                        "model_id": "gpt-6-luna",
+                        "thinking_id": effort,
+                        "mode_id": "standard",
+                        "compatible": True,
+                    },
+                )
                 with self.assertRaises(ProjectError):
                     await provider_key_draft.update_key_draft(
-                        self.browser, self.store, draft["draft_id"],
-                        action="choose_model", revision=draft["revision"],
-                        model="gpt-6-luna", effort="medium",
+                        self.browser,
+                        self.store,
+                        draft["draft_id"],
+                        action="choose_model",
+                        revision=draft["revision"],
+                        model="gpt-6-luna",
+                        effort="medium",
                     )
             narrower = {**restricted, "efforts": ("medium",)}
             with patch.dict(model_catalog.CATALOG, {"gpt-6-luna": narrower}):
                 catalog, _ = await provider_draft_catalog.discover_draft_catalog(
-                    self.browser, self.store, draft["draft_id"],
-                    revision=draft["revision"], cache=CatalogCache(),
+                    self.browser,
+                    self.store,
+                    draft["draft_id"],
+                    revision=draft["revision"],
+                    cache=CatalogCache(),
                     transport=httpx.MockTransport(catalog_response),
                 )
                 self.assertFalse(catalog["saved_preference"]["compatible"])
