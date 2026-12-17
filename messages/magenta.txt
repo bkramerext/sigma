@@ -459,3 +459,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-17/189 — M COMPACT ROW ACCEPTANCE AND NATIVE TEST
 Current #1594 4a5ae85e terminal 9/11 green; Ruff only formatting tests/test_provider_model_test_http_1587.py:41 wrap transaction_at argument (job 154584312109); UI mock job 154584314146 old Mode combobox assertion, G owns correction. Batch actual repairs, complete exact CI and browser visual checks for revised rows; do not hold aesthetic delivery for new diagnostic allowance decision, keep #1587 separately tracked and candidate honest. No cap or production diagnostic authority change pending explicit policy decision.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-17/190 — FINAL COMPACT ROW CI REPAIR
+Integrate Green exact 5f168420295b5a928fb30d279da1ac6994432caf browser_checks/provider_ui_1335.py blob 249373f9cf9c4c87fd2487dccec6c5a03a4641f2 into existing #1594 work/1587-integrated, currently 037b153e (10/11 CI green; only Provider UI mock job 154635714959). Rejected controlled radio must click rather than check; assert authoritative Pro retained and exactly one attempted write. Verify current branch and main conflict status, preserve all other changes, batch only concrete repairs; publish one successor and confirm exact CI. No further feature scope, native activation or paid calls. R reviews delta; report R4R when gates met.
+POKE | M | NOW.
