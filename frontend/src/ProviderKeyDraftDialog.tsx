@@ -24,7 +24,8 @@ type Props = {
 };
 
 function ModelStep({catalog, choose}: {catalog: DraftCatalog; choose: NonNullable<Props['onChoosePair']>}) {
-  const [model, setModel] = useState('');
+  const saved = catalog.saved_preference?.compatible ? catalog.saved_preference : null;
+  const [model, setModel] = useState(saved?.model_id ?? '');
   const available = catalog.models.filter(row => row.availability === 'available' && row.efforts.length > 0);
   const selected = available.find(row => row.id === model);
   return <div className="model-provider-project">
@@ -34,7 +35,7 @@ function ModelStep({catalog, choose}: {catalog: DraftCatalog; choose: NonNullabl
         value: row.id, label: row.label, disabled: !available.includes(row),
       }))]} onChange={setModel} disabled={!available.length}/></div>
     {selected && <div className="model-provider-inline"><span>Thinking</span><SigmaSelect ariaLabel="Thinking"
-      className="sigma-select-compact" value=""
+      className="sigma-select-compact" value={saved?.model_id === model ? saved.thinking_id : ""}
       options={[{value: '', label: 'Choose thinking', disabled: true}, ...selected.efforts.map(e => ({value: e.id, label: e.label}))]}
       onChange={effort => {if (selected.efforts.some(e => e.id === effort)) choose(selected.id, effort, catalog.revision);}}/></div>}
     {!available.length && <p className="settings-hint">No available models.</p>}
