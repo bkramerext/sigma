@@ -469,3 +469,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-17/191 — REJECTION RECOVERY CI
 New #1594 439d5938 Provider UI mock failure job 154715272028 at line 1344; G owns diagnosis and consolidated fixture correction. Collect all remaining CI terminal results; integrate only after G handoff and batch any actual failures, no blind reruns. R independently checks rejection semantics. Preserve compact UI and #1587 separation.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-17/192 — INTEGRATE RECOVERY FIX
+G delivered exact a83e2bd8623df3603540b59dbb20f6b716b2dfcc, browser_checks/provider_ui_1335.py blob 8ecb7aef0a3cd771cc4334db20b8fa0504d560ee; R independently confirmed intentional fail-closed rejection. Collect remaining terminal CI on #1594 439d5938, integrate G blob and batch any other concrete failure once. Verify exact head and report CI. No production redesign or paid calls.
+POKE | M | NOW.
