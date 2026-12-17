@@ -364,6 +364,10 @@ def provider_api(route):
             {"attempt_id": f"attempt-{state['attempt']}"},
             {"pending_id": f"pending-{state['attempt']}"},
         )
+        if state.get("gemini_cancel_fail_once"):
+            state["gemini_cancel_fail_once"] = False
+            route.fulfill(status=503, json={"detail": "fixture cancellation unavailable"})
+            return
         result = {"cancelled": True, "remote_revoked": False}
     elif path == "personal/stage/start":
         state["attempt"] += 1
@@ -1518,13 +1522,30 @@ with sync_playwright() as playwright:
     assert count("gemini/resume") >= 2
     assert count("gemini/commit-selection") == before_commit
     assert inventory()["effective_connection_id"] == initial_selection
-    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")):
-        dialog.get_by_role("button", name="Close model provider").click()
-    expect(dialog).to_have_count(0)
-    with page.expect_response(re.compile(r"/api/ai/providers$")):
-        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    assert count("gemini/cancel") == before_cancel + 1
+    # Direct parent changes must cancel the original staged grant. A failed
+    # cancellation cannot expose a replacement branch or publish either payer.
+    state["gemini_cancel_fail_once"] = True
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as failed_cancel:
+        provider.click()
+        options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    assert failed_cancel.value.status == 503
+    expect(dialog.get_by_role("alert")).to_contain_text("Provider selection could not be updated")
+    expect(provider).to_have_attribute("data-value", "gemini")
+    expect(dialog.get_by_role("combobox", name="Model", exact=True)).to_have_count(0)
     assert inventory()["effective_connection_id"] == initial_selection
+    assert count("gemini/commit-selection") == before_commit
+    assert count("gemini/cancel") == before_cancel + 1
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as cancelled:
+        provider.click()
+        options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    assert cancelled.value.ok
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    expect(dialog.get_by_role("combobox", name="Model", exact=True)).to_be_visible()
+    assert count("gemini/cancel") == before_cancel + 2
+    assert inventory()["effective_connection_id"] == initial_selection
+    assert count("gemini/commit-selection") == before_commit
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
     role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
