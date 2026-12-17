@@ -97,8 +97,11 @@ def assert_master_controls(
 
 def assert_secondary_controls(dialog: Locator, secondary_master: Locator, swap: Locator) -> None:
     # Check the actual dialog, not a mock implementation of the wording.
-    for phrase in ("Skeptic", "Supervisor", "second co-investigator", "Brainstorm", "Primary"):
-        expect(dialog).to_contain_text(phrase)
+    secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+    expect(secondary).to_have_attribute(
+        "data-tooltip",
+        "Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If unconfigured, Primary is used.",
+    )
     expect(secondary_master).to_have_count(0)
     expect(swap).to_have_accessible_name("Swap with Primary")
 
