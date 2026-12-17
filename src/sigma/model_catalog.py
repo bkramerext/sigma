@@ -64,9 +64,17 @@ def validate_stored(model: str, effort: str) -> None:
         raise ValueError("Invalid model ID or Thinking level")
 
 
+def reviewed_efforts(model: str) -> tuple[str, ...]:
+    """Exact model-specific reviewed Thinking, never a global UI default."""
+    reviewed = CATALOG.get(model)
+    if reviewed is None:
+        return ()
+    return tuple(effort for effort in EFFORTS if effort in reviewed["efforts"])
+
+
 def validate_pair(model: str, effort: str) -> None:
     validate_stored(model, effort)
-    if model not in CATALOG or effort not in CATALOG[model]["efforts"]:
+    if effort not in reviewed_efforts(model):
         raise ValueError(
             "Selected model/Thinking level is not in the reviewed compatible catalog; choose a supported pair explicitly"
         )
