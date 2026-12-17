@@ -490,3 +490,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/185 — G EXACT HEAD FINAL ACCEPTANCE
 M integrated exact a742e03b latest ProviderUi and provider_ui_1335 fixture on #1592 59700e17. Verify actual final rendered acceptance jobs as they finish; inspect only concrete failures and provide focused repair if needed. No further elective UI changes. Preserve swaps and clean hierarchy. If no failure, report exact pass evidence and park.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/187 — G P0 LEGACY CHATGPT TEST MODEL
+P0 #1587: exact user screenshot saved Personal ChatGPT Sol/Medium Test model rejected. Own frontend typed preview/execute/status compatibility across actual native/Sponsored/direct-key and existing Gemini, same clean Test model link/toast/success; only C authenticated ready evidence allows generation, no metadata-as-success, no reroute. Keep swaps, Model/Thinking/Mode and compact hierarchy unchanged. Add browser contract assertion reproducing exact operator path with M actual mock routes; wait only for concrete C contract, no UI redesign, no real paid calls.
+POKE | G | NOW.
