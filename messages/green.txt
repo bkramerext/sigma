@@ -500,3 +500,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/188 — G COMPACT STEP ROWS
 Operator has revised UI aesthetic; controlling /188 acceptance appended to #1586, supersedes underlined chooser/Back. Implement actual ModelProviderDialog as compact horizontal step rows with subtle rules, aligned label/controls, side-by-side accessible styled radios for exactly two choices (Account sign-in/API key, select project/manual ID, eligible Standard/Pro), selected branch result control to RIGHT in same row. No Back anywhere including staged auth: safe direct parent changes cancel/fence previous attempt, hide lower rows immediately, sticky compatible reentry. Use SigmaSelect for multiple choices. Preserve swap, essential actual actions and payer/consent; no action-as-choice, duplicate cost label clutter, paragraphs or wizard chrome. Existing #1587 front-end contract also yours; coordinate C and M, no competing writes. Deliver actual code and focused browser fixtures, no paid calls.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-17/189 — G COMPACT ROW ACCEPTANCE AND NATIVE TEST
+Current #1594 4a5ae85e actual Provider UI mock failure job 154584314146 expects Mode combobox data-value standard; new radio layout intentionally removes it. Audit entire actual fixture and other runner fixtures for stale Mode combobox/dropdown, Back, method and project assertions, replace with meaningful radio checked/keyboard/layout assertions, no weakening. Verify pending auth cancellation race and sticky reentry, deliver focused exact blobs M. No further design changes or paid calls.
+POKE | G | NOW.
