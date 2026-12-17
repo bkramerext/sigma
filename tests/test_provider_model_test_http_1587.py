@@ -38,7 +38,9 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
     async def prepare_saved_slots(self):
         workspace = cloud_workspaces.current()
         assert workspace is not None
-        async with ai_store.transaction_at(ai_store.personal_directory_for_subject(self.owner)) as state:
+        async with ai_store.transaction_at(
+            ai_store.personal_directory_for_subject(self.owner)
+        ) as state:
             state["mode"] = "chatgpt"
             state["active"] = "fixture-account"
             state["accounts"]["fixture-account"] = {
