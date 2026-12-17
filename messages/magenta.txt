@@ -454,3 +454,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-16/188 — M COMPACT STEP ROWS
 Operator /188 revised clean UI acceptance #1586 (no Back, radio pairs with inline result, horizontal step rules, exceptional actions). G owns mounted UI implementation alongside #1587 frontend. Coordinate same candidate or disjoint changes within one consolidated PR, keep C backend P0 moving; add browser checks for actual rows/radios, direct parent cancellation/restore, swaps and normal/narrow rendering, no Back. Preserve existing functional assertions and actual model-test path. No extra mock-only architecture or paid calls.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-17/189 — M COMPACT ROW ACCEPTANCE AND NATIVE TEST
+Current #1594 4a5ae85e terminal 9/11 green; Ruff only formatting tests/test_provider_model_test_http_1587.py:41 wrap transaction_at argument (job 154584312109); UI mock job 154584314146 old Mode combobox assertion, G owns correction. Batch actual repairs, complete exact CI and browser visual checks for revised rows; do not hold aesthetic delivery for new diagnostic allowance decision, keep #1587 separately tracked and candidate honest. No cap or production diagnostic authority change pending explicit policy decision.
+POKE | M | NOW.
