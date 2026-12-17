@@ -1426,7 +1426,14 @@ with sync_playwright() as playwright:
         "None",
     ]
     options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
-    expect(dialog.get_by_text(re.compile("SIGMA-sponsored inference"))).to_be_visible()
+    billing = dialog.locator(".model-provider-billing")
+    expect(billing).to_contain_text("Sponsored allowance")
+    expect(billing).to_contain_text("Model selected")
+    allowance = dialog.get_by_text("Allowance unavailable", exact=True)
+    expect(allowance).to_be_visible()
+    expect(allowance).to_have_attribute(
+        "data-tooltip", "SIGMA-funded inference; subject to the available sponsored allowance."
+    )
     expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
     expect(provider).to_be_enabled()
     assert state["selected"] == sponsored["connection_id"]
@@ -1526,12 +1533,12 @@ with sync_playwright() as playwright:
     options.get_by_role("option", name="Gemini", exact=True).click()
     dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(dialog.get_by_text("fixture-b@example.invalid", exact=True)).to_be_visible()
-    expect(dialog.get_by_role("radio", name="Select project")).to_be_checked()
-    expect(dialog.get_by_role("textbox", name="Google Cloud project ID")).to_be_disabled()
+    expect(dialog.get_by_role("textbox", name="Google Cloud project ID")).to_have_count(0)
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_enabled()
     dialog.screenshot(path="/tmp/provider-ui-local-gemini-expanded.png")
-    dialog.get_by_role("radio", name="Manually enter").check()
-    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_disabled()
+    dialog.get_by_role("button", name="Manually enter", exact=True).click()
+    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Select project", exact=True)).to_be_visible()
     field = dialog.get_by_role("textbox", name="Google Cloud project ID")
     field.fill("denied-project")
     expect(dialog.get_by_role("alert")).to_contain_text("Project verification failed")
