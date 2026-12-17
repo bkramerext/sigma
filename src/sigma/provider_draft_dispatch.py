@@ -10,7 +10,12 @@ from typing import TYPE_CHECKING
 import httpx
 
 from sigma import ai_store, provider_api_key, provider_key_draft
-
+from sigma.inference_adapter import (
+    CredentialLease,
+    InferenceBinding,
+    WireAdmission,
+    dispatch_openai,
+)
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, reserve_intent
 from sigma.provider_draft_ledger import _binding, _intent, _operation, original_draft_status
@@ -40,7 +45,10 @@ class DraftDiagnosticClaim:
 
 
 def validate_draft_claim(
-
+    policy: AdmissionPolicy,
+    binding: InferenceBinding,
+    wire: WireAdmission | None,
+    job: WorkspaceJob,
 ) -> None:
     """Additional immutable diagnostic guard within reserve_intent's ledger transaction."""
     claim = policy.diagnostic_claim
@@ -56,7 +64,8 @@ def validate_draft_claim(
         or claim.browser.generation != policy.session_generation
         or marker.get("draft_model_test") != intent
         or intent.get("purpose") != "staged_direct_key_model_test"
-
+        or job.operation
+        != _operation(
             {
                 "workspace": job.operation.workspace_id,
                 "operation_id": binding.operation_id,
