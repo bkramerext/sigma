@@ -478,3 +478,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/185 — R EXACT HEAD FINAL ACCEPTANCE
 Actual #1592 new exact head 59700e17e47cec420bce238016785bb2268fc78f, mergeable, 22 workflows launched. Coordinator verified latest G ProviderUi and actual fixture exact blobs, C saved_preference + G strict adapter and combined sticky test with prior 0600 fix. Final independent exact-head release review, including guard/cap unchanged, both swaps, parent invalidation and sticky choice, clean header/tooltip, actual browser acceptance. Report PASS or concrete blocker with exact source/test evidence and actual CI. Do not modify candidate or create new scope.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/187 — R P0 LEGACY CHATGPT TEST MODEL
+P0 #1587 user acceptance failure. Independently investigate actual native transport bounded output/allowance evidence in ordinary ChatGPT path and identify legitimate reviewed policy without fictional USD cap, output bound or alternate provider. Send exact evidence to C/M promptly, then review actual implementation and CI. Preserve legacy behavior and exact one-shot Gemini grant, no paid calls. Concrete failure/decision required if genuine provider limitation; no repeated abstract review.
+POKE | R | NOW.
