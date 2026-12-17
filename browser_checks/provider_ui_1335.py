@@ -1340,8 +1340,17 @@ with sync_playwright() as playwright:
     # Click requests the change; check() incorrectly requires the rejected
     # radio selection to remain checked after the controlled UI rolls back.
     mode_picker.get_by_role("radio", name="Standard", exact=True).click()
-    expect(dialog.get_by_role("alert")).to_contain_text("Selection was rejected")
-    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
+    expect(dialog.get_by_role("alert")).to_contain_text(
+        "Selection was rejected. Close and reopen to refresh saved settings."
+    )
+    expect(mode_picker).to_have_count(0)
+    expect(dialog.get_by_role("combobox", name="Provider", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("tab", name="Primary", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Test model", exact=True)).to_have_count(0)
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · High · Pro"
+    )
     assert count(mode_path) == rejected_writes + 1
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1358,6 +1367,8 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("alert")).to_contain_text(
         "Selection saved; current status could not be read"
     )
+    expect(dialog.get_by_role("combobox", name="Provider", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Test model", exact=True)).to_have_count(0)
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
