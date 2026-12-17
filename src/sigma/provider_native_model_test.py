@@ -213,6 +213,8 @@ def validate_personal_test_claim(
         or binding.owner != live.principal.subject
         or binding.project != operation.scope_key
         or binding.operation_id != operation.operation_id
+        or binding.attempt_id != operation.operation_id.replace("-", "")
+        or (binding.model, binding.effort) != (selected.model, selected.effort)
         or binding.connection_id != selected.connection_id
         or binding.inference_principal != selected.scope.inference_principal
         or binding.authorization_generation != selected.scope.authorization_generation
@@ -356,7 +358,11 @@ def _proof(test: NativeTest, raw: dict, observation: InferenceObservation) -> di
         or messages[0].get("type") != "message"
         or messages[0].get("role") != "assistant"
         or messages[0].get("status") != "completed"
-        or messages[0].get("content") != [{"type": "output_text", "text": "OK"}]
+        or not isinstance(messages[0].get("content"), list)
+        or len(messages[0]["content"]) != 1
+        or not isinstance(messages[0]["content"][0], dict)
+        or messages[0]["content"][0].get("type") != "output_text"
+        or messages[0]["content"][0].get("text") != "OK"
     ):
         raise ProjectError("Original Personal diagnostic output is not verified.")
     return {
