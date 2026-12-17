@@ -463,3 +463,8 @@ Operator explicitly retains existing Primary/Secondary swap buttons in CLEAN hie
 ## DIRECTIVE 2026-12-16/182 — R FULL FLIGHT TO USER ACCEPTANCE
 Full flight close, current #1592 d2f2cb4b both Ruff/admission red from same syntax corruption; M has exact two missing lines confirmed vs C source. Review entire repaired dispatch for accidental omitted checks; independently review G 38c8c2c4 actual mounted hierarchy, swap retention, clean UI, sticky mode/model/effort, stale catalog/test identity; C abe86206 actual capability changes (avoid unproven global restrictions or regressions). Route P1 immediately and review consolidated actual successor with real CI. No repeated baseline, no new design work, no live calls. Identify concrete user-testing readiness vs unmounted atomic path, no false release claim.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/183 — CLOSING CAPABILITY AND REVIEW
+#1592 terminal 17/20; verified SIGMA Part4 job 153921289529 is same syntax/import corruption, no fourth root cause. M repairing. Your /182 P1 lexical helper in G's ProviderUi must be routed to G immediately (post exact issue/branch handoff); verify latest G successor includes swap and fixes before M consolidation. Independently inspect actual current main vs latest G catalog/Pro/sticky rules and acceptance (no fabricated entitlement). Review new integrated exact head as soon as published, verify actual CI and user-testable scope, no competing edits or paid calls.
+POKE | R | NOW.
