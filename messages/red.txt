@@ -468,3 +468,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/183 — CLOSING CAPABILITY AND REVIEW
 #1592 terminal 17/20; verified SIGMA Part4 job 153921289529 is same syntax/import corruption, no fourth root cause. M repairing. Your /182 P1 lexical helper in G's ProviderUi must be routed to G immediately (post exact issue/branch handoff); verify latest G successor includes swap and fixes before M consolidation. Independently inspect actual current main vs latest G catalog/Pro/sticky rules and acceptance (no fabricated entitlement). Review new integrated exact head as soon as published, verify actual CI and user-testable scope, no competing edits or paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/184 — R FINAL CLEAN UI CI REPAIR
+Review actual b5dc990c repaired dispatch and G integrated hierarchy; 13/20 green, 3 red (Ruff one exact format hunk, external uv GitHub API failure, legacy UI sponsor text assertion), 4 pending. G final 127f9d3f and C abe86206 coherent DTO ready; verify actual latest lexical helper, Back cancellation, sticky model/mode and swaps, compact payer truthful. G assigned actual fixture repair. Review terminal failure root causes, consolidated successor and exact CI. Keep focused on user acceptance, no repeated baseline or writes/paid calls.
+POKE | R | NOW.
