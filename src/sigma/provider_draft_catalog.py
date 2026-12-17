@@ -104,12 +104,21 @@ async def discover_draft_catalog(
                 str(model["relative_cost"]),
             )
             health = (
-                "temporarily_throttled" if status == "limited"
-                else "available" if available else "unavailable"
+                "temporarily_throttled"
+                if status == "limited"
+                else "available"
+                if available
+                else "unavailable"
             )
-            rows.append((cap, ModelEvidence(
-                scope, identifier, available, False, health, admission_eligible=available
-            )))
+            rows.append(
+                (
+                    cap,
+                    ModelEvidence(
+                        scope, identifier, available, False, health, admission_eligible=available
+                    ),
+                )
+            )
+
         return tuple(rows)
 
     rows = await cache.get(scope, load)
@@ -159,8 +168,12 @@ async def preview_draft_test(
                 raise ProjectError("Draft model unavailable.")
             try:
                 validate_choice(
-                    *matching[0], draft["model"], draft["effort"],
-                    scope=scope, require_streaming=False, transport_mode="api_key",
+                    *matching[0],
+                    draft["model"],
+                    draft["effort"],
+                    scope=scope,
+                    require_streaming=False,
+                    transport_mode="api_key",
                 )
             except ValueError:
                 raise ProjectError("Draft model unavailable.") from None

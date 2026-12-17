@@ -295,7 +295,8 @@ async def update_key_draft(
                     from sigma.provider_draft_ledger import _original_draft_status_locked
 
                     original = _original_draft_status_locked(
-                        browser, draft["operation_id"],
+                        browser,
+                        draft["operation_id"],
                         expected_intent=draft.get("diagnostic_intent"),
                     )
                     projection["original_status"] = original
@@ -309,13 +310,17 @@ async def update_key_draft(
                         projection["generation_verified"] = True
                         if receipt is None and "publication_binding" not in draft:
                             projection.update(
-                                step="commit_ready", actions=["commit", "cancel"],
-                                commit_policy="automatic", recovery=None,
+                                step="commit_ready",
+                                actions=["commit", "cancel"],
+                                commit_policy="automatic",
+                                recovery=None,
                             )
                         elif receipt is not None and receipt["status"] == "unknown":
                             projection.update(
-                                step="commit_ready", actions=["commit", "cancel"],
-                                commit_policy="retry_only", recovery=None,
+                                step="commit_ready",
+                                actions=["commit", "cancel"],
+                                commit_policy="retry_only",
+                                recovery=None,
                             )
                 return projection
             if action == "cancel" and draft["step"] == "cancelled":

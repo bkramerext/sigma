@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from sigma import ai_store, provider_api_key, provider_key_draft
-from sigma.inference_adapter import CredentialLease, InferenceBinding, WireAdmission, dispatch_openai
+
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, reserve_intent
 from sigma.provider_draft_ledger import _binding, _intent, _operation, original_draft_status
@@ -40,7 +40,7 @@ class DraftDiagnosticClaim:
 
 
 def validate_draft_claim(
-    policy: AdmissionPolicy, binding: InferenceBinding, wire: WireAdmission | None, job: WorkspaceJob
+
 ) -> None:
     """Additional immutable diagnostic guard within reserve_intent's ledger transaction."""
     claim = policy.diagnostic_claim
@@ -56,7 +56,7 @@ def validate_draft_claim(
         or claim.browser.generation != policy.session_generation
         or marker.get("draft_model_test") != intent
         or intent.get("purpose") != "staged_direct_key_model_test"
-        or job.operation != _operation(
+
             {
                 "workspace": job.operation.workspace_id,
                 "operation_id": binding.operation_id,
@@ -117,7 +117,8 @@ class _StagedKeyAuthority(OpenAIAttemptAuthority):
             or provider_api_key._record(state)[1] != draft["key_revision"]
             or provider_key_draft._baseline(
                 db, self.store, self.browser.owner, draft["connection_id"]
-            ) != draft["baseline"]
+            )
+            != draft["baseline"]
             or _intent(self.browser, draft) != self.intent
             or _binding(self.browser, draft) != self.binding
         ):
@@ -134,10 +135,9 @@ class _StagedKeyAuthority(OpenAIAttemptAuthority):
         )
         from sigma.provider_draft_catalog import catalog_commitment
 
-        if (
-            not self.cache.is_current(scope, self.rows)
-            or self.intent.get("catalog_revision") != catalog_commitment(self.rows)
-        ):
+        if not self.cache.is_current(scope, self.rows) or self.intent.get(
+            "catalog_revision"
+        ) != catalog_commitment(self.rows):
             raise ProjectError("Staged diagnostic catalog changed.")
         matching = [row for row in self.rows if row[0].model_id == self.binding.model]
         if len(matching) != 1:

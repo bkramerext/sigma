@@ -126,9 +126,10 @@ async def publish_verified_draft(
             intent = _intent(browser, draft)
             if (
                 draft.get("diagnostic_intent") != intent
-                or _original_draft_status_locked(
-                    browser, operation_id, expected_intent=intent
-                ).get("physical_receipt_verified") is not True
+                or _original_draft_status_locked(browser, operation_id, expected_intent=intent).get(
+                    "physical_receipt_verified"
+                )
+                is not True
             ):
                 raise ProjectError("Original diagnostic has not been verified.")
             binding = semantic_digest({"intent": intent, "publication": "direct_key_v1"})
@@ -157,7 +158,9 @@ async def publish_verified_draft(
                 browser.generation,
                 operation_id,
                 action="select",
-                expected_revision=draft["baseline"]["slots"][draft["slot"]]["selection"]["revision"],
+                expected_revision=draft["baseline"]["slots"][draft["slot"]]["selection"][
+                    "revision"
+                ],
                 connection_id=draft["connection_id"],
                 verified_connections={draft["connection_id"]: "chatgpt"},
                 model_id=draft["model"],

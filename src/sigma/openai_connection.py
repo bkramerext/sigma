@@ -199,8 +199,12 @@ async def _check(
     try:
         async with (
             asyncio.timeout(TIMEOUT),
-            httpx.AsyncClient(
-                timeout=TIMEOUT, trust_env=False, follow_redirects=False, transport=transport
+            (
+                httpx.AsyncClient(timeout=TIMEOUT, trust_env=False, follow_redirects=False)
+                if transport is None
+                else httpx.AsyncClient(
+                    timeout=TIMEOUT, trust_env=False, follow_redirects=False, transport=transport
+                )
             ) as client,
             client.stream(
                 "GET",

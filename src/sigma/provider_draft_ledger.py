@@ -197,10 +197,9 @@ async def reserve_draft_diagnostic(
             )
             from sigma.provider_draft_catalog import catalog_commitment
 
-            if (
-                not cache.is_current(scope, catalog_rows)
-                or draft.get("catalog_revision") != catalog_commitment(catalog_rows)
-            ):
+            if not cache.is_current(scope, catalog_rows) or draft.get(
+                "catalog_revision"
+            ) != catalog_commitment(catalog_rows):
                 raise ProjectError("Draft catalog unavailable.")
             matching = [row for row in catalog_rows if row[0].model_id == binding.model]
             if len(matching) != 1:
@@ -309,9 +308,8 @@ def _original_draft_status_locked(
                 (row["job_id"], workspace.workspace_id),
             ).fetchone()
             tables = {
-                entry[0] for entry in db.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
+                entry[0]
+                for entry in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
             attempt = (
                 db.execute(
@@ -319,7 +317,8 @@ def _original_draft_status_locked(
                     "WHERE attempt_id=? AND job_id=? AND workspace_id=?",
                     (binding.attempt_id, row["job_id"], workspace.workspace_id),
                 ).fetchone()
-                if "provider_attempts_v1" in tables else None
+                if "provider_attempts_v1" in tables
+                else None
             )
             call = db.execute(
                 "SELECT status FROM calls WHERE session_id=?",

@@ -236,9 +236,7 @@ def check_ci_rebalance_inventory() -> None:
         serial = _read(serial_path)
         if kind == "browser":
             # #1586: reverse only the newly registered draft browser fixture.
-            before_draft = (
-                "          uv run --with playwright python browser_checks/direct_key_settings_1576.py\n"
-            )
+            before_draft = "          uv run --with playwright python browser_checks/direct_key_settings_1576.py\n"
             draft_fixture = (
                 "          # Unmounted reversible key-draft dialog and original status recovery.\n"
                 "          uv run --with playwright python browser_checks/provider_key_draft_dialog_1586.py\n"

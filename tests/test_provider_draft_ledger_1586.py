@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 
 from sigma import (
+    ai_store,
     cloud_auth,
     cloud_research,
     cloud_workspaces,
@@ -73,6 +74,7 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         directory = cfg.database.parent / "provider-registration"
         directory.mkdir(mode=0o700, exist_ok=True)
         self.store = ProviderSettings(directory / "provider-settings.sqlite3", explicit_only=True)
+        self.store._path.chmod(0o600)
         self.selection = self.store.initialize(owner)
         draft = await provider_key_draft.begin_key_draft(
             self.browser,
@@ -98,19 +100,24 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 request.headers["Authorization"], "Bearer synthetic-draft-key-never-sent"
             )
-            return httpx.Response(
-                200, json={"object": "list", "data": [{"id": "gpt-6-luna"}]}
-            )
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "gpt-6-luna"}]})
 
         _, self.rows = await provider_draft_catalog.discover_draft_catalog(
-            self.browser, self.store, self.draft["draft_id"],
-            revision=self.draft["revision"], cache=self.cache,
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            cache=self.cache,
             transport=httpx.MockTransport(catalog_response),
         )
         self.scope = self.rows[0][1].scope
         preview = await provider_draft_catalog.preview_draft_test(
-            self.browser, self.store, self.draft["draft_id"],
-            revision=self.draft["revision"], cache=self.cache, rows=self.rows,
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            cache=self.cache,
+            rows=self.rows,
         )
         self.assertFalse(preview["execution_available"])
         self.draft["revision"] = preview["revision"]
@@ -176,7 +183,9 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
 
         def respond(request):
             requests.append(request)
-            self.assertEqual(request.headers["Authorization"], "Bearer synthetic-draft-key-never-sent")
+            self.assertEqual(
+                request.headers["Authorization"], "Bearer synthetic-draft-key-never-sent"
+            )
             return httpx.Response(
                 200,
                 json={
@@ -230,12 +239,17 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ready["committed"])
         # Crash after durable prepare, before settings CAS. Recovery must
         # retain the committed key/PMT and suppress automatic publication.
-        with patch.object(self.store, "mutate", side_effect=RuntimeError("fixture crash")):
-            with self.assertRaises(RuntimeError):
-                await provider_draft_publication.publish_verified_draft(
-                    self.browser, self.store, self.draft["draft_id"],
-                    revision=self.draft["revision"], operation_id=job.operation.operation_id,
-                )
+        with (
+            patch.object(self.store, "mutate", side_effect=RuntimeError("fixture crash")),
+            self.assertRaises(RuntimeError),
+        ):
+            await provider_draft_publication.publish_verified_draft(
+                self.browser,
+                self.store,
+                self.draft["draft_id"],
+                revision=self.draft["revision"],
+                operation_id=job.operation.operation_id,
+            )
         recovered = await provider_key_draft.update_key_draft(
             self.browser, self.store, self.draft["draft_id"]
         )
@@ -309,7 +323,11 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(httpx.ReadTimeout):
             await provider_draft_dispatch.execute_reserved_draft_offline(
-                self.browser, self.store, job, self.cache, self.rows,
+                self.browser,
+                self.store,
+                job,
+                self.cache,
+                self.rows,
                 transport=httpx.MockTransport(timeout),
             )
         status = provider_draft_ledger.original_draft_status(
@@ -319,8 +337,11 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sends), 1)
         with self.assertRaises(ProjectError):
             await provider_draft_publication.publish_verified_draft(
-                self.browser, self.store, self.draft["draft_id"],
-                revision=self.draft["revision"], operation_id=job.operation.operation_id,
+                self.browser,
+                self.store,
+                self.draft["draft_id"],
+                revision=self.draft["revision"],
+                operation_id=job.operation.operation_id,
             )
         self.assertEqual(self.store.selection(self.browser.owner), self.selection)
 
@@ -353,25 +374,35 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=raw)
 
         await provider_draft_dispatch.execute_reserved_draft_offline(
-            self.browser, self.store, job, self.cache, self.rows,
+            self.browser,
+            self.store,
+            job,
+            self.cache,
+            self.rows,
             transport=httpx.MockTransport(respond),
         )
         return job
 
     async def _publish(self):
         return await provider_draft_publication.publish_verified_draft(
-            self.browser, self.store, self.draft["draft_id"],
-            revision=self.draft["revision"], operation_id=self.draft["operation_id"],
+            self.browser,
+            self.store,
+            self.draft["draft_id"],
+            revision=self.draft["revision"],
+            operation_id=self.draft["operation_id"],
         )
 
     async def test_crash_after_applied_cas_recovers_exact_receipt(self):
         job = await self._complete()
-        with patch.object(
-            provider_draft_publication, "recover_direct_key_selection",
-            side_effect=RuntimeError("fixture after CAS"),
+        with (
+            patch.object(
+                provider_draft_publication,
+                "recover_direct_key_selection",
+                side_effect=RuntimeError("fixture after CAS"),
+            ),
+            self.assertRaises(RuntimeError),
         ):
-            with self.assertRaises(RuntimeError):
-                await self._publish()
+            await self._publish()
         # The settings receipt is durable, but the owner-store prepare has
         # not yet been published. The next normal credential read recovers.
         self.assertEqual(
@@ -386,14 +417,18 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(committed["committed"])
         self.assertEqual(committed["publication_receipt"], await self._publish())
-        self.assertEqual(committed["publication_receipt"]["operation_id"], job.operation.operation_id)
+        self.assertEqual(
+            committed["publication_receipt"]["operation_id"], job.operation.operation_id
+        )
 
     async def test_expired_verified_draft_retains_status_without_publication(self):
         job = await self._complete()
-        with patch.object(provider_key_draft.time, "time", return_value=10**12):
-            projection = await provider_key_draft.update_key_draft(
-                self.browser, self.store, self.draft["draft_id"]
-            )
+        path = ai_store.personal_directory_for_subject(self.browser.owner)
+        async with ai_store.transaction_at(path) as state:
+            state[provider_key_draft._DRAFTS][self.draft["draft_id"]]["expires"] = 0
+        projection = await provider_key_draft.update_key_draft(
+            self.browser, self.store, self.draft["draft_id"]
+        )
         self.assertEqual(projection["step"], "expired")
         self.assertEqual(projection["commit_policy"], "none")
         self.assertEqual(projection["original_status"]["status"], "model_responded")
@@ -411,10 +446,15 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         job = await self._complete()
         cfg = cloud_auth.config()
         raw = uuid4().hex
+        assert self.workspace.email is not None
         with cloud_auth._db(cfg) as db:
             login_sessions.issue(
-                db, raw, self.browser.owner, self.workspace.email,
-                cloud_auth._now(), persistent=True,
+                db,
+                raw,
+                self.browser.owner,
+                self.workspace.email,
+                cloud_auth._now(),
+                persistent=True,
             )
             db.execute(
                 "DELETE FROM sessions WHERE token_hash=?",
@@ -430,17 +470,24 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ProjectError):
             await provider_draft_publication.publish_verified_draft(
-                renewed, self.store, self.draft["draft_id"],
-                revision=self.draft["revision"], operation_id=job.operation.operation_id,
+                renewed,
+                self.store,
+                self.draft["draft_id"],
+                revision=self.draft["revision"],
+                operation_id=job.operation.operation_id,
             )
         self.assertEqual(self.store.selection(self.browser.owner), self.selection)
 
     async def test_other_slot_change_rejects_publication(self):
         await self._complete()
         changed = self.store.mutate(
-            self.browser.owner, self.browser.generation, "other-slot-fixture",
-            action="select", expected_revision=self.selection.revision,
-            connection_id="other-connection", verified_connections={"other-connection": "chatgpt"},
+            self.browser.owner,
+            self.browser.generation,
+            "other-slot-fixture",
+            action="select",
+            expected_revision=self.selection.revision,
+            connection_id="other-connection",
+            verified_connections={"other-connection": "chatgpt"},
             slot="secondary",
         )
         self.assertEqual(changed["status"], "applied")
@@ -490,12 +537,17 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
                 json={
                     "status": "completed",
                     "model": "gpt-6-luna",
-                    "output": [{
-                        "type": "message", "role": "assistant", "status": "completed",
-                        "content": [{"type": "output_text", "text": "OK"}],
-                    }],
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "OK"}],
+                        }
+                    ],
                     "usage": {
-                        "input_tokens": 20, "output_tokens": 4,
+                        "input_tokens": 20,
+                        "output_tokens": 4,
                         "input_tokens_details": {"cached_tokens": 0},
                         "output_tokens_details": {"reasoning_tokens": 2},
                     },
@@ -504,7 +556,11 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
 
         async def run():
             return await provider_draft_dispatch.execute_reserved_draft_offline(
-                self.browser, self.store, job, self.cache, self.rows,
+                self.browser,
+                self.store,
+                job,
+                self.cache,
+                self.rows,
                 transport=httpx.MockTransport(respond),
             )
 
@@ -559,15 +615,22 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
 
         winner = asyncio.create_task(
             provider_draft_dispatch.execute_reserved_draft_offline(
-                self.browser, self.store, job, self.cache, self.rows,
+                self.browser,
+                self.store,
+                job,
+                self.cache,
+                self.rows,
                 transport=httpx.MockTransport(respond),
             )
         )
         try:
             await asyncio.wait_for(entered.wait(), timeout=5)
             cancelled = await provider_key_draft.update_key_draft(
-                self.browser, self.store, self.draft["draft_id"],
-                action="cancel", revision=self.draft["revision"],
+                self.browser,
+                self.store,
+                self.draft["draft_id"],
+                action="cancel",
+                revision=self.draft["revision"],
             )
             self.assertEqual(cancelled["step"], "cancelled")
         finally:

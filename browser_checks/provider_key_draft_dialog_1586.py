@@ -26,7 +26,8 @@ def main():
                 url = urlsplit(route.request.url)
                 origin = urlsplit(UI)
                 if (url.scheme, url.netloc) != (
-                    origin.scheme, origin.netloc
+                    origin.scheme,
+                    origin.netloc,
                 ) or url.path.startswith("/api/"):
                     escaped.append(url.path)
                     route.abort()
@@ -48,9 +49,7 @@ def main():
                 "aria-selected", "true"
             )
             expect(test_model).to_be_disabled()
-            expect(
-                dialog.get_by_text("Model test unavailable. Access unverified.")
-            ).to_be_visible()
+            expect(dialog.get_by_text("Model test unavailable. Access unverified.")).to_be_visible()
             expect(dialog.get_by_text("User-funded API key", exact=True)).to_be_visible()
             expect(dialog.get_by_text("ChatGPT", exact=True)).to_be_visible()
             expect(dialog.get_by_text("Key staged", exact=True)).to_be_visible()
@@ -88,7 +87,9 @@ def main():
                 expect(toast).to_have_count(0)
                 expect(retry).to_be_visible()
                 retry.click()
-                expect(dialog.get_by_text("Original model test result is unresolved.")).to_be_visible()
+                expect(
+                    dialog.get_by_text("Original model test result is unresolved.")
+                ).to_be_visible()
                 expect(actions).to_have_text(
                     before + "|status:original-operation:r2|status:original-operation:r2"
                 )

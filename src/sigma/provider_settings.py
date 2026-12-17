@@ -539,10 +539,15 @@ class ProviderSettings:
                     from sigma.provider_workspace_operations import semantic_digest
 
                     assert connection_id is not None
-                    baseline_changed = semantic_digest(
-                        _baseline(db, self, owner, connection_id)
-                    ) != staged_direct_key_baseline
-                if current.revision == "0" or current.revision != expected_revision or baseline_changed:
+                    baseline_changed = (
+                        semantic_digest(_baseline(db, self, owner, connection_id))
+                        != staged_direct_key_baseline
+                    )
+                if (
+                    current.revision == "0"
+                    or current.revision != expected_revision
+                    or baseline_changed
+                ):
                     error = "stale_revision"
                 elif (
                     (
