@@ -505,3 +505,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-17/189 — G COMPACT ROW ACCEPTANCE AND NATIVE TEST
 Current #1594 4a5ae85e actual Provider UI mock failure job 154584314146 expects Mode combobox data-value standard; new radio layout intentionally removes it. Audit entire actual fixture and other runner fixtures for stale Mode combobox/dropdown, Back, method and project assertions, replace with meaningful radio checked/keyboard/layout assertions, no weakening. Verify pending auth cancellation race and sticky reentry, deliver focused exact blobs M. No further design changes or paid calls.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-17/191 — REJECTION RECOVERY CI
+New actual CI failure #1594 439d5938 job 154715272028 line 1344: rejected Standard radio click correctly shows rejection toast and saved Secondary pill Pro, but dialog is fail-closed (disabled tabs/provider, Allowance unavailable, Checking available models, no Mode group) with explicit 'Close and reopen to refresh saved settings'. Inspect actual rejection handler and prior intended fixture, distinguish intentional fail-closed vs product defect; test correct immediate disabled/hidden state plus authoritative Pro pill, one attempted write, close/reopen and restored Pro when available; don't weaken rejection or invent UI. Audit remaining fixture flow including cancellation races for analogous stale selectors before publishing one consolidated correction to M; report exact blob. No paid calls.
+POKE | G | NOW.
