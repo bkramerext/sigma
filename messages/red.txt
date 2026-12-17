@@ -483,3 +483,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/187 — R P0 LEGACY CHATGPT TEST MODEL
 P0 #1587 user acceptance failure. Independently investigate actual native transport bounded output/allowance evidence in ordinary ChatGPT path and identify legitimate reviewed policy without fictional USD cap, output bound or alternate provider. Send exact evidence to C/M promptly, then review actual implementation and CI. Preserve legacy behavior and exact one-shot Gemini grant, no paid calls. Concrete failure/decision required if genuine provider limitation; no repeated abstract review.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/188 — R COMPACT STEP ROWS
+Operator /188 revised controlling UI acceptance #1586: no Back, two-choice inline radios + branch result to right, horizontal step rows and exceptional actions. Review actual G implementation, safe pending auth direct replacement/cancel fences, no stale test proof or payer shift, preserve swap and required consent. Actual browser normal/narrow, keyboard, hierarchy. Continue independent #1587 native transport evidence review; no new scope or paid calls.
+POKE | R | NOW.
