@@ -1279,12 +1279,12 @@ with sync_playwright() as playwright:
     page.reload()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High")
     primary_pill.click(position={"x": 15, "y": 5})
-    mode_picker = dialog.get_by_role("combobox", name="Mode", exact=True)
-    expect(mode_picker).to_have_attribute("data-value", "standard")
+    mode_picker = dialog.get_by_role("radiogroup", name="Mode", exact=True)
+    expect(mode_picker.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
-    mode_picker.click()
-    page.get_by_role("listbox", name="Mode").get_by_role("option", name="Pro", exact=True).click()
-    expect(mode_picker).to_have_attribute("data-value", "pro")
+    mode_picker.get_by_role("radio", name="Standard", exact=True).focus()
+    page.keyboard.press("ArrowRight")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
@@ -1329,19 +1329,16 @@ with sync_playwright() as playwright:
         "Top $$ · High · Pro"
     )
     secondary_pill.click(position={"x": 15, "y": 5})
-    expect(mode_picker).to_have_attribute("data-value", "pro")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     # A rejected mode change must preserve the actual saved Pro selection.
     state["mode_reject"] = True
-    mode_picker.click()
-    page.get_by_role("listbox", name="Mode").get_by_role(
-        "option", name="Standard", exact=True
-    ).click()
+    mode_picker.get_by_role("radio", name="Standard", exact=True).check()
     expect(dialog.get_by_role("alert")).to_contain_text("Selection was rejected")
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
     secondary_pill.click(position={"x": 15, "y": 5})
-    expect(mode_picker).to_have_attribute("data-value", "pro")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     # Applied response with inconsistent mode readback must not be accepted.
     state["mode_bad_readback"] = True
     mode_thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
