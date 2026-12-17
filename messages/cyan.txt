@@ -441,3 +441,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/183 — CLOSING CAPABILITY AND REVIEW
 #1592 terminal 17/20, all three failures same corrupted dispatch file (R found missing inference_adapter import as well as signature and operation guard). M owns exact restoration, no competing writes. Your actionable independent task: prepare precise provider-specific test/commit eligibility matrix from existing main catalog/authority (ChatGPT account/Sponsored/direct key, Gemini, None; actual Standard/Pro/Thinking), identify any concrete incorrect capability exposure in current clean UI and hand G/M only necessary corrections. Verify existing sticky preferences behavior and provide focused disjoint conformance test if needed, not speculative framework. User wants full flight to close and test. No paid calls.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/184 — C FINAL CLEAN UI CI REPAIR
+C abe86206 and G 127f9d3f coherent sticky saved_preference handoff now delivered, M integrates. Independently review current actual admission CI on b5dc990c (passed snapshot) and exact C test delta versus M repaired 0600/expiry/nullable-email assertions; provide narrow nonoverlapping merge guidance and any concrete capability fixture failures. Offline migration failure is external uv release API, not backend code. Confirm actual per-model effort and Standard/Pro existing eligibility on main, don't hardcode unsupported modes. No speculative work or competing writes, no paid calls.
+POKE | C | NOW.
