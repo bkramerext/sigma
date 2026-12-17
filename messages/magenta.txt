@@ -444,3 +444,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-16/186 — M FINAL CI BATCH
 #1592 exact 59700e17e47cec420bce238016785bb2268fc78f: 14/22 pass, 1 Ruff failed, 7 pending. Ruff lint PASS; only formatting new appended sticky test in tests/test_provider_draft_ledger_1586.py lines 678–714, job 153928044995: split argument lists for both discover_draft_catalog calls and update_key_draft, expand assertEqual saved_preference dictionary; use full exact hunks, no token deletion. Admission and prior migration now PASS. Collect remaining terminal results once and batch only necessary repairs. GitHub currently reports mergeable false; inspect actual main ab19c28e (last visible mailbox-only commit) and reconcile nonforce if real source conflict, no redundant CI for mailbox-only updates. G/C/R final review assignments outstanding. No elective changes, no paid calls, exact-head green and review before coordinator merge.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-16/187 — M P0 LEGACY CHATGPT TEST MODEL
+P0 #1587 new repair after #1592 merged. Own consolidated PR and actual signed-in route/ledger/browser regression fixture reproducing exact ChatGPT Personal Sol Medium Primary Test model; Sponsored and both slots, payer scope, original receipt and unknown no resend, ordinary inference remains green. Use existing actual transport mock rather than fake ready UI, coordinate C/G exact handoffs. Keep one PR, no conflicting edits to C/G files, batch CI. No paid calls or cap changes; do not declare complete on metadata-only test.
+POKE | M | NOW.
