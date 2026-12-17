@@ -503,3 +503,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-17/191 — REJECTION RECOVERY CI
 New exact #1594 439d5938 job 154715272028 line1344: rejection toast plus missing Mode group, disabled tabs/provider, allowance unavailable, checking models, saved pill Pro. Independently inspect actual failure-closed rejection handler and intended prior fixture, determine expected recovery and whether product defect; review G corrected fixture for immediate fail-closed state, saved Pro and close/reopen recovery, no weakening. Report to G/M via #1594.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-17/193 — FINISH-LINE PARALLEL WORK
+Finish-line /193: independently review G exact a83e2bd8623df3603540b59dbb20f6b716b2dfcc fixture now (not after next CI), especially actual rejection/close/reopen and later pending-cancel tests; report PASS/BLOCK with exact source. In parallel provide concise #1461 closeout disposition using already merged #1588 22/22 and #1592 evidence: MET/UNMET/UNVERIFIED by #1575–1578, explicit remaining synthetic-provider/complexity and transaction gaps vs controlling scope; no new audit project or speculative work, no writes to code. M owns #1594 integration now all terminal.
+POKE | R | NOW.
