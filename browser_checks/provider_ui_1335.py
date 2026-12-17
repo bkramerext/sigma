@@ -364,6 +364,10 @@ def provider_api(route):
             {"attempt_id": f"attempt-{state['attempt']}"},
             {"pending_id": f"pending-{state['attempt']}"},
         )
+        if state.get("gemini_cancel_fail_once"):
+            state["gemini_cancel_fail_once"] = False
+            route.fulfill(status=503, json={"detail": "fixture cancellation unavailable"})
+            return
         result = {"cancelled": True, "remote_revoked": False}
     elif path == "personal/stage/start":
         state["attempt"] += 1
@@ -1279,12 +1283,12 @@ with sync_playwright() as playwright:
     page.reload()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High")
     primary_pill.click(position={"x": 15, "y": 5})
-    mode_picker = dialog.get_by_role("combobox", name="Mode", exact=True)
-    expect(mode_picker).to_have_attribute("data-value", "standard")
+    mode_picker = dialog.get_by_role("radiogroup", name="Mode", exact=True)
+    expect(mode_picker.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
-    mode_picker.click()
-    page.get_by_role("listbox", name="Mode").get_by_role("option", name="Pro", exact=True).click()
-    expect(mode_picker).to_have_attribute("data-value", "pro")
+    mode_picker.get_by_role("radio", name="Standard", exact=True).focus()
+    page.keyboard.press("ArrowRight")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
@@ -1329,19 +1333,30 @@ with sync_playwright() as playwright:
         "Top $$ · High · Pro"
     )
     secondary_pill.click(position={"x": 15, "y": 5})
-    expect(mode_picker).to_have_attribute("data-value", "pro")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     # A rejected mode change must preserve the actual saved Pro selection.
     state["mode_reject"] = True
-    mode_picker.click()
-    page.get_by_role("listbox", name="Mode").get_by_role(
-        "option", name="Standard", exact=True
-    ).click()
-    expect(dialog.get_by_role("alert")).to_contain_text("Selection was rejected")
+    rejected_writes = count(mode_path)
+    # Click requests the change; check() incorrectly requires the rejected
+    # radio selection to remain checked after the controlled UI rolls back.
+    mode_picker.get_by_role("radio", name="Standard", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_contain_text(
+        "Selection was rejected. Close and reopen to refresh saved settings."
+    )
+    expect(mode_picker).to_have_count(0)
+    expect(dialog.get_by_role("combobox", name="Provider", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("tab", name="Primary", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Test model", exact=True)).to_have_count(0)
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
+        "Top $$ · High · Pro"
+    )
+    assert count(mode_path) == rejected_writes + 1
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
     secondary_pill.click(position={"x": 15, "y": 5})
-    expect(mode_picker).to_have_attribute("data-value", "pro")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     # Applied response with inconsistent mode readback must not be accepted.
     state["mode_bad_readback"] = True
     mode_thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
@@ -1352,6 +1367,8 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("alert")).to_contain_text(
         "Selection saved; current status could not be read"
     )
+    expect(dialog.get_by_role("combobox", name="Provider", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Test model", exact=True)).to_have_count(0)
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
@@ -1521,13 +1538,50 @@ with sync_playwright() as playwright:
     assert count("gemini/resume") >= 2
     assert count("gemini/commit-selection") == before_commit
     assert inventory()["effective_connection_id"] == initial_selection
-    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")):
-        dialog.get_by_role("button", name="Close model provider").click()
-    expect(dialog).to_have_count(0)
-    with page.expect_response(re.compile(r"/api/ai/providers$")):
-        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    assert count("gemini/cancel") == before_cancel + 1
+    # Direct parent changes must cancel the original staged grant. A failed
+    # cancellation cannot expose a replacement branch or publish either payer.
+    state["gemini_cancel_fail_once"] = True
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as failed_cancel:
+        provider.click()
+        options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    assert failed_cancel.value.status == 503
+    expect(dialog.get_by_role("alert")).to_contain_text("Provider selection could not be updated")
+    expect(provider).to_have_attribute("data-value", "gemini")
+    expect(dialog.get_by_role("combobox", name="Model", exact=True)).to_have_count(0)
     assert inventory()["effective_connection_id"] == initial_selection
+    assert count("gemini/commit-selection") == before_commit
+    assert count("gemini/cancel") == before_cancel + 1
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as cancelled:
+        provider.click()
+        options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    assert cancelled.value.ok
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    expect(dialog.get_by_role("combobox", name="Model", exact=True)).to_be_visible()
+    assert count("gemini/cancel") == before_cancel + 2
+    assert inventory()["effective_connection_id"] == initial_selection
+    assert count("gemini/commit-selection") == before_commit
+    # A late start response from the abandoned parent is cancelled, never
+    # allowed to restore its project/model rows or publish a selection.
+    state["scenario"] = "late_start"
+    provider.click()
+    options.get_by_role("option", name="Gemini", exact=True).click()
+    with page.expect_request("**/api/ai/gemini/start"):
+        dialog.get_by_role("button", name="Connect", exact=True).click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    late_route, late_result = late_starts.pop()
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as late_cancel:
+        late_route.fulfill(json=late_result)
+    assert late_cancel.value.ok
+    assert ("gemini/cancel", {"attempt_id": late_result["attempt_id"]}) in calls
+    expect(dialog.locator('[data-provider-step="Project"]')).to_have_count(0)
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    assert inventory()["effective_connection_id"] == initial_selection
+    assert count("gemini/commit-selection") == before_commit
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    state["scenario"] = "multiple"
     role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
@@ -1536,9 +1590,11 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("textbox", name="Google Cloud project ID")).to_have_count(0)
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_enabled()
     dialog.screenshot(path="/tmp/provider-ui-local-gemini-expanded.png")
-    dialog.get_by_role("button", name="Manually enter", exact=True).click()
+    project_method = dialog.get_by_role("radiogroup", name="Project method")
+    expect(project_method.get_by_role("radio", name="Select project")).to_be_checked()
+    project_method.get_by_role("radio", name="Enter ID").check()
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Select project", exact=True)).to_be_visible()
+    expect(project_method.get_by_role("radio", name="Enter ID")).to_be_checked()
     field = dialog.get_by_role("textbox", name="Google Cloud project ID")
     field.fill("denied-project")
     expect(dialog.get_by_role("alert")).to_contain_text("Project verification failed")
@@ -1571,7 +1627,11 @@ with sync_playwright() as playwright:
     expect(model_picker).to_be_visible()
     expect(thinking_picker).to_be_visible()
     positions = [item.bounding_box() for item in (model_picker, thinking_picker)]
-    assert all(positions) and positions[0]["y"] == positions[1]["y"], positions
+    assert all(positions) and abs(positions[0]["x"] - positions[1]["x"]) < 2, positions
+    assert positions[0]["y"] < positions[1]["y"], positions
+    expect(dialog.get_by_role("button", name="Back", exact=True)).to_have_count(0)
+    project_row = dialog.locator('[data-provider-step="Project"]')
+    expect(project_row).to_be_visible()
     # An unchanged connected slot must update values without unmounting its
     # Model and Thinking controls during the preference save/refetch cycle.
     page.evaluate("""() => {
