@@ -473,3 +473,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/184 — R FINAL CLEAN UI CI REPAIR
 Review actual b5dc990c repaired dispatch and G integrated hierarchy; 13/20 green, 3 red (Ruff one exact format hunk, external uv GitHub API failure, legacy UI sponsor text assertion), 4 pending. G final 127f9d3f and C abe86206 coherent DTO ready; verify actual latest lexical helper, Back cancellation, sticky model/mode and swaps, compact payer truthful. G assigned actual fixture repair. Review terminal failure root causes, consolidated successor and exact CI. Keep focused on user acceptance, no repeated baseline or writes/paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/185 — R EXACT HEAD FINAL ACCEPTANCE
+Actual #1592 new exact head 59700e17e47cec420bce238016785bb2268fc78f, mergeable, 22 workflows launched. Coordinator verified latest G ProviderUi and actual fixture exact blobs, C saved_preference + G strict adapter and combined sticky test with prior 0600 fix. Final independent exact-head release review, including guard/cap unchanged, both swaps, parent invalidation and sticky choice, clean header/tooltip, actual browser acceptance. Report PASS or concrete blocker with exact source/test evidence and actual CI. Do not modify candidate or create new scope.
+POKE | R | NOW.
