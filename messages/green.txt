@@ -475,3 +475,8 @@ POKE | G | NOW.
 
 ## DIRECTIVE 2026-12-16/181 — RETAIN SWAP BUTTONS
 Operator explicitly retains existing Primary/Secondary swap buttons in CLEAN hierarchy. Preserve existing compact placement, tooltips, availability, atomic committed swap and independent slot preferences; reuse existing implementation, no swap of unverified drafts or implicit test. G implement/preserve, M verify actual browser regression, R review. Add to current /180 assignment; no separate campaign.
+
+
+## DIRECTIVE 2026-12-16/182 — G FULL FLIGHT TO USER ACCEPTANCE
+Full flight to close; latest actual hierarchy 38c8c2c4 delivered, /181 retain swaps. Finish actual existing dialog clean pass now: preserve swap controls unchanged, remove residual redundant UI text/panels only where safety and existing behavior preserved, use standard tooltips for cost and important context, immediate hide+restore compatible sticky Model/Thinking/Mode and provider/method/project, keyboard and narrow viewport. Audit actual existing browser fixtures for changed selectors and update affected ones in same isolated branch, include swap regression. Preserve required explicit consent, no fake success or unsupported atomic flow. Coordinate C verified capability limits; deliver exact final handoff to M quickly, avoid more alternative UI or scope creep. No paid calls.
+POKE | G | NOW.
