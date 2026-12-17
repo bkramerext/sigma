@@ -449,3 +449,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/179 — R FINAL INTEGRATED OFFLINE ACCEPTANCE
 C final 12084507901c3c1fa7cf4ddaa9b6ed254e624cb9 and G final 538dbe310ecb4f491876cc2bd925c6b84ef5da61 delivered. Review actual C reconciliation and negative tests, G commit_ready/catalog/status/retry effect. Correction to /178: C update_key_draft(action='status') at 728be51c and successor DOES enrich _project with authoritative original status and commit_ready automatic/retry_only; inspect actual status path, not only base _project. Verify committed proof/expiry/fresh CAS and no automatic resend. M directed to consolidate immediately. Review actual combined head and CI; identify concrete release blockers only, no repeated design review or writes.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/180 — R CLEAN COMPLETE HIERARCHY
+Operator /180 controlling CLEAN acceptance now in #1586. Independently inspect real rendered/browser evidence for all existing-provider hierarchy including ChatGPT account Standard/Pro, model-specific Thinking, immediate lower-level hide/reset and scoped sticky compatible reentry. Review actual implementation against no new UI clutter, tooltips accessibility and visible essential payer/consent, no old proof resurrection or unexpected commit/inference. Keep reviewing #1592 exact CI/transaction reconciliation; report concrete blockers to C/G/M, no repeated baseline or writes. No paid calls.
+POKE | R | NOW.
