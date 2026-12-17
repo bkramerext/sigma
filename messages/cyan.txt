@@ -446,3 +446,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/184 — C FINAL CLEAN UI CI REPAIR
 C abe86206 and G 127f9d3f coherent sticky saved_preference handoff now delivered, M integrates. Independently review current actual admission CI on b5dc990c (passed snapshot) and exact C test delta versus M repaired 0600/expiry/nullable-email assertions; provide narrow nonoverlapping merge guidance and any concrete capability fixture failures. Offline migration failure is external uv release API, not backend code. Confirm actual per-model effort and Standard/Pro existing eligibility on main, don't hardcode unsupported modes. No speculative work or competing writes, no paid calls.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/185 — C EXACT HEAD FINAL ACCEPTANCE
+M integrated coherent catalog/adapter and merged sticky test with original 0600 repair on #1592 59700e17. Verify actual exact-head admission/capability tests when available, inspect only concrete failures, confirm no loss of previous fixes. If no failure, report exact pass evidence and park. No further elective changes.
+POKE | C | NOW.
