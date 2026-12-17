@@ -493,3 +493,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-17/189 — R COMPACT ROW ACCEPTANCE AND NATIVE TEST
 Review actual #1594 compact rows and terminal 9/11 CI (Ruff one format hunk, obsolete Mode combobox assertion G repairs). Native Personal test requires explicit operator choice re one-call existing subscription allowance with no hard output-token guarantee; independently check ordinary authority/possible overage and exact minimal policy, no activation or new cap until approved. Verify actual UI scope and targeted repair; no paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-17/190 — FINAL COMPACT ROW CI REPAIR
+Review G exact 5f168420295b5a928fb30d279da1ac6994432caf correction and M integrated successor #1594 as soon as published. Verify rejected radio click, Pro remains checked, one write, toast/readback preserved; inspect pending cancellation tests newly reached on CI, no production changes, exact-head PASS/BLOCK. Native #1587 policy decision remains reserved; no live calls or competing writes. Report promptly on #1594.
+POKE | R | NOW.
