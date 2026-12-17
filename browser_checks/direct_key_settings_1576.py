@@ -127,7 +127,7 @@ def main():
             page.goto(UI + "/tests/dual-pmt-settings.html")
             dialog = page.get_by_role("dialog", name="Model provider")
             provider = dialog.get_by_role("combobox", name="Provider", exact=True)
-            method = dialog.get_by_role("group", name="Connection method", exact=True)
+            method = dialog.get_by_role("radiogroup", name="Connection method", exact=True)
             model = dialog.get_by_role("combobox", name="Model", exact=True)
             thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
             secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
@@ -154,15 +154,15 @@ def main():
             secondary.click()
             expect(model).to_have_attribute("data-value", "gemini-4-neon")
             select(provider, "chatgpt")
-            expect(method.get_by_role("button", name="Account sign-in", exact=True)).to_be_visible()
+            expect(method.get_by_role("radio", name="Account sign-in", exact=True)).to_be_visible()
             expect(model).to_have_count(0)
             expect(thinking).to_have_count(0)
             expect(test_model).to_have_count(0)
             assert fixture.readback() == start and not fixture.mutations
-            method.get_by_role("button", name="API key", exact=True).click()
+            method.get_by_role("radio", name="API key", exact=True).click()
             expect(dialog.get_by_text("No API key configured.", exact=True)).to_be_visible()
             # Password inputs have no implicit textbox role in Chromium.
-            field = dialog.get_by_label("API key", exact=True)
+            field = dialog.locator('input[type="password"][aria-label="API key"]')
             expect(field).to_have_attribute("type", "password")
             field.fill(SECRET)
             dialog.get_by_role("button", name="Save key", exact=True).click()
@@ -181,8 +181,7 @@ def main():
             accepted = fixture.readback()
 
             # A different method is a draft, never an implicit payer or PMT edit.
-            method.get_by_role("button", name="Back", exact=True).click()
-            method.get_by_role("button", name="Account sign-in", exact=True).click()
+            method.get_by_role("radio", name="Account sign-in", exact=True).click()
             expect(model).to_have_count(0)
             expect(thinking).to_have_count(0)
             expect(test_model).to_have_count(0)
@@ -190,17 +189,16 @@ def main():
             assert fixture.readback() == accepted
             # Return to the exact committed parent; fresh catalog restores
             # its saved pair without another payer or preference write.
-            method.get_by_role("button", name="Back", exact=True).click()
             expect(model).to_have_count(0)
             expect(thinking).to_have_count(0)
-            method.get_by_role("button", name="API key", exact=True).click()
+            method.get_by_role("radio", name="API key", exact=True).click()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
             expect(thinking).to_have_attribute("data-value", "medium")
             assert fixture.readback() == accepted
             close_dialog()
             open_dialog()
             secondary.click()
-            expect(method.get_by_text("API key", exact=True)).to_be_visible()
+            expect(method.get_by_role("radio", name="API key", exact=True)).to_be_checked()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
 
             # Rotate in another tab without changing the global selection CAS.
@@ -217,7 +215,7 @@ def main():
             open_dialog()
             secondary.click()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
-            expect(method.get_by_text("API key", exact=True)).to_be_visible()
+            expect(method.get_by_role("radio", name="API key", exact=True)).to_be_checked()
             dialog.get_by_role("button", name="Remove key", exact=True).click()
             confirmation = dialog.get_by_role("group", name="Confirm API key removal")
             expect(confirmation).to_be_visible()
@@ -233,22 +231,21 @@ def main():
             expect(model).to_have_count(0)
             expect(test_model).to_have_count(0)
             # Exercise actual account capabilities and independent slot state.
-            method.get_by_role("button", name="Back", exact=True).click()
-            method.get_by_role("button", name="Account sign-in", exact=True).click()
+            method.get_by_role("radio", name="Account sign-in", exact=True).click()
             use_connection.click()
-            mode = dialog.get_by_role("combobox", name="Mode", exact=True)
-            expect(mode).to_have_attribute("data-value", "standard")
+            mode = dialog.get_by_role("radiogroup", name="Mode", exact=True)
+            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
             select(thinking, "high")
             expect(thinking).to_have_attribute("data-value", "high")
-            select(mode, "pro")
-            expect(mode).to_have_attribute("data-value", "pro")
+            mode.get_by_role("radio", name="Pro", exact=True).check()
+            expect(mode.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
             model.click()
             expect(
                 page.get_by_role("option").and_(page.locator('[data-value="gpt-6-luna"]'))
             ).to_be_disabled()
             page.keyboard.press("Escape")
-            select(mode, "standard")
-            expect(mode).to_have_attribute("data-value", "standard")
+            mode.get_by_role("radio", name="Standard", exact=True).check()
+            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
             select(model, "gpt-6-luna")
             expect(thinking).to_have_attribute("data-value", "low")
             expect(mode).to_have_count(0)
@@ -257,21 +254,31 @@ def main():
                 "button", name="Confirm", exact=True
             ).click()
             expect(thinking).to_have_attribute("data-value", "high")
-            expect(mode).to_have_attribute("data-value", "standard")
+            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
             assert fixture.selected["primary"] == SPONSORED
             assert fixture.personal_modes["primary"] == "standard"
+            rows = dialog.locator("[data-provider-step]")
+            assert rows.count() >= 5
+            assert rows.evaluate_all(
+                "(rows) => rows.every((r, i) => !i || r.offsetTop > rows[i-1].offsetTop)"
+            )
+            assert rows.first.evaluate("(r) => getComputedStyle(r).borderBottomWidth") == "1px"
+            dialog.screenshot(path="/tmp/provider-ui-compact-desktop.png")
             page.set_viewport_size({"width": 390, "height": 640})
             expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
-            method.get_by_role("button", name="Back", exact=True).focus()
-            page.keyboard.press("Enter")
+            expect(dialog.get_by_role("button", name="Back", exact=True)).to_have_count(0)
+            method.get_by_role("radio", name="Account sign-in", exact=True).focus()
+            page.keyboard.press("ArrowRight")
             expect(model).to_have_count(0)
             expect(thinking).to_have_count(0)
             expect(mode).to_have_count(0)
             expect(test_model).to_have_count(0)
-            method.get_by_role("button", name="Account sign-in", exact=True).focus()
-            page.keyboard.press("Enter")
+            method.get_by_role("radio", name="API key", exact=True).focus()
+            page.keyboard.press("ArrowLeft")
             expect(thinking).to_have_attribute("data-value", "high")
-            expect(mode).to_have_attribute("data-value", "standard")
+            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+            expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_in_viewport()
+            dialog.screenshot(path="/tmp/provider-ui-compact-narrow.png")
             storage = page.evaluate(
                 "() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}})"
             )
