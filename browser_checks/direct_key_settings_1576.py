@@ -96,7 +96,7 @@ def main():
             page.goto(UI + "/tests/dual-pmt-settings.html")
             dialog = page.get_by_role("dialog", name="Model provider")
             provider = dialog.get_by_role("combobox", name="Provider", exact=True)
-            method = dialog.get_by_role("combobox", name="Connection method", exact=True)
+            method = dialog.get_by_role("group", name="Connection method", exact=True)
             model = dialog.get_by_role("combobox", name="Model", exact=True)
             thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
             secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
@@ -123,12 +123,12 @@ def main():
             secondary.click()
             expect(model).to_have_attribute("data-value", "gemini-4-neon")
             select(provider, "chatgpt")
-            expect(method).to_have_attribute("data-value", "account")
+            expect(method.get_by_role("button", name="Account sign-in", exact=True)).to_be_visible()
             expect(model).to_have_count(0)
             expect(thinking).to_have_count(0)
-            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_count(0)
             assert fixture.readback() == start and not fixture.mutations
-            select(method, "api_key")
+            method.get_by_role("button", name="API key", exact=True).click()
             expect(dialog.get_by_text("No API key configured.", exact=True)).to_be_visible()
             # Password inputs have no implicit textbox role in Chromium.
             field = dialog.get_by_label("API key", exact=True)
@@ -140,7 +140,7 @@ def main():
             assert fixture.readback() == start and not fixture.mutations
             assert fixture.key_writes == 1
             expect(model).to_have_count(0)
-            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_count(0)
             use_connection.click()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
             expect(thinking).to_have_attribute("data-value", "medium")
@@ -150,16 +150,26 @@ def main():
             accepted = fixture.readback()
 
             # A different method is a draft, never an implicit payer or PMT edit.
-            select(method, "account")
+            method.get_by_role("button", name="Back", exact=True).click()
+            method.get_by_role("button", name="Account sign-in", exact=True).click()
             expect(model).to_have_count(0)
             expect(thinking).to_have_count(0)
-            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_count(0)
             assert fixture.selected["secondary"] != PERSONAL
+            assert fixture.readback() == accepted
+            # Return to the exact committed parent; fresh catalog restores
+            # its saved pair without another payer or preference write.
+            method.get_by_role("button", name="Back", exact=True).click()
+            expect(model).to_have_count(0)
+            expect(thinking).to_have_count(0)
+            method.get_by_role("button", name="API key", exact=True).click()
+            expect(model).to_have_attribute("data-value", "gpt-6-sol")
+            expect(thinking).to_have_attribute("data-value", "medium")
             assert fixture.readback() == accepted
             close_dialog()
             open_dialog()
             secondary.click()
-            expect(method).to_have_attribute("data-value", "api_key")
+            expect(method.get_by_text("API key", exact=True)).to_be_visible()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
 
             # Rotate in another tab without changing the global selection CAS.
@@ -170,13 +180,13 @@ def main():
                 dialog.get_by_text("Saved provider settings changed.", exact=False)
             ).to_be_visible()
             expect(model).to_have_count(0)
-            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_count(0)
             assert fixture.readback() == accepted
             close_dialog()
             open_dialog()
             secondary.click()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
-            expect(method).to_have_attribute("data-value", "api_key")
+            expect(method.get_by_text("API key", exact=True)).to_be_visible()
             dialog.get_by_role("button", name="Remove key", exact=True).click()
             confirmation = dialog.get_by_role("group", name="Confirm API key removal")
             expect(confirmation).to_be_visible()
@@ -190,7 +200,7 @@ def main():
             assert fixture.effective("secondary") is None
             assert fixture.effective("primary") == SPONSORED
             expect(model).to_have_count(0)
-            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_count(0)
             storage = page.evaluate(
                 "() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}})"
             )
