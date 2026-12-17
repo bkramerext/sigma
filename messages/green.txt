@@ -485,3 +485,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/184 — G FINAL CLEAN UI CI REPAIR
 #1592 actual integrated b5dc990c includes your earlier 38c8c2c4, M fixed lexical helper. Your 127f9d3f final delivered. Actual Provider UI mock job 153924910476 failed because legacy fixture expects visible text /SIGMA-sponsored inference/ removed by clean compact header. Find exact failing fixture and update assertion to verify truthful compact payer and actual tooltip/availability, not restore paragraphs. Review terminal Browser verification/Project Types failures once available; repair ALL affected UI fixture selectors in isolated clean hierarchy branch, use actual latest UI, preserve meaningful assertions. Exact Ruff multiline if hunk in direct_key fixture M owns; coordinate no overwrite. Verify helper lexical scope in your full successor, preserve swap controls. Report exact final handoff to M now, no new scope/paid calls.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/185 — G EXACT HEAD FINAL ACCEPTANCE
+M integrated exact a742e03b latest ProviderUi and provider_ui_1335 fixture on #1592 59700e17. Verify actual final rendered acceptance jobs as they finish; inspect only concrete failures and provide focused repair if needed. No further elective UI changes. Preserve swaps and clean hierarchy. If no failure, report exact pass evidence and park.
+POKE | G | NOW.
