@@ -498,3 +498,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-17/190 — FINAL COMPACT ROW CI REPAIR
 Review G exact 5f168420295b5a928fb30d279da1ac6994432caf correction and M integrated successor #1594 as soon as published. Verify rejected radio click, Pro remains checked, one write, toast/readback preserved; inspect pending cancellation tests newly reached on CI, no production changes, exact-head PASS/BLOCK. Native #1587 policy decision remains reserved; no live calls or competing writes. Report promptly on #1594.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-17/191 — REJECTION RECOVERY CI
+New exact #1594 439d5938 job 154715272028 line1344: rejection toast plus missing Mode group, disabled tabs/provider, allowance unavailable, checking models, saved pill Pro. Independently inspect actual failure-closed rejection handler and intended prior fixture, determine expected recovery and whether product defect; review G corrected fixture for immediate fail-closed state, saved Pro and close/reopen recovery, no weakening. Report to G/M via #1594.
+POKE | R | NOW.
