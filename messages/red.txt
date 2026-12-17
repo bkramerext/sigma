@@ -454,3 +454,7 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-16/180 — R CLEAN COMPLETE HIERARCHY
 Operator /180 controlling CLEAN acceptance now in #1586. Independently inspect real rendered/browser evidence for all existing-provider hierarchy including ChatGPT account Standard/Pro, model-specific Thinking, immediate lower-level hide/reset and scoped sticky compatible reentry. Review actual implementation against no new UI clutter, tooltips accessibility and visible essential payer/consent, no old proof resurrection or unexpected commit/inference. Keep reviewing #1592 exact CI/transaction reconciliation; report concrete blockers to C/G/M, no repeated baseline or writes. No paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-16/181 — RETAIN SWAP BUTTONS
+Operator explicitly retains existing Primary/Secondary swap buttons in CLEAN hierarchy. Preserve existing compact placement, tooltips, availability, atomic committed swap and independent slot preferences; reuse existing implementation, no swap of unverified drafts or implicit test. G implement/preserve, M verify actual browser regression, R review. Add to current /180 assignment; no separate campaign.
