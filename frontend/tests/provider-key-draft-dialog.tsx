@@ -33,7 +33,7 @@ const ready = {...unavailable, step: 'commit_ready', revision: 'r6', actions: ['
   original_status: {operation_id: raw.operation_id, status: 'model_responded', physical_receipt_verified: true}};
 const retryOnly = {...ready, commit_policy: 'retry_only',
   publication_receipt: {operation_id: raw.operation_id, status: 'unknown'}};
-const catalog = projectDraftCatalog({revision: 'catalog-r1', models: [
+const catalog = projectDraftCatalog({revision: 'catalog-r1', saved_preference: {model_id: 'gpt-6-luna', thinking_id: 'medium', mode_id: 'standard', compatible: true}, models: [
   {id: 'gpt-6-luna', label: 'Luna', efforts: [{id: 'medium', label: 'Medium'}], availability: 'available'},
   {id: 'other', label: 'Unavailable model', efforts: [{id: 'medium', label: 'Medium'}], availability: 'unavailable'},
 ]});
