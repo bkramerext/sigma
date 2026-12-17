@@ -10,14 +10,29 @@ import httpx
 import test_provider_sponsored_route_1340 as sponsored_fixture
 from fastapi import FastAPI
 
-from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_personal, cloud_workspaces, openai_connection
+from sigma import (
+    ai_store,
+    chatgpt_auth,
+    cloud_auth,
+    cloud_personal,
+    cloud_workspaces,
+    openai_connection,
+)
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_model_test import _explicit_selection
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ProviderRegistration
-from sigma.provider_settings import PMTSlot
+from sigma.provider_settings import PMTSlot, ProviderSettings
 
 
 class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
+    owner: str
+    raw: str
+    connection: str
+    browser: BrowserAuthority
+    registration: ProviderRegistration
+    store: ProviderSettings
+
     asyncSetUp = sponsored_fixture.SponsoredRouteTests.asyncSetUp
 
     async def prepare_saved_slots(self):
@@ -110,7 +125,9 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         primary = await self.select_saved(client, "primary", personal_id)
         secondary = await self.select_saved(client, "secondary", self.connection)
         self.assertEqual((primary.kind, primary.transport_mode), ("chatgpt", "chatgpt"))
-        self.assertEqual((secondary.kind, secondary.transport_mode), ("chatgpt_sponsored", "api_key"))
+        self.assertEqual(
+            (secondary.kind, secondary.transport_mode), ("chatgpt_sponsored", "api_key")
+        )
         self.assertNotEqual(primary.scope.inference_principal, secondary.scope.inference_principal)
         self.assertEqual(self.store.selection(self.owner).requested, personal_id)
         self.assertEqual(
