@@ -1336,8 +1336,13 @@ with sync_playwright() as playwright:
     expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
     # A rejected mode change must preserve the actual saved Pro selection.
     state["mode_reject"] = True
-    mode_picker.get_by_role("radio", name="Standard", exact=True).check()
+    rejected_writes = count(mode_path)
+    # Click requests the change; check() incorrectly requires the rejected
+    # radio selection to remain checked after the controlled UI rolls back.
+    mode_picker.get_by_role("radio", name="Standard", exact=True).click()
     expect(dialog.get_by_role("alert")).to_contain_text("Selection was rejected")
+    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
+    assert count(mode_path) == rejected_writes + 1
     assert mode_preferences[sponsored["connection_id"]] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
