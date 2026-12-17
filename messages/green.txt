@@ -495,3 +495,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-16/187 — G P0 LEGACY CHATGPT TEST MODEL
 P0 #1587: exact user screenshot saved Personal ChatGPT Sol/Medium Test model rejected. Own frontend typed preview/execute/status compatibility across actual native/Sponsored/direct-key and existing Gemini, same clean Test model link/toast/success; only C authenticated ready evidence allows generation, no metadata-as-success, no reroute. Keep swaps, Model/Thinking/Mode and compact hierarchy unchanged. Add browser contract assertion reproducing exact operator path with M actual mock routes; wait only for concrete C contract, no UI redesign, no real paid calls.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-16/188 — G COMPACT STEP ROWS
+Operator has revised UI aesthetic; controlling /188 acceptance appended to #1586, supersedes underlined chooser/Back. Implement actual ModelProviderDialog as compact horizontal step rows with subtle rules, aligned label/controls, side-by-side accessible styled radios for exactly two choices (Account sign-in/API key, select project/manual ID, eligible Standard/Pro), selected branch result control to RIGHT in same row. No Back anywhere including staged auth: safe direct parent changes cancel/fence previous attempt, hide lower rows immediately, sticky compatible reentry. Use SigmaSelect for multiple choices. Preserve swap, essential actual actions and payer/consent; no action-as-choice, duplicate cost label clutter, paragraphs or wizard chrome. Existing #1587 front-end contract also yours; coordinate C and M, no competing writes. Deliver actual code and focused browser fixtures, no paid calls.
+POKE | G | NOW.
