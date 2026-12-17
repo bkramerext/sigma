@@ -20,6 +20,7 @@ class DirectKeySettings(SettingsFixture):
         super().__init__(configured=True)
         self.key_revision = "0"
         self.key_writes = 0
+        self.personal_modes = dict.fromkeys(SLOTS, "standard")
         self.connections[DIRECT] = {
             "connection_id": DIRECT,
             "provider": "chatgpt",
@@ -30,6 +31,34 @@ class DirectKeySettings(SettingsFixture):
         self.models[DIRECT] = (("gpt-6-sol", "Sol"), ("gpt-6-luna", "Luna"))
         for slot in SLOTS:
             self.preferences[slot, DIRECT] = ("gpt-6-sol", "medium", 1)
+
+    def catalog(self, connection, slot):
+        result = super().catalog(connection, slot)
+        if connection == PERSONAL:
+            result["selected_mode_id"] = self.personal_modes[slot]
+            for model in result["models"]:
+                if model["id"] == "gpt-6-sol":
+                    model["modes"] = [
+                        {"id": "standard", "label": "Standard"},
+                        {"id": "pro", "label": "Pro"},
+                    ]
+                else:
+                    model["efforts"] = [{"id": "low", "label": "Low"}]
+        return result
+
+    def _preference(self, body, connection):
+        if connection != PERSONAL:
+            return super()._preference(body, connection)
+        body = dict(body)
+        mode = body.pop("mode_id", "standard")
+        if mode not in ("standard", "pro") or (
+            mode == "pro" and body["model_id"] != "gpt-6-sol"
+        ) or (body["model_id"] == "gpt-6-luna" and body["thinking_id"] != "low"):
+            return "preference_unavailable"
+        result = super()._preference(body, connection)
+        if result is None:
+            self.personal_modes[body.get("slot", "primary")] = mode
+        return result
 
     def inventory(self):
         return {
@@ -201,6 +230,44 @@ def main():
             assert fixture.effective("primary") == SPONSORED
             expect(model).to_have_count(0)
             expect(test_model).to_have_count(0)
+            # Exercise actual account capabilities and independent slot state.
+            method.get_by_role("button", name="Back", exact=True).click()
+            method.get_by_role("button", name="Account sign-in", exact=True).click()
+            use_connection.click()
+            mode = dialog.get_by_role("combobox", name="Mode", exact=True)
+            expect(mode).to_have_attribute("data-value", "standard")
+            select(thinking, "high")
+            expect(thinking).to_have_attribute("data-value", "high")
+            select(mode, "pro")
+            expect(mode).to_have_attribute("data-value", "pro")
+            model.click()
+            expect(page.get_by_role("option").and_(page.locator('[data-value="gpt-6-luna"]'))).to_be_disabled()
+            page.keyboard.press("Escape")
+            select(mode, "standard")
+            expect(mode).to_have_attribute("data-value", "standard")
+            select(model, "gpt-6-luna")
+            expect(thinking).to_have_attribute("data-value", "low")
+            expect(mode).to_have_count(0)
+            select(model, "gpt-6-sol")
+            dialog.get_by_role("group", name="Confirm higher model cost").get_by_role(
+                "button", name="Confirm", exact=True
+            ).click()
+            expect(thinking).to_have_attribute("data-value", "high")
+            expect(mode).to_have_attribute("data-value", "standard")
+            assert fixture.selected["primary"] == SPONSORED
+            assert fixture.personal_modes["primary"] == "standard"
+            page.set_viewport_size({"width": 390, "height": 640})
+            expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
+            method.get_by_role("button", name="Back", exact=True).focus()
+            page.keyboard.press("Enter")
+            expect(model).to_have_count(0)
+            expect(thinking).to_have_count(0)
+            expect(mode).to_have_count(0)
+            expect(test_model).to_have_count(0)
+            method.get_by_role("button", name="Account sign-in", exact=True).focus()
+            page.keyboard.press("Enter")
+            expect(thinking).to_have_attribute("data-value", "high")
+            expect(mode).to_have_attribute("data-value", "standard")
             storage = page.evaluate(
                 "() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}})"
             )
