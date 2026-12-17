@@ -331,3 +331,60 @@
 @media (max-width: 460px) {
   .project-settings-dialog.model-provider-dialog .model-provider-billing { font-size: 10px; }
 }
+
+/* Mounted provider configuration: one aligned row per visible hierarchy step.
+   Keep the modal envelope and the fixed swap footer; only the body scrolls. */
+.project-settings-dialog.model-provider-dialog .model-provider-fields:has(.model-provider-step) {
+  gap: 0; justify-items: stretch;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr);
+  align-items: start; column-gap: 12px; padding-block: 10px;
+  border-bottom: 1px solid rgba(221, 175, 128, .16);
+  box-sizing: border-box; min-width: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step:not(:has(~ .model-provider-step)) {
+  border-bottom: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step-label {
+  align-self: start; padding-top: 5px; color: var(--sigma-copper-foreground);
+  font-size: 12px;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  min-width: 0; max-width: 100%;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step-controls > * {
+  min-width: 0; max-width: 100%;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-radios {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; flex: 0 0 auto;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-radios label {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  font-size: 11px; margin: 0; cursor: pointer;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-radios input[type="radio"] {
+  appearance: auto; accent-color: #bd8355; width: 15px; height: 15px;
+  flex: 0 0 15px; padding: 0; margin: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-radios input[type="radio"]:focus-visible {
+  outline: 2px solid #edbc77; outline-offset: 2px;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-key-fields {
+  display: grid; gap: 4px; flex: 1 1 120px; min-width: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step-controls input:not([type="radio"]) {
+  width: 18ch; max-width: 100%; box-sizing: border-box;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-fields:has(.model-provider-step) > :not(.model-provider-step) {
+  margin-block: 6px;
+}
+@media (max-width: 460px) {
+  .project-settings-dialog.model-provider-dialog .model-provider-step {
+    grid-template-columns: 72px minmax(0, 1fr); column-gap: 8px; padding-block: 8px;
+  }
+  .project-settings-dialog.model-provider-dialog .model-provider-radios { gap: 7px; flex-wrap: wrap; }
+  .project-settings-dialog.model-provider-dialog .model-provider-step-controls > .model-provider-branch,
+  .project-settings-dialog.model-provider-dialog .model-provider-step-controls > .model-provider-key-fields { flex-basis: 100%; }
+}
