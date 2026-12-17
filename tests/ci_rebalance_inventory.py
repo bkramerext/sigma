@@ -235,6 +235,16 @@ def check_ci_rebalance_inventory() -> None:
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         serial = _read(serial_path)
         if kind == "browser":
+            # #1586: reverse only the newly registered draft browser fixture.
+            before_draft = "          uv run --with playwright python browser_checks/direct_key_settings_1576.py\n"
+            draft_fixture = (
+                "          # Unmounted reversible key-draft dialog and original status recovery.\n"
+                "          uv run --with playwright python browser_checks/provider_key_draft_dialog_1586.py\n"
+            )
+            after_draft = "          # Gemini OAuth busy recovery, project discovery and staged Model/Thinking.\n"
+            serial = _replace_once(
+                serial, before_draft + draft_fixture + after_draft, before_draft + after_draft
+            )
             # #1461: reverse only the direct-key browser fixture at its
             # reviewed position, preserving all historical digest checks.
             before_key = (

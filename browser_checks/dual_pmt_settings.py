@@ -214,7 +214,7 @@ def main():
             expect(toast).to_have_count(0)
             assert not fixture.mutations
             secondary.click()
-            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_count(0)
             expect(secondary).to_have_attribute("aria-selected", "true")
             assert_secondary_controls(dialog, master, swap_secondary)
             expect(swap_secondary).to_be_disabled()

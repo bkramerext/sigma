@@ -33,6 +33,7 @@ from sigma.provider_accounting import (
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
+    from sigma.provider_draft_dispatch import DraftDiagnosticClaim
     from sigma.provider_model_test import DiagnosticClaim
     from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
     from sigma.provider_workspace_operations import WorkspaceJob
@@ -84,7 +85,7 @@ class AdmissionPolicy:
     research_auxiliary: ResearchAuxiliaryIntent | None = None
     workspace_job: WorkspaceJob | None = None
     cumulative_input_limit: int | None = None
-    diagnostic_claim: DiagnosticClaim | None = None
+    diagnostic_claim: DiagnosticClaim | DraftDiagnosticClaim | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:

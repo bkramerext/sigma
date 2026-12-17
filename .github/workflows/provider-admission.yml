@@ -65,6 +65,15 @@ on:
       - 'tests/test_provider_direct_api_key_core_1575.py'
       - 'tests/test_provider_direct_key_catalog_1576.py'
       - 'tests/test_provider_key_http_1576.py'
+      - 'src/sigma/provider_draft_ledger.py'
+      - 'src/sigma/provider_draft_catalog.py'
+      - 'src/sigma/provider_draft_dispatch.py'
+      - 'src/sigma/provider_draft_publication.py'
+      - 'src/sigma/provider_key_draft.py'
+      - 'src/sigma/provider_openai_model_test.py'
+      - 'tests/test_provider_draft_ledger_1586.py'
+      - 'tests/test_provider_key_draft_1586.py'
+      - 'tests/test_provider_openai_model_test_1586.py'
       - '.github/workflows/provider-admission.yml'
 
 permissions:
@@ -94,7 +103,7 @@ jobs:
       - name: Run mandatory provider parity regressions offline
         run: |
           set -euo pipefail
-          for fixture in test_provider_managed_workspace_1532.py test_provider_native_claims_1532.py test_provider_original_job_presence.py test_research_continuation_gate_1532.py test_workspace_late_replay_1532.py test_managed_native_lifecycle_1532.py test_auxiliary_pmt_1514.py test_dual_pmt_contracts_1514.py test_provider_api_key_1576.py test_provider_direct_api_key_core_1575.py test_provider_direct_key_catalog_1576.py test_provider_key_http_1576.py; do
+          for fixture in test_provider_managed_workspace_1532.py test_provider_native_claims_1532.py test_provider_original_job_presence.py test_research_continuation_gate_1532.py test_workspace_late_replay_1532.py test_managed_native_lifecycle_1532.py test_auxiliary_pmt_1514.py test_dual_pmt_contracts_1514.py test_provider_api_key_1576.py test_provider_direct_api_key_core_1575.py test_provider_direct_key_catalog_1576.py test_provider_key_http_1576.py test_provider_draft_ledger_1586.py test_provider_key_draft_1586.py test_provider_openai_model_test_1586.py; do
             sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
               PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" -m unittest discover -s tests -p "$fixture"
           done

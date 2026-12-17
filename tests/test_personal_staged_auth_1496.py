@@ -21,10 +21,13 @@ from sigma import (
     cloud_workspaces,
     login_sessions,
     personal_staged_auth,
+    provider_api_key,
+    provider_key_draft,
 )
 from sigma.personal_staged_router import router
 from sigma.projects import ProjectError
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_openai_authority import credential_fence
 from sigma.provider_settings import ProviderSettings
 
@@ -124,7 +127,7 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                 response = await client.request(method, url, data=data)
                 return response.status_code, response.json()
 
-        async def complete(client, *, expire_during_exchange=False):
+        async def complete(client, *, expire_during_exchange=False, during_exchange=None):
             start = await client.post("/api/ai/personal/stage/start", json={})
             self.assertEqual(start.status_code, 200, start.text)
             attempt_id = start.json()["attempt_id"]
@@ -162,7 +165,20 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(attempt.status, "cancelled")
                 self.assertIsNone(attempt.staged_record)
                 return attempt_id
-            await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
+
+            async def interleave_after_validation(*args, **kwargs):
+                record = await original_validate(*args, **kwargs)
+                assert during_exchange is not None
+                await during_exchange()
+                return record
+
+            if during_exchange is None:
+                await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
+            else:
+                with patch.object(
+                    chatgpt_auth, "validate_tokens", side_effect=interleave_after_validation
+                ):
+                    await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
             status = await client.post(
                 "/api/ai/personal/stage/status", json={"attempt_id": attempt_id}
             )
@@ -304,6 +320,90 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(replay.json(), applied)
                     self.assertEqual(ai_store.read(credential_path), committed)
+
+                    # Interleave an actual OAuth callback and private key draft.
+                    baseline_selection = store.selection(fixture.owner)
+                    key_before = await provider_api_key.key_status(fixture.browser)
+                    draft_tasks = []
+
+                    async def stage_during_exchange():
+                        task = asyncio.create_task(
+                            provider_key_draft.begin_key_draft(
+                                fixture.browser,
+                                store,
+                                slot="secondary",
+                                key="synthetic-concurrent-key-never-sent",
+                                expected_revision=baseline_selection.revision,
+                                expected_key_revision=key_before["revision"],
+                            )
+                        )
+                        draft_tasks.append(task)
+                        await asyncio.sleep(0)
+                        self.assertFalse(task.done())
+
+                    pending = await complete(client, during_exchange=stage_during_exchange)
+                    drafts = await asyncio.gather(*draft_tasks)
+                    self.assertEqual(len(drafts), 1)
+                    self.assertEqual(store.selection(fixture.owner), baseline_selection)
+                    self.assertEqual(await provider_api_key.key_status(fixture.browser), key_before)
+                    response = await client.post(
+                        "/api/ai/personal/stage/commit-selection",
+                        json={
+                            "pending_id": pending,
+                            "operation_id": str(uuid4()),
+                            "expected_revision": baseline_selection.revision,
+                        },
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["status"], "applied")
+                    stale = await provider_key_draft.update_key_draft(
+                        fixture.browser, store, drafts[0]["draft_id"]
+                    )
+                    self.assertEqual(stale["step"], "stale")
+                    self.assertFalse(stale["generation_verified"])
+                    self.assertEqual(await provider_api_key.key_status(fixture.browser), key_before)
+
+                    # Revoke a real second login, then retire its draft using
+                    # the surviving owner session rather than obsolete proof.
+                    other_browser = BrowserAuthority.verify(other_session)
+                    revision = store.selection(fixture.owner).revision
+                    draft = await provider_key_draft.begin_key_draft(
+                        other_browser,
+                        store,
+                        slot="secondary",
+                        key="synthetic-revoked-key-never-sent",
+                        expected_revision=revision,
+                        expected_key_revision=key_before["revision"],
+                    )
+                    with cloud_auth._db(cfg) as db:
+                        login_sessions.revoke(db, other_session, cloud_auth._now())
+                    with self.assertRaises(ProjectError):
+                        await provider_key_draft.update_key_draft(
+                            other_browser, store, draft["draft_id"]
+                        )
+                    fresh = await provider_key_draft.begin_key_draft(
+                        fixture.browser,
+                        store,
+                        slot="secondary",
+                        key="synthetic-expiring-key-never-sent",
+                        expected_revision=revision,
+                        expected_key_revision=key_before["revision"],
+                    )
+                    async with ai_store.transaction() as state:
+                        records = state[provider_key_draft._DRAFTS]
+                        retired = records[draft["draft_id"]]
+                        self.assertEqual(retired["step"], "stale")
+                        self.assertNotIn("token", retired)
+                        self.assertEqual(retired["operation_id"], draft["operation_id"])
+                        self.assertNotIn(other_session, repr(records))
+                        records[fresh["draft_id"]]["expires"] = 0
+                    async with ai_store.transaction() as state:
+                        expired = state[provider_key_draft._DRAFTS][fresh["draft_id"]]
+                        self.assertEqual(expired["step"], "expired")
+                        self.assertNotIn("token", expired)
+                        self.assertEqual(expired["operation_id"], fresh["operation_id"])
+                    self.assertEqual(store.selection(fixture.owner).revision, revision)
+                    self.assertEqual(await provider_api_key.key_status(fixture.browser), key_before)
                 finally:
                     cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     for attempt in chatgpt_auth._attempts.values():

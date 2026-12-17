@@ -451,6 +451,7 @@ class ProviderSettings:
         staged_binding: str | None = None,
         slot: PMTSlot = "primary",
         expected_selection_revision: str | None = None,
+        staged_direct_key_baseline: str | None = None,
     ) -> dict:
         """Atomic settings change + receipt, not a network operation.
 
@@ -496,6 +497,17 @@ class ProviderSettings:
             ):
                 raise ValueError("Invalid staged provider selection")
             payload.extend(("staged", staged_binding))
+        if staged_direct_key_baseline is not None:
+            _identifier(staged_direct_key_baseline)
+            if (
+                staged_binding is None
+                or connection_id is None
+                or verified_connections.get(connection_id) != "chatgpt"
+                or model_id is None
+                or thinking_id is None
+            ):
+                raise ValueError("Invalid staged direct-key selection")
+            payload.extend(("direct_key_baseline", staged_direct_key_baseline))
         digest = hashlib.sha256(
             json.dumps(
                 payload,
@@ -521,7 +533,21 @@ class ProviderSettings:
             revision = None
             if action == "select":
                 current = self._selection(db, owner, slot)
-                if current.revision == "0" or current.revision != expected_revision:
+                baseline_changed = False
+                if staged_direct_key_baseline is not None:
+                    from sigma.provider_key_draft import _baseline
+                    from sigma.provider_workspace_operations import semantic_digest
+
+                    assert connection_id is not None
+                    baseline_changed = (
+                        semantic_digest(_baseline(db, self, owner, connection_id))
+                        != staged_direct_key_baseline
+                    )
+                if (
+                    current.revision == "0"
+                    or current.revision != expected_revision
+                    or baseline_changed
+                ):
                     error = "stale_revision"
                 elif (
                     (

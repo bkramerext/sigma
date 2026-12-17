@@ -545,7 +545,7 @@ async def discover_catalog(
             capability = ReviewedCapability(
                 model,
                 str(reviewed["label"]),
-                tuple((effort, effort.title()) for effort in model_catalog.EFFORTS),
+                tuple((effort, effort.title()) for effort in model_catalog.reviewed_efforts(model)),
                 True,
                 True,
                 str(reviewed["relative_cost"]),
