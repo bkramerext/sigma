@@ -542,6 +542,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [catalogErrorDismissed, setCatalogErrorDismissed] = useState(false);
   const [catalogReload, setCatalogReload] = useState(0);
   const [costPending, setCostPending] = useState<{ model: Model; thinking: string } | null>(null);
+  const [modelChanging, setModelChanging] = useState(false);
   const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse' && !!initial);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
   const [method, setMethod] = useState<ConnectionMethod>(connectionMethod(initial));
@@ -935,12 +936,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking && savedMode === mode) return;
     setCostPending(null);
     let committedCatalog: Catalog | null = null;
+    setModelChanging(activeCatalog.selected_model_id !== model.id);
     const saved = await applySelection(async (revision, signal) => {
       const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot, revision, modeForSave(model, mode));
       if (next.connection_id !== savedConnectionId) throw new Error('Unexpected catalog connection');
       committedCatalog = next;
       return transport.inventory(signal);
     });
+    setModelChanging(false);
     if (saved && committedCatalog) {
       // Patch the existing controls in place, then revalidate in the background.
       const next = committedCatalog as Catalog;
@@ -1046,7 +1049,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <label className="model-provider-pair-field"><span>Model</span><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
             value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending} onChange={chooseModel}/></label>
-          {currentModel && !busy && !costPending && <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
+          {currentModel && !modelChanging && !costPending && <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></label>}
           {showMode && !busy && !costPending && activeCatalog.selected_thinking_id && <label className="model-provider-pair-field" data-tooltip="Pro stays selected when changing Model or Thinking. Select Standard before choosing a model that does not support Pro."><span>Mode</span><SigmaSelect ariaLabel="Mode" className="sigma-select-compact"
