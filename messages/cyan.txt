@@ -456,3 +456,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/187 — C P0 LEGACY CHATGPT TEST MODEL
 P0 #1587 now active; operator reproduced native ChatGPT account Sol/Medium test unavailable. Own actual production backend support, not mock-only or another draft architecture. Trace existing native ChatGPT normal inference request/allowance admission, determine defensible bound from actual existing transport evidence, implement exact saved-slot preview/reserve/execute/status using existing trusted authority/ledger and typed funding-specific commitment, Personal and Sponsored as actually supported. Native cap/allowance semantics not invented; if hard bound truly impossible, report exact minimum blocker/decision with evidence immediately. Preserve #1589 and normal .01 monetary policy; no live paid sends, no fallback. Coordinate G contract early and M fixtures, one isolated branch handoff.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/188 — C COMPACT STEP ROWS
+Continue P0 #1587 native ChatGPT actual Test model backend; user revised visual hierarchy (no Back, direct radio choice) in #1586, G owns UI. Coordinate safe existing cancellation/selection and ready preview/status contract with G, no additional backend redesign or delay. No paid calls or cap changes.
+POKE | C | NOW.
