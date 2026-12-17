@@ -1544,8 +1544,28 @@ with sync_playwright() as playwright:
     assert count("gemini/cancel") == before_cancel + 2
     assert inventory()["effective_connection_id"] == initial_selection
     assert count("gemini/commit-selection") == before_commit
+    # A late start response from the abandoned parent is cancelled, never
+    # allowed to restore its project/model rows or publish a selection.
+    state["scenario"] = "late_start"
+    provider.click()
+    options.get_by_role("option", name="Gemini", exact=True).click()
+    with page.expect_request("**/api/ai/gemini/start"):
+        dialog.get_by_role("button", name="Connect", exact=True).click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    late_route, late_result = late_starts.pop()
+    with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as late_cancel:
+        late_route.fulfill(json=late_result)
+    assert late_cancel.value.ok
+    assert ("gemini/cancel", {"attempt_id": late_result["attempt_id"]}) in calls
+    expect(dialog.locator('[data-provider-step="Project"]')).to_have_count(0)
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    assert inventory()["effective_connection_id"] == initial_selection
+    assert count("gemini/commit-selection") == before_commit
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
+    state["scenario"] = "multiple"
     role_pill.click(position={"x": 15, "y": 5})
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
