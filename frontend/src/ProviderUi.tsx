@@ -66,12 +66,6 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [started, setStarted] = useState(false);
-  function invalidateHierarchyCatalog() {
-    catalogFence.current += 1;
-    setCatalogs({}); setCatalogError(''); setCatalogErrorDismissed(false);
-    setCatalogReload(value => value + 1);
-    setHierarchyEpoch(value => value + 1);
-  }
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
   async function begin() {
     if (confirming.current || cancelling.current) return;
@@ -555,6 +549,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [hierarchyEpoch, setHierarchyEpoch] = useState(0);
   const rememberedEfforts = useRef(new Map<string, string>());
   const catalogFence = useRef(0);
+  function invalidateHierarchyCatalog() {
+    catalogFence.current += 1;
+    setCatalogs({}); setCatalogError(''); setCatalogErrorDismissed(false);
+    setCatalogReload(value => value + 1);
+    setHierarchyEpoch(value => value + 1);
+  }
   const [discovery, setDiscovery] = useState<ProjectDiscovery | null>(null);
   const [personal, setPersonal] = useState<{ pending_id: string; account_label: string } | null>(null);
   const [manual, setManual] = useState(false);
