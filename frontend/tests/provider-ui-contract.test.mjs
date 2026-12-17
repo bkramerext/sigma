@@ -436,3 +436,63 @@ test('one-shot model test cannot match a direct-key ChatGPT saved connection', (
   const preview = {slot: 'secondary', selection_revision: inventory.revision, preference_revision: setupCatalog.revision, model: setupCatalog.selected_model_id, effort: setupCatalog.selected_thinking_id, mode: 'standard', one_shot: true};
   assert.equal(modelTestPreviewMatches(preview, inventory, 'secondary', setupCatalog), false);
 });
+
+import { nativePersonalPreviewValue, nativePersonalPreviewMatches, nativePersonalStatusValue,
+  NATIVE_PERSONAL_APPROVAL_REQUIRED } from '../src/provider-ui-contract.ts';
+const nativeId = 'a0000000-0000-4000-8000-000000000002';
+const nativePreview = {operation_id: nativeId, slot: 'primary', model: 'gpt-6-sol', effort: 'medium',
+  mode: 'standard', transport: 'chatgpt', funding: 'personal', budget_kind: 'native_subscription_allowance',
+  region: null, selection_revision: 'r1', preference_revision: 'p1',
+  budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64),
+  maximum_reviewed_liability_usd: null, maximum_test_liability_usd: null, total_token_bound: null,
+  output_token_bound: null, call_limit: 1, one_shot: false, execution_available: false,
+  status: 'approval_required', message: 'No model request was sent. Uses ordinary Personal subscription allowance; upstream output and dollar limits are not verified.'};
+test('offline Personal Sol Medium preview never grants execution or implies zero cost', () => {
+  const result = nativePersonalPreviewValue(nativePreview, 'primary', nativeId);
+  assert.equal(result.execution_available, false);
+  assert.equal(modelTestCanExecute(result), false);
+  assert.throws(() => modelTestConsentBody(result));
+  assert.match(NATIVE_PERSONAL_APPROVAL_REQUIRED, /no verified hard output or dollar limit/);
+  for (const patch of [{execution_available: true}, {status: 'ready'}, {one_shot: true},
+    {maximum_reviewed_liability_usd: '0'}, {maximum_test_liability_usd: '0.01'},
+    {output_token_bound: 512}, {total_token_bound: 512}, {call_limit: 2}, {mode: 'pro'},
+    {funding: 'sponsored'}, {transport: 'api_key'}, {region: 'global'},
+    {operation_id: 'other'}, {slot: 'secondary'}, {secret: 'not allowed'}]) {
+    assert.throws(() => nativePersonalPreviewValue({...nativePreview, ...patch}, 'primary', nativeId));
+  }
+});
+test('native preview matches only the exact saved Personal account slot and pair', () => {
+  const inventory = {revision: 'r1', mode: 'explicit', requested_connection_id: 'c1',
+    effective_connection_id: 'c1', connections: [personal, gemini]};
+  const catalog = {connection_id: 'c1', revision: 'p1', selected_model_id: 'gpt-6-sol',
+    selected_thinking_id: 'medium', selected_mode_id: 'standard',
+    models: [{id: 'gpt-6-sol', label: 'Sol', availability: 'available',
+      efforts: [{id: 'medium', label: 'Medium'}]}]};
+  const result = nativePersonalPreviewValue(nativePreview, 'primary', nativeId);
+  assert.equal(nativePersonalPreviewMatches(result, inventory, 'primary', catalog), true);
+  for (const patch of [{revision: 'r2'}, {effective_connection_id: 'c2'},
+    {connections: [{...personal, connection_method: 'api_key'}]},
+    {connections: [{...personal, sponsored: true}]},
+    {connections: [{...personal, provider: 'chatgpt_sponsored'}]}]) {
+    assert.equal(nativePersonalPreviewMatches(result, {...inventory, ...patch}, 'primary', catalog), false);
+  }
+  for (const patch of [{revision: 'p2'}, {selected_thinking_id: 'high'}, {selected_mode_id: 'pro'}]) {
+    assert.equal(nativePersonalPreviewMatches(result, inventory, 'primary', {...catalog, ...patch}), false);
+  }
+  assert.equal(nativePersonalPreviewMatches(result, inventory, 'secondary', catalog), false);
+});
+test('native read-only original status rejects false proof or a different operation', () => {
+  const result = {operation_id: nativeId, slot: 'primary', funding: 'personal',
+    budget_kind: 'native_subscription_allowance', status: 'model_responded',
+    http_status: 200, physical_receipt_verified: true};
+  assert.deepEqual(nativePersonalStatusValue(result, 'primary', nativeId), result);
+  for (const status of ['unknown', 'not_dispatched', 'response_not_verified']) {
+    assert.equal(nativePersonalStatusValue({...result, status, http_status: null,
+      physical_receipt_verified: false}, 'primary', nativeId).status, status);
+    assert.throws(() => nativePersonalStatusValue({...result, status}, 'primary', nativeId));
+  }
+  for (const patch of [{operation_id: 'other'}, {slot: 'secondary'}, {http_status: null},
+    {physical_receipt_verified: false}, {funding: 'sponsored'}, {execution_available: true}]) {
+    assert.throws(() => nativePersonalStatusValue({...result, ...patch}, 'primary', nativeId));
+  }
+});
