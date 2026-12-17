@@ -4,6 +4,7 @@ Integrate with tests/test_provider_model_test_http_1587.py before discovery.
 No live network or operator credentials.
 """
 
+import asyncio
 import json
 import unittest
 from uuid import uuid4
@@ -11,7 +12,7 @@ from uuid import uuid4
 import httpx
 import test_provider_model_test_http_1587 as saved_fixture
 
-from sigma import cloud_research
+from sigma import ai_store, cloud_auth, cloud_research
 from sigma.projects import ProjectError
 from sigma.provider_native_model_test import (
     execute_native_personal_offline,
@@ -163,3 +164,168 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
         preview = await self.preview("primary")
         with self.assertRaises(ProjectError):
             await self.execute(preview, None)
+
+    async def _assert_unclaimed(self, preview):
+        with self.assertRaises(ProjectError):
+            original_native_personal_status(self.browser, preview["operation_id"])
+        with cloud_research._transaction() as db:
+            table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='native_workspace_claims_v1'"
+            ).fetchone()
+            if table:
+                self.assertIsNone(db.execute(
+                    "SELECT 1 FROM native_workspace_claims_v1 WHERE operation_id=?",
+                    (preview["operation_id"],),
+                ).fetchone())
+
+    @staticmethod
+    def _forbidden_transport(_request):
+        raise AssertionError("Stale diagnostic must never reach physical transport.")
+
+    async def test_stale_saved_thinking_before_claim(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        preview = await self.preview("primary")
+        catalog = await client.get(
+            f"/api/ai/providers/{personal_id}/models", params={"slot": "primary"}
+        )
+        changed = await client.put(
+            f"/api/ai/providers/{personal_id}/preferences",
+            json={
+                "operation_id": str(uuid4()),
+                "expected_revision": catalog.json()["revision"],
+                "model_id": "gpt-6.1-sol",
+                "thinking_id": "high",
+                "slot": "primary",
+            },
+        )
+        self.assertEqual(changed.json()["status"], "applied", changed.text)
+        with self.assertRaises(ProjectError):
+            await self.execute(preview, httpx.MockTransport(self._forbidden_transport))
+        await self._assert_unclaimed(preview)
+
+    async def test_stale_account_before_claim(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        preview = await self.preview("primary")
+        async with ai_store.transaction_at(
+            ai_store.personal_directory_for_subject(self.owner)
+        ) as state:
+            # Real account removal, not a forged authorization snapshot.
+            state["accounts"].pop(state["active"])
+            state.pop("active")
+        with self.assertRaises(ProjectError):
+            await self.execute(preview, httpx.MockTransport(self._forbidden_transport))
+        await self._assert_unclaimed(preview)
+
+    async def test_revoked_role_before_claim(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        preview = await self.preview("primary")
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute(
+                "UPDATE grants SET active=0 WHERE kind='email' AND value=?",
+                (self.email,),
+            )
+        with self.assertRaises(ProjectError):
+            await self.execute(preview, httpx.MockTransport(self._forbidden_transport))
+        await self._assert_unclaimed(preview)
+
+    async def _denied_response(self, http_status):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        preview = await self.preview("primary")
+        sends = []
+
+        def denied(request):
+            sends.append(request)
+            return httpx.Response(http_status, json={"error": {"code": "fixture_denied"}})
+
+        with self.assertRaises(ProjectError):
+            await self.execute(preview, httpx.MockTransport(denied))
+        original = original_native_personal_status(self.browser, preview["operation_id"])
+        self.assertFalse(original["physical_receipt_verified"])
+        self.assertEqual(original["status"], "unknown")
+        self.assertEqual(len(sends), 1)
+        # Original status must remain available even if provider rejection
+        # invalidated the live credential catalog.
+        self.assertEqual(
+            original, original_native_personal_status(self.browser, preview["operation_id"])
+        )
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT funding,state,job_id,call_id,result_text FROM native_workspace_claims_v1 "
+                "WHERE operation_id=?",
+                (preview["operation_id"],),
+            ).fetchone()
+            self.assertEqual(tuple(row), ("personal", "unknown", None, None, None))
+
+    async def test_provider_401(self):
+        await self._denied_response(401)
+
+    async def test_provider_403(self):
+        await self._denied_response(403)
+
+    async def test_provider_429(self):
+        await self._denied_response(429)
+
+    async def test_partial_stream_never_proves_generation(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        preview = await self.preview("primary")
+        sends = []
+
+        def incomplete(request):
+            sends.append(request)
+            # Even apparent OK text is insufficient without terminal receipt.
+            events = [
+                {"type": "response.created", "response": {"id": "partial_fixture"}},
+                {"type": "response.output_text.delta", "delta": "OK"},
+            ]
+            return httpx.Response(
+                200, headers={"Content-Type": "text/event-stream"},
+                content="".join("data: " + json.dumps(event) + "\\n\\n" for event in events),
+            )
+
+        transport = httpx.MockTransport(incomplete)
+        with self.assertRaises(ProjectError):
+            await self.execute(preview, transport)
+        original = original_native_personal_status(self.browser, preview["operation_id"])
+        self.assertEqual(original["status"], "unknown")
+        self.assertFalse(original["physical_receipt_verified"])
+        with self.assertRaises((ProjectError, cloud_research.CloudResearchUnavailable)):
+            await self.execute(preview, transport)
+        self.assertEqual(len(sends), 1)
+
+    async def test_concurrent_original_uuid_has_only_one_winner(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        preview = await self.preview("primary")
+        entered, release = asyncio.Event(), asyncio.Event()
+        sends = []
+
+        async def respond(request):
+            sends.append(request)
+            entered.set()
+            await release.wait()
+            return self.response()
+
+        transport = httpx.MockTransport(respond)
+        winner = asyncio.create_task(self.execute(preview, transport))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            with self.assertRaises((ProjectError, cloud_research.CloudResearchUnavailable)):
+                await asyncio.wait_for(self.execute(preview, transport), timeout=5)
+            original = original_native_personal_status(self.browser, preview["operation_id"])
+            self.assertEqual(original["status"], "unknown")
+            self.assertFalse(original["physical_receipt_verified"])
+        finally:
+            release.set()
+            result = await winner
+        self.assertEqual(result["status"], "model_responded")
+        self.assertTrue(result["physical_receipt_verified"])
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(
+            result, original_native_personal_status(self.browser, preview["operation_id"])
+        )
