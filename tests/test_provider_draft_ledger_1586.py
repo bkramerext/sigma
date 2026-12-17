@@ -16,6 +16,7 @@ from sigma import (
     cloud_research,
     cloud_workspaces,
     login_sessions,
+    model_catalog,
     provider_api_key,
     provider_draft_catalog,
     provider_draft_dispatch,
@@ -647,3 +648,57 @@ class DraftJournalTests(unittest.IsolatedAsyncioTestCase):
             await self._publish()
         self.assertEqual(self.store.selection(self.browser.owner), self.selection)
         self.assertEqual(len(sends), 1)
+
+    async def test_catalog_preserves_exact_slot_preference_and_model_efforts(self):
+        connection_id = self.draft["connection_id"]
+        with self.store._write() as db:
+            self.store._save_preference(
+                db, self.browser.owner, connection_id, "gpt-6-luna", "high", "primary"
+            )
+            self.store._save_preference(
+                db, self.browser.owner, connection_id, "gpt-6-luna", "low", "secondary"
+            )
+        committed = self.store.preference(self.browser.owner, connection_id)
+        restricted = {**model_catalog.CATALOG["gpt-6-luna"], "efforts": ("low", "high")}
+
+        def catalog_response(_request):
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "gpt-6-luna"}]})
+
+        for slot, effort in (("primary", "high"), ("secondary", "low")):
+            draft = await provider_key_draft.begin_key_draft(
+                self.browser,
+                self.store,
+                slot=slot,
+                key="synthetic-replacement-fixture-key",
+                expected_revision=self.selection.revision,
+                expected_key_revision="0",
+            )
+            with patch.dict(model_catalog.CATALOG, {"gpt-6-luna": restricted}):
+                catalog, _ = await provider_draft_catalog.discover_draft_catalog(
+                    self.browser, self.store, draft["draft_id"],
+                    revision=draft["revision"], cache=CatalogCache(),
+                    transport=httpx.MockTransport(catalog_response),
+                )
+                row = next(model for model in catalog["models"] if model["id"] == "gpt-6-luna")
+                self.assertEqual([item["id"] for item in row["efforts"]], ["low", "high"])
+                self.assertEqual(catalog["saved_preference"], {
+                    "model_id": "gpt-6-luna", "thinking_id": effort,
+                    "mode_id": "standard", "compatible": True,
+                })
+                with self.assertRaises(ProjectError):
+                    await provider_key_draft.update_key_draft(
+                        self.browser, self.store, draft["draft_id"],
+                        action="choose_model", revision=draft["revision"],
+                        model="gpt-6-luna", effort="medium",
+                    )
+            narrower = {**restricted, "efforts": ("medium",)}
+            with patch.dict(model_catalog.CATALOG, {"gpt-6-luna": narrower}):
+                catalog, _ = await provider_draft_catalog.discover_draft_catalog(
+                    self.browser, self.store, draft["draft_id"],
+                    revision=draft["revision"], cache=CatalogCache(),
+                    transport=httpx.MockTransport(catalog_response),
+                )
+                self.assertFalse(catalog["saved_preference"]["compatible"])
+                self.assertEqual(catalog["saved_preference"]["thinking_id"], effort)
+        self.assertEqual(self.store.preference(self.browser.owner, connection_id), committed)
+        self.assertEqual(self.store.selection(self.browser.owner), self.selection)

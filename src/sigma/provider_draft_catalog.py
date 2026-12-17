@@ -98,7 +98,10 @@ async def discover_draft_catalog(
             cap = ReviewedCapability(
                 identifier,
                 str(model["label"]),
-                tuple((effort, effort.title()) for effort in model_catalog.EFFORTS),
+                tuple(
+                    (effort, effort.title())
+                    for effort in model_catalog.reviewed_efforts(identifier)
+                ),
                 True,
                 True,
                 str(model["relative_cost"]),
@@ -130,8 +133,34 @@ async def discover_draft_catalog(
     ):
         cache.invalidate(scope)
         raise ProjectError("Draft catalog changed.")
+    saved = current["baseline"]["slots"][current["slot"]]["preferences"][current["connection_id"]]
+    preference = None
+    if saved["model_id"] is not None and saved["thinking_id"] is not None:
+        compatible = False
+        matching = [row for row in rows if row[0].model_id == saved["model_id"]]
+        if len(matching) == 1:
+            try:
+                validate_choice(
+                    *matching[0],
+                    saved["model_id"],
+                    saved["thinking_id"],
+                    scope=scope,
+                    require_streaming=False,
+                    mode_id=saved["mode_id"],
+                    transport_mode="api_key",
+                )
+                compatible = True
+            except ValueError:
+                pass
+        preference = {
+            "model_id": saved["model_id"],
+            "thinking_id": saved["thinking_id"],
+            "mode_id": saved["mode_id"],
+            "compatible": compatible,
+        }
     return {
         "revision": catalog_commitment(rows),
+        "saved_preference": preference,
         "models": [
             {
                 "id": cap.model_id,

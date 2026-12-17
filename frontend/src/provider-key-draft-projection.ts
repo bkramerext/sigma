@@ -135,10 +135,10 @@ export function originalKeyDraftResult(value: unknown, expectedOperation: string
 /** Separate catalog/preview reads are bound to the request's captured draft
  * object by the caller. Neither metadata nor a preview can grant execution.
  */
-export type DraftCatalog = {revision: string; models: {id: string; label: string;
+export type DraftCatalog = {revision: string; saved_preference: {model_id: string; thinking_id: string; mode_id: 'standard' | 'pro' | null; compatible: boolean} | null; models: {id: string; label: string;
   efforts: {id: string; label: string}[]; availability: 'available' | 'unavailable' | 'temporarily_throttled'}[]};
 export function projectDraftCatalog(value: unknown): DraftCatalog {
-  if (!record(value) || Object.keys(value).length !== 2 || !text(value.revision) || !Array.isArray(value.models))
+  if (!record(value) || Object.keys(value).length !== 3 || !text(value.revision) || !Array.isArray(value.models))
     throw new Error('Unsupported provider draft catalog.');
   const ids = new Set<string>();
   const models: DraftCatalog['models'] = [];
@@ -156,7 +156,22 @@ export function projectDraftCatalog(value: unknown): DraftCatalog {
     }
     models.push({id: model.id, label: model.label, efforts, availability: model.availability});
   }
-  return {revision: value.revision, models};
+  const preference = value.saved_preference;
+  let saved_preference: DraftCatalog['saved_preference'] = null;
+  if (preference !== null) {
+    if (!record(preference) || Object.keys(preference).length !== 4
+      || !text(preference.model_id) || !text(preference.thinking_id)
+      || (preference.mode_id !== null && preference.mode_id !== 'standard' && preference.mode_id !== 'pro')
+      || typeof preference.compatible !== 'boolean')
+      throw new Error('Unsupported provider draft saved preference.');
+    const model = models.find(row => row.id === preference.model_id);
+    if (preference.compatible && (!model || model.availability !== 'available'
+      || !model.efforts.some(effort => effort.id === preference.thinking_id)
+      || preference.mode_id === 'pro')) throw new Error('Inconsistent provider draft saved preference.');
+    saved_preference = {model_id: preference.model_id, thinking_id: preference.thinking_id,
+      mode_id: preference.mode_id, compatible: preference.compatible};
+  }
+  return {revision: value.revision, models, saved_preference};
 }
 export type DraftPreview = {revision: string; operationId: string; scopeCommitment: string;
   catalogRevision: string; maximumCost: string; executionAvailable: false};

@@ -51,9 +51,11 @@ class DirectKeySettings(SettingsFixture):
             return super()._preference(body, connection)
         body = dict(body)
         mode = body.pop("mode_id", "standard")
-        if mode not in ("standard", "pro") or (
-            mode == "pro" and body["model_id"] != "gpt-6-sol"
-        ) or (body["model_id"] == "gpt-6-luna" and body["thinking_id"] != "low"):
+        if (
+            mode not in ("standard", "pro")
+            or (mode == "pro" and body["model_id"] != "gpt-6-sol")
+            or (body["model_id"] == "gpt-6-luna" and body["thinking_id"] != "low")
+        ):
             return "preference_unavailable"
         result = super()._preference(body, connection)
         if result is None:
@@ -241,7 +243,9 @@ def main():
             select(mode, "pro")
             expect(mode).to_have_attribute("data-value", "pro")
             model.click()
-            expect(page.get_by_role("option").and_(page.locator('[data-value="gpt-6-luna"]'))).to_be_disabled()
+            expect(
+                page.get_by_role("option").and_(page.locator('[data-value="gpt-6-luna"]'))
+            ).to_be_disabled()
             page.keyboard.press("Escape")
             select(mode, "standard")
             expect(mode).to_have_attribute("data-value", "standard")

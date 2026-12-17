@@ -539,8 +539,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const requested = slot === 'secondary' ? inventory.secondary?.requested_connection_id : inventory.requested_connection_id;
   const [catalogs, setCatalogs] = useState<Partial<Record<PMTSlot, {catalog: Catalog; keyRevision?: string | null}>>>({});
   const [catalogError, setCatalogError] = useState('');
+  const [catalogErrorDismissed, setCatalogErrorDismissed] = useState(false);
   const [catalogReload, setCatalogReload] = useState(0);
   const [costPending, setCostPending] = useState<{ model: Model; thinking: string } | null>(null);
+  const [modelChanging, setModelChanging] = useState(false);
   const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse' && !!initial);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
   const [method, setMethod] = useState<ConnectionMethod>(connectionMethod(initial));
@@ -550,7 +552,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const catalogFence = useRef(0);
   function invalidateHierarchyCatalog() {
     catalogFence.current += 1;
-    setCatalogs({}); setCatalogError('');
+    setCatalogs({}); setCatalogError(''); setCatalogErrorDismissed(false);
     setCatalogReload(value => value + 1);
     setHierarchyEpoch(value => value + 1);
   }
@@ -610,7 +612,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (primary === old.primary && secondary === old.secondary) return old;
       return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
     });
-    setCatalogError(''); setCostPending(null);
+    setCatalogError(''); setCatalogErrorDismissed(false); setCostPending(null);
     if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
     const generation = catalogFence.current;
@@ -618,7 +620,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (!identifier || (target === 'secondary' && !dual)) continue;
       void transport.catalog(identifier, controller.signal, target).then(next => {
         if (!controller.signal.aborted && generation === catalogFence.current && next.connection_id === identifier) setCatalogs(old => ({ ...old, [target]: {catalog: next, keyRevision} }));
-      }).catch(() => { if (!controller.signal.aborted && generation === catalogFence.current) setCatalogError('Model catalog unavailable.'); });
+      }).catch(() => { if (!controller.signal.aborted && generation === catalogFence.current) {setCatalogError('Model catalog unavailable.'); setCatalogErrorDismissed(false);} });
     }
     return () => controller.abort();
   }, [dual, signedIn, master, stale, currentRevision, primaryId, secondaryId, inventory.revision, primaryKeyRevision, secondaryKeyRevision, transport, catalogReload]);
@@ -626,7 +628,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const savedConnectionId = slot === 'primary' ? primaryId : secondaryId;
   const committedDraft = !!savedConnectionId && existing?.connection_id === savedConnectionId;
   const selectedKeyRevision = slot === 'primary' ? primaryKeyRevision : secondaryKeyRevision;
-  const activeCatalog = enabled && methodReady && !changing && currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
+  const activeCatalog = enabled && methodReady && !changing && !catalogError && currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
     && catalog.keyRevision === selectedKeyRevision ? catalog.catalog : undefined;
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const savedMode = activeCatalog?.selected_mode_id;
@@ -854,6 +856,19 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   }, [writable, enabled, busy, authorizing, checking, kind, method, changing, personal, personalSupported, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
   const locked = busy || unresolved || !currentRevision || stale;
   const switchBlocked = locked || authorizing || checking || changing || !!attempt.current || !!costPending;
+  const swapAllowed = enabled && methodReady && committedDraft && !switchBlocked && !catalogError;
+  async function backFromAuthorization() {
+    if (committing.current || cancelling.current || !writable) return;
+    cancelling.current = true; setBusy(true);
+    flow.current?.abort(); verification.current?.abort(); closeChooser();
+    invalidateHierarchyCatalog(); automaticAttempt.current = '';
+    setPersonal(null); setDiscovery(null); setProject(''); setVerified('');
+    setStagedModels([]); setStagedModel(''); setStagedThinking('');
+    setHandoff(''); setAuthorizing(false); setChecking(false); setError('');
+    try { await discard(); if (mounted.current) setChanging(false); }
+    catch { if (mounted.current) setError('Authorization could not be cancelled. Retry Back.'); }
+    finally { cancelling.current = false; if (mounted.current) setBusy(false); }
+  }
   function showSlot(next: PMTSlot, saved = inventoryRef.current) {
     const connection = dialogInitialConnection(saved, next);
     setSlot(next); setKind(connection?.provider ?? 'chatgpt'); setMethod(connectionMethod(connection)); setMethodChosen(!!connection); setEnabled(!!connection);
@@ -898,7 +913,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     }
   }
   async function swapSlots() {
-    if (!writable || switchBlocked || !transport.swap || !primaryId || !secondaryId || !swapReady) return;
+    if (!writable || !swapAllowed || !transport.swap || !primaryId || !secondaryId || !swapReady) return;
     const changed = await applySelection(async (revision, signal) => {
       // Fetch current slot-specific preference revisions. A slow catalog read
       // must never leave an otherwise valid Swap control permanently disabled.
@@ -921,12 +936,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking && savedMode === mode) return;
     setCostPending(null);
     let committedCatalog: Catalog | null = null;
+    setModelChanging(activeCatalog.selected_model_id !== model.id);
     const saved = await applySelection(async (revision, signal) => {
       const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot, revision, modeForSave(model, mode));
       if (next.connection_id !== savedConnectionId) throw new Error('Unexpected catalog connection');
       committedCatalog = next;
       return transport.inventory(signal);
     });
+    setModelChanging(false);
     if (saved && committedCatalog) {
       // Patch the existing controls in place, then revalidate in the background.
       const next = committedCatalog as Catalog;
@@ -966,18 +983,17 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     {dual && <div className="settings-tabs" role="tablist" aria-label="Model configuration">
       <button type="button" role="tab" id={heading + '-primary'} aria-controls={heading + '-slot'} aria-selected={slot === 'primary'} disabled={switchBlocked}
         onClick={() => switchSlot('primary')} onKeyDown={event => { if (event.key === 'ArrowRight' && master && !switchBlocked) { event.preventDefault(); switchSlot('secondary'); document.getElementById(heading + '-secondary')?.focus(); } }}>Primary</button>
-      <button type="button" role="tab" id={heading + '-secondary'} aria-controls={heading + '-slot'} aria-selected={slot === 'secondary'} disabled={!master || switchBlocked}
+      <button type="button" role="tab" data-tooltip="Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If unconfigured, Primary is used." id={heading + '-secondary'} aria-controls={heading + '-slot'} aria-selected={slot === 'secondary'} disabled={!master || switchBlocked}
         onClick={() => switchSlot('secondary')} onKeyDown={event => { if (event.key === 'ArrowLeft' && !switchBlocked) { event.preventDefault(); switchSlot('primary'); document.getElementById(heading + '-primary')?.focus(); } }}>Secondary</button>
     </div>}
     <div className="settings-body model-provider-fields" {...(dual ? {role: 'tabpanel', id: heading + '-slot', 'aria-labelledby': heading + '-' + slot} : {})}>
-      {dual && slot === 'secondary' && <p className="settings-hint">Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If no Secondary is configured, Primary is used.</p>}
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
         disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/>
         {signedIn && enabled && kind === 'chatgpt' && methodReady && method === 'account' && <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>}
         {signedIn && enabled && allowGemini && kind === 'gemini' && <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing?.availability === 'available' ? 'Change account' : existing || reconnectAvailable ? 'Reconnect' : 'Connect'}</button>}
       </div>
-      {!enabled && <p className="settings-hint model-provider-caption">{slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.' : inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider, or select None to browse without a model provider.'}</p>}
+      {!enabled && <p className="settings-hint model-provider-caption">{slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.' : inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider.'}</p>}
       {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <span className="settings-hint" data-tooltip="SIGMA-funded inference; subject to the available sponsored allowance.">{sponsorAllowance ?? 'Allowance unavailable'}</span>}
       {signedIn && enabled && kind === 'chatgpt' && directKeySupported && <div className="model-provider-inline" role="group" aria-label="Connection method">
@@ -986,7 +1002,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => chooseMethod('api_key')}>API key</button>
         </> : <>
           <span>{method === 'account' ? 'Account sign-in' : 'API key'}</span>
-          <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => chooseMethod(null)}>Back</button>
+          {!changing && <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => chooseMethod(null)}>Back</button>}
           {existing?.availability === 'available' && existing.connection_id !== savedConnectionId && <button type="button" className="text-view-link"
             disabled={!writable || switchBlocked} onClick={() => void useMethodConnection()}>Use selected connection</button>}
         </>}
@@ -994,15 +1010,16 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {signedIn && enabled && kind === 'chatgpt' && methodReady && method === 'api_key' && (directKeySupported
         ? <DirectApiKeyFields transport={transport} disabled={!writable || switchBlocked} revision={inventory.api_key_revision} configure={configureKey}/>
         : <p className="settings-hint">API-key configuration is unavailable in this installation.</p>)}
+      {changing && <button type="button" className="text-view-link" disabled={locked} onClick={() => void backFromAuthorization()}>Back</button>}
       {signedIn && enabled && kind === 'chatgpt' && methodReady && method === 'account' && <>
-        <p className="settings-hint">{personal?.account_label ?? (!changing ? existing?.account_label ?? (existing ? 'Connected' : 'Not connected') : 'Not connected')}</p>
+        {(personal?.account_label || (!changing && existing?.account_label)) && <p className="settings-hint">{personal?.account_label ?? existing?.account_label}</p>}
         {!personalSupported && <p className="settings-hint">Connecting or changing a ChatGPT account is not available in this installation.</p>}
         {authorizing && <p className="settings-hint" role="status">Waiting for ChatGPT account authorization…</p>}
         {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open ChatGPT account chooser</a>}
       </>}
       {signedIn && enabled && !allowGemini && kind === 'gemini' && <p className="settings-hint">The saved provider is unavailable. Choose a supported provider.</p>}
       {signedIn && enabled && allowGemini && kind === 'gemini' && <>
-        <p className="settings-hint">{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : 'Not connected')}</p>
+        {(discovery?.account_label || (!changing && existing?.account_label)) && <p className="settings-hint">{discovery?.account_label ?? existing?.account_label}</p>}
         {authorizing && <p className="settings-hint" role="status">Waiting for Google account authorization…</p>}
         {handoff && <p className="settings-hint" role="alert">Google sign-in was blocked. <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google sign-in manually</a></p>}
         {discovery ? <div className="model-provider-project">
@@ -1032,37 +1049,37 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <label className="model-provider-pair-field"><span>Model</span><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
             value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending} onChange={chooseModel}/></label>
-          {currentModel && !busy && !costPending && <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
+          {currentModel && !modelChanging && !costPending && <label className="model-provider-pair-field"><span>Thinking</span><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></label>}
-          {showMode && !busy && !costPending && activeCatalog.selected_thinking_id && <label className="model-provider-pair-field"><span>Mode</span><SigmaSelect ariaLabel="Mode" className="sigma-select-compact"
+          {showMode && !busy && !costPending && activeCatalog.selected_thinking_id && <label className="model-provider-pair-field" data-tooltip="Pro stays selected when changing Model or Thinking. Select Standard before choosing a model that does not support Pro."><span>Mode</span><SigmaSelect ariaLabel="Mode" className="sigma-select-compact"
             value={savedMode ?? ''} options={[{value: '', label: 'Choose Mode', disabled: true}, ...modeChoices.map(mode => ({value: mode.id, label: mode.label}))]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !activeCatalog.selected_thinking_id}
             onChange={value => { if (currentModel && activeCatalog.selected_thinking_id && modeChoices.some(mode => mode.id === value)) {setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, activeCatalog.selected_thinking_id, value as ReasoningMode);} }}/></label>}
         </div>
-        {savedMode === 'pro' && <p className="settings-hint">{showMode ? 'Pro stays selected when changing Model or Thinking. Select Standard explicitly before choosing a model that does not support Pro.' : 'The saved Pro mode is no longer verified for this model. Restore a verified connection before changing the selection.'}</p>}
+        {savedMode === 'pro' && !showMode && <p className="settings-hint">The saved Pro mode is no longer verified for this model. Restore a verified connection before changing the selection.</p>}
         {costPending && <div role="group" aria-label="Confirm higher model cost">
           <p>Switch to {costPending.model.label} at the higher API cost tier ({costPending.model.relative_cost} vs. {currentModel?.relative_cost ?? 'unknown'})?</p>
           <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>
         </div>}
       </div>}
       {enabled && master && !changing && committedDraft && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
-      {enabled && methodReady && master && !changing && !!savedConnectionId && !committedDraft && <p className="settings-hint">Choose and use the desired connection before editing its model settings.</p>}
-      {enabled && methodReady && master && !changing && !savedConnectionId && <p className="settings-hint" role="alert">No usable model connection. Connect an account and select a verified model to continue.</p>}
+
+
       {enabled && master && activeCatalog && !catalogSelectionUsable(activeCatalog) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Account or key configuration alone is not a usable model connection.</p>}
-      {enabled && methodReady && !changing && !busy && !costPending && activeCatalog && catalogSelectionUsable(activeCatalog) && <ProviderModelTestPanel
+      {enabled && methodReady && !changing && !busy && !costPending && !error && !catalogError && activeCatalog && catalogSelectionUsable(activeCatalog) && <ProviderModelTestPanel
         key={JSON.stringify(['model-test', hierarchyEpoch, slot, inventory.revision, currentInventory.revision, selectedKeyRevision, currentInventory.api_key_revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)
           || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>}
-      {!error && enabled && methodReady && committedDraft && catalogError && <p className="settings-hint" role="alert">{catalogError} <button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => setCatalogReload(value => value + 1)}>Retry</button></p>}
+      {!error && enabled && methodReady && committedDraft && catalogError && <>{!catalogErrorDismissed && <ProviderErrorToast message={catalogError} dismiss={() => setCatalogErrorDismissed(true)}/>}<button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => invalidateHierarchyCatalog()}>Retry</button></>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
     {dual && <div className={`model-provider-swap-footer model-provider-swap-footer-${slot}`}>
-      <button type="button" className="text-view-link" disabled={!master || !writable || switchBlocked || !swapReady}
+      <button type="button" className="text-view-link" data-tooltip="Swap the two saved provider/model preferences atomically." disabled={!master || !writable || !swapAllowed || !swapReady}
         onClick={() => void swapSlots()}>{slot === 'primary' ? 'Swap with Secondary' : 'Swap with Primary'}</button>
     </div>}
   </dialog>;

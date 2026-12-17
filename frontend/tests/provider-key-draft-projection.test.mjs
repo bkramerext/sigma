@@ -188,7 +188,7 @@ test('server retry_only requires exact unknown publication receipt and never aut
   assert.equal(applied.view.published, true);
 });
 test('actual catalog and preview validate shape, identity and disabled execution', () => {
-  const catalog = {revision: 'catalog-r1', models: [{id: 'gpt-6-luna', label: 'Luna',
+  const catalog = {revision: 'catalog-r1', saved_preference: null, models: [{id: 'gpt-6-luna', label: 'Luna',
     efforts: [{id: 'medium', label: 'Medium'}], availability: 'available'}]};
   assert.deepEqual(projectDraftCatalog(catalog), catalog);
   assert.throws(() => projectDraftCatalog({...catalog, models: [...catalog.models, ...catalog.models]}), /provider draft/);
@@ -202,4 +202,15 @@ test('actual catalog and preview validate shape, identity and disabled execution
     assert.throws(() => projectDraftPreview({...preview, ...patch}, raw.operation_id, catalog.revision), /provider draft/);
   for (const status of ['not_dispatched', 'unknown_held', 'response_not_verified'])
     assert.equal(originalKeyDraftResult({operation_id: raw.operation_id, status}, raw.operation_id), status);
+});
+
+test('saved preference metadata preserves incompatible history without substituting it', () => {
+  const catalog = {revision: 'r', models: [{id: 'gpt-6-luna', label: 'Luna',
+    efforts: [{id: 'medium', label: 'Medium'}], availability: 'available'}]};
+  const saved_preference = {model_id: 'gpt-6-luna', thinking_id: 'medium', mode_id: 'standard', compatible: true};
+  assert.deepEqual(projectDraftCatalog({...catalog, saved_preference}).saved_preference, saved_preference);
+  const incompatible = {...saved_preference, thinking_id: 'high', compatible: false};
+  assert.deepEqual(projectDraftCatalog({...catalog, saved_preference: incompatible}).saved_preference, incompatible);
+  assert.throws(() => projectDraftCatalog({...catalog, saved_preference: {...incompatible, compatible: true}}), /provider draft/);
+  assert.throws(() => projectDraftCatalog({...catalog, saved_preference: {...saved_preference, mode_id: 'pro'}}), /provider draft/);
 });

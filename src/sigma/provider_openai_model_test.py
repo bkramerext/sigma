@@ -21,7 +21,7 @@ from sigma.inference_adapter import (
     openai_usage,
     prepare_openai,
 )
-from sigma.model_catalog import EFFORTS
+from sigma.model_catalog import reviewed_efforts
 from sigma.projects import ProjectError
 from sigma.provider_accounting import maximum_liability, receipt_usage_cost
 from sigma.provider_admission import _digest, _receipt_digest, _units
@@ -47,7 +47,7 @@ def prepare_api_key_test(binding: InferenceBinding) -> OpenAIModelTest:
         not in (("api_key", "api_key", None), ("chatgpt_sponsored", "sponsored", "api_key"))
         or binding.reasoning_mode != "standard"
         or binding.model != "gpt-6-luna"
-        or binding.effort not in EFFORTS
+        or binding.effort not in reviewed_efforts(binding.model)
     ):
         raise ProjectError("No reviewed bounded API-key model test.")
     payload = {
