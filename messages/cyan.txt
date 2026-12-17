@@ -451,3 +451,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-16/185 — C EXACT HEAD FINAL ACCEPTANCE
 M integrated coherent catalog/adapter and merged sticky test with original 0600 repair on #1592 59700e17. Verify actual exact-head admission/capability tests when available, inspect only concrete failures, confirm no loss of previous fixes. If no failure, report exact pass evidence and park. No further elective changes.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-16/187 — C P0 LEGACY CHATGPT TEST MODEL
+P0 #1587 now active; operator reproduced native ChatGPT account Sol/Medium test unavailable. Own actual production backend support, not mock-only or another draft architecture. Trace existing native ChatGPT normal inference request/allowance admission, determine defensible bound from actual existing transport evidence, implement exact saved-slot preview/reserve/execute/status using existing trusted authority/ledger and typed funding-specific commitment, Personal and Sponsored as actually supported. Native cap/allowance semantics not invented; if hard bound truly impossible, report exact minimum blocker/decision with evidence immediately. Preserve #1589 and normal .01 monetary policy; no live paid sends, no fallback. Coordinate G contract early and M fixtures, one isolated branch handoff.
+POKE | C | NOW.
