@@ -184,7 +184,7 @@ export async function checkProviderSetup(
 }
 
 /** Preview is metadata only; no catalog response can authorize execution. */
-export type ModelTestPreview = {
+export type GeminiModelTestPreview = {
   operation_id: string; slot: PMTSlot; model: string; effort: string; mode: ReasoningMode;
   transport: 'gemini'; funding: 'google_project'; region: 'global';
   selection_revision: string; preference_revision: string;
@@ -195,7 +195,7 @@ export type ModelTestPreview = {
   status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready' | 'one_shot_used';
   client_execution_attempted?: boolean;
 };
-export type ModelTestStatus = {
+export type GeminiModelTestStatus = {
   slot: PMTSlot; status: string; http_status: number | null;
   physical_receipt_verified: boolean; execution_available: boolean;
 };
@@ -208,7 +208,7 @@ function usdKey(value: string): string {
   const [whole, fraction = ''] = value.split('.');
   return whole.padStart(32, '0') + fraction.padEnd(32, '0');
 }
-function modelTestBudgetWithin(preview: Pick<ModelTestPreview, 'one_shot' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
+function modelTestBudgetWithin(preview: Pick<GeminiModelTestPreview, 'one_shot' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
   const oneShot = preview.one_shot;
   const amount = preview.maximum_reviewed_liability_usd;
   const ceiling = preview.maximum_test_liability_usd;
@@ -219,6 +219,7 @@ function modelTestBudgetWithin(preview: Pick<ModelTestPreview, 'one_shot' | 'max
 }
 export const ONE_SHOT_USED_MESSAGE = 'The one-time Gemini test authorization has already been used. No new model request was sent.';
 export function modelTestBlockedMessage(preview: ModelTestPreview): string {
+  if (preview.transport === 'chatgpt') return 'Personal model test unavailable. No model request was sent.';
   if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
   if (preview.status === 'cost_bound_unavailable') return preview.one_shot === true
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
@@ -226,8 +227,10 @@ export function modelTestBlockedMessage(preview: ModelTestPreview): string {
   return 'Model test unavailable for this saved model. No model request was sent.';
 }
 export function modelTestPreviewValue(value: unknown, slot: PMTSlot, id: string): ModelTestPreview {
+  if (modelTestRecord(value) && value.transport === 'chatgpt') return nativePersonalPreviewValue(value, slot, id);
   if (!modelTestRecord(value) || value.operation_id !== id || value.slot !== slot
     || value.transport !== 'gemini' || value.funding !== 'google_project' || value.region !== 'global'
+    || value.budget_kind !== undefined
     || !['standard', 'pro'].includes(String(value.mode))
     || (value.one_shot !== undefined && typeof value.one_shot !== 'boolean')
     || !['cost_bound_unavailable', 'dispatch_disabled', 'ready', 'one_shot_used'].includes(String(value.status))
@@ -238,12 +241,14 @@ export function modelTestPreviewValue(value: unknown, slot: PMTSlot, id: string)
     || !Number.isSafeInteger(value.total_token_bound) || !Number.isSafeInteger(value.output_token_bound)
     || Number(value.output_token_bound) < 1 || Number(value.total_token_bound) < Number(value.output_token_bound)
     || (value.execution_available && (value.status !== 'ready'
-      || !modelTestBudgetWithin(value as unknown as ModelTestPreview)))) {
+      || !modelTestBudgetWithin(value as unknown as GeminiModelTestPreview)))) {
     throw new Error('Model test preview unavailable.');
   }
-  return value as unknown as ModelTestPreview;
+  return value as unknown as GeminiModelTestPreview;
 }
 export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: Inventory, slot: PMTSlot, catalog: Catalog | undefined): boolean {
+  if (preview.transport === 'chatgpt') return nativePersonalPreviewMatches(preview, inventory, slot, catalog);
+  if (preview.transport !== 'gemini' || preview.funding !== 'google_project') return false;
   const id = setupConnectionId(inventory, slot);
   const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
   return !!id && id === effective && inventory.connections.some(c => c.connection_id === id && c.provider === 'gemini' && c.availability === 'available')
@@ -255,9 +260,9 @@ export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: In
  * one-shot preview may use the distinct $1.58 ceiling. The backend owns
  * the grant and all admission decisions; the client never submits a cap. */
 export function modelTestCanExecute(preview: ModelTestPreview): boolean {
-  return preview.execution_available === true && preview.status === 'ready'
-    && !preview.client_execution_attempted
-    && modelTestBudgetWithin(preview);
+  if (preview.execution_available !== true || preview.status !== 'ready' || preview.client_execution_attempted) return false;
+  if (preview.transport === 'chatgpt') return nativePersonalBudgetValid(preview);
+  return preview.transport === 'gemini' && preview.funding === 'google_project' && modelTestBudgetWithin(preview);
 }
 export function modelTestConsentBody(preview: ModelTestPreview) {
   if (!modelTestCanExecute(preview)) throw new Error('Model test execution unavailable.');
@@ -265,22 +270,31 @@ export function modelTestConsentBody(preview: ModelTestPreview) {
     preference_revision, budget_commitment, scope_commitment } = preview;
   return { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
     preference_revision, budget_commitment, scope_commitment,
+    ...(preview.transport === 'chatgpt' ? { budget_kind: preview.budget_kind } : {}),
     ...(preview.one_shot === undefined ? {} : { one_shot: preview.one_shot }), consented: true as const };
 }
-export function modelTestStatusValue(value: unknown, slot: PMTSlot): ModelTestStatus {
-  if (!modelTestRecord(value) || value.slot !== slot
+export function modelTestStatusValue(value: unknown, slot: PMTSlot, id?: string, funding: ModelTestFunding = 'google_project'): ModelTestStatus {
+  if (funding === 'personal') return nativePersonalStatusValue(value, slot, id ?? '');
+  if (!modelTestRecord(value) || value.slot !== slot || value.funding !== undefined || value.budget_kind !== undefined
     || !['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held'].includes(String(value.status))
     || typeof value.physical_receipt_verified !== 'boolean' || typeof value.execution_available !== 'boolean'
     || (value.http_status !== null && (!Number.isInteger(value.http_status) || Number(value.http_status) < 100 || Number(value.http_status) > 599))
     || (value.status === 'model_responded' && (!value.physical_receipt_verified || value.http_status !== 200))) {
     throw new Error('Original model test status unavailable.');
   }
-  return value as unknown as ModelTestStatus;
+  return value as unknown as GeminiModelTestStatus;
 }
 
 /** Only a proven settled original receipt permits a future explicit new test.
  * HTTP denial observations can still have an unknown hold; never clear those. */
 export function modelTestSettled(status: ModelTestStatus): boolean {
+  if ('budget_kind' in status) {
+    // These two original native states are returned only for a closed claim.
+    // They are settlement, never generation success.
+    return status.status === 'not_dispatched' || status.status === 'response_not_verified'
+      ? status.http_status === null && !status.physical_receipt_verified
+      : status.status === 'model_responded' && status.http_status === 200 && status.physical_receipt_verified;
+  }
   return status.physical_receipt_verified === true && status.http_status === 200
     && ['model_responded', 'response_not_accepted', 'incomplete'].includes(status.status);
 }
@@ -289,6 +303,12 @@ export function modelTestSettled(status: ModelTestStatus): boolean {
 export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean; message: string } {
   if (status.status === 'model_responded' && status.http_status === 200 && status.physical_receipt_verified) {
     return { succeeded: true, message: 'Succeeded' };
+  }
+  if ('budget_kind' in status) {
+    const message = status.status === 'not_dispatched' ? 'No model request was sent.'
+      : status.status === 'response_not_verified' ? 'The original Personal model response could not be verified.'
+      : 'The Personal model test outcome is unknown. Click Test model to check the original result; no new model request will be sent.';
+    return { succeeded: false, message };
   }
   let message: string;
   if (status.status === 'receipt_conflict') message = 'The model test has conflicting receipts. Do not retry.';
@@ -304,4 +324,86 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
     message += ' Click Test model to check the original result; no new model request will be sent.';
   }
   return { succeeded: false, message };
+}
+
+/** Approved native Personal allowance is distinct from metered Gemini: null is
+ * unverified, not zero, and does not represent an upstream cap. */
+export type NativePersonalTestPreview = {
+  operation_id: string; slot: PMTSlot; model: string; effort: string; mode: 'standard';
+  transport: 'chatgpt'; funding: 'personal'; budget_kind: 'native_subscription_allowance';
+  region: null; selection_revision: string; preference_revision: string;
+  budget_commitment: string; scope_commitment: string;
+  maximum_reviewed_liability_usd: null; maximum_test_liability_usd: null;
+  total_token_bound: null; output_token_bound: null;
+  call_limit: 1; one_shot: false; execution_available: boolean; status: 'ready' | 'approval_required';
+  client_execution_attempted?: boolean;
+  message: string;
+};
+const nativePreviewFields = new Set([
+  'operation_id', 'slot', 'model', 'effort', 'mode', 'transport', 'funding', 'budget_kind',
+  'region', 'selection_revision', 'preference_revision', 'budget_commitment', 'scope_commitment',
+  'maximum_reviewed_liability_usd', 'maximum_test_liability_usd', 'total_token_bound',
+  'output_token_bound', 'call_limit', 'one_shot', 'execution_available', 'status', 'message',
+]);
+export function nativePersonalPreviewValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestPreview {
+  if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
+    || Object.keys(value).some(k => !nativePreviewFields.has(k))
+    || value.transport !== 'chatgpt' || value.funding !== 'personal'
+    || value.budget_kind !== 'native_subscription_allowance' || value.mode !== 'standard'
+    || value.region !== null || value.one_shot !== false || value.call_limit !== 1
+    || !((value.execution_available === true && value.status === 'ready')
+      || (value.execution_available === false && value.status === 'approval_required'))
+    || !['maximum_reviewed_liability_usd', 'maximum_test_liability_usd', 'total_token_bound', 'output_token_bound'].every(k => value[k] === null)
+    || !['model', 'effort', 'selection_revision', 'preference_revision', 'message'].every(k => typeof value[k] === 'string' && !!value[k])
+    || !['budget_commitment', 'scope_commitment'].every(k => typeof value[k] === 'string' && /^[a-f0-9]{64}$/.test(value[k] as string))) {
+    throw new Error('Personal model test preview unavailable.');
+  }
+  return value as unknown as NativePersonalTestPreview;
+}
+export function nativePersonalPreviewMatches(preview: NativePersonalTestPreview, inventory: Inventory, slot: PMTSlot, catalog: Catalog | undefined): boolean {
+  const id = setupConnectionId(inventory, slot);
+  const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
+  return !!id && id === effective && inventory.connections.some(c =>
+    c.connection_id === id && c.provider === 'chatgpt' && !c.sponsored
+    && connectionMethod(c) === 'account' && c.availability === 'available')
+    && preview.slot === slot && preview.selection_revision === inventory.revision
+    && !!catalog && catalog.connection_id === id && catalogSelectionUsable(catalog)
+    && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
+    && preview.effort === catalog.selected_thinking_id && (catalog.selected_mode_id ?? 'standard') === 'standard';
+}
+function nativePersonalBudgetValid(preview: NativePersonalTestPreview): boolean {
+  return preview.transport === 'chatgpt' && preview.funding === 'personal'
+    && preview.budget_kind === 'native_subscription_allowance' && preview.mode === 'standard'
+    && preview.region === null && preview.call_limit === 1 && preview.one_shot === false
+    && preview.maximum_reviewed_liability_usd === null && preview.maximum_test_liability_usd === null
+    && preview.total_token_bound === null && preview.output_token_bound === null;
+}
+export type ModelTestFunding = 'personal' | 'google_project';
+export type ModelTestPreview = GeminiModelTestPreview | NativePersonalTestPreview;
+export type ModelTestStatus = GeminiModelTestStatus | NativePersonalTestStatus;
+/** Only the selected/effective saved provider can match a diagnostic receipt. */
+export function modelTestFunding(inventory: Inventory, slot: PMTSlot): ModelTestFunding | null {
+  const id = setupConnectionId(inventory, slot);
+  const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
+  if (!id || id !== effective) return null;
+  const connection = inventory.connections.find(c => c.connection_id === id && c.availability === 'available');
+  if (connection?.provider === 'gemini') return 'google_project';
+  return connection?.provider === 'chatgpt' && !connection.sponsored && connectionMethod(connection) === 'account' ? 'personal' : null;
+}
+export type NativePersonalTestStatus = {
+  operation_id: string; slot: PMTSlot; funding: 'personal'; budget_kind: 'native_subscription_allowance';
+  status: 'unknown' | 'not_dispatched' | 'response_not_verified' | 'model_responded';
+  http_status: null | 200; physical_receipt_verified: boolean;
+};
+export function nativePersonalStatusValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestStatus {
+  if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
+    || Object.keys(value).length !== 7 || value.funding !== 'personal'
+    || value.budget_kind !== 'native_subscription_allowance'
+    || !['unknown', 'not_dispatched', 'response_not_verified', 'model_responded'].includes(String(value.status))
+    || (value.status === 'model_responded'
+      ? value.http_status !== 200 || value.physical_receipt_verified !== true
+      : value.http_status !== null || value.physical_receipt_verified !== false)) {
+    throw new Error('Original Personal model test status unavailable.');
+  }
+  return value as unknown as NativePersonalTestStatus;
 }
