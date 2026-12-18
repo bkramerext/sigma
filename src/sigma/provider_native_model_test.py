@@ -30,6 +30,7 @@ from sigma.inference_adapter import (
     prepare_openai,
 )
 from sigma.model_catalog import validate_pair
+from sigma.plan_stream import ChatGPTProviderRejection
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_model_test import LIMITS, PROMPT, _logged_explicit_selection, _test_event
@@ -60,8 +61,10 @@ if TYPE_CHECKING:
     from sigma.provider_router import SelectedProvider
     from sigma.provider_settings import PMTSlot, ProviderSettings
 
-_POLICY = "personal_native_one_call_v1"
+_LEGACY_POLICY = "personal_native_one_call_v1"
+_POLICY = "personal_native_one_call_v2"
 _STALE_TOMBSTONE = "personal_diagnostic_stale_preclaim_v1"
+_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 
 
 @dataclass(frozen=True)
@@ -71,14 +74,22 @@ class NativeTest:
     intent: dict
 
 
-def _payload(model: str, effort: str) -> dict:
-    return {
+def _payload(model: str, effort: str, *, policy: str | None = None) -> dict:
+    # Keep the legacy wire reproducible for original receipt verification;
+    # new tests use the same explicit instructions field as ordinary ChatGPT chat.
+    policy = _POLICY if policy is None else policy
+    if policy not in (_LEGACY_POLICY, _POLICY):
+        raise ProjectError("Original Personal diagnostic policy unavailable.")
+    payload = {
         "model": model,
         "reasoning": {"effort": effort},
         "store": False,
         "stream": True,
         "input": [{"role": "user", "content": PROMPT}],
     }
+    if policy != _LEGACY_POLICY:
+        payload["instructions"] = PROMPT
+    return payload
 
 
 def _selection_record(selected: SelectedProvider) -> dict:
@@ -458,6 +469,42 @@ def _publish(
         )
 
 
+def _publish_usage_limit(
+    browser: BrowserAuthority,
+    test: NativeTest,
+    authority: _PersonalTestAuthority,
+) -> None:
+    """Preserve a known provider rejection, not a successful usage receipt."""
+    attempt = authority.attempt
+    if attempt is None or not attempt.dispatched or not attempt.settled:
+        return
+    with role_fence(browser), ledger._transaction() as db:
+        _schema(db)
+        marker, job, call = _original_rows(db, attempt)
+        _require_no_registered_result(db, test.operation)
+        if (
+            marker["state"] != "unknown"
+            or not _closed_projection_matches(marker, job, call)
+            or marker["authored_intent"] != _authored(test.operation)
+            or marker["result_text"] is not None
+            or marker["result_receipt_sha"] is not None
+            or marker["result_source_text"] is not None
+            or marker["diagnostic_error_code"] is not None
+            or marker["diagnostic_error_sha"] is not None
+        ):
+            raise ProjectError("Original Personal diagnostic rejection changed.")
+        db.execute(
+            "UPDATE native_workspace_claims_v1 SET diagnostic_error_code=?,diagnostic_error_sha=? "
+            "WHERE workspace_id=? AND operation_id=?",
+            (
+                _USAGE_LIMIT_CODE,
+                _result_digest(marker, _USAGE_LIMIT_CODE),
+                test.operation.workspace_id,
+                test.operation.operation_id,
+            ),
+        )
+
+
 async def _dispatch_native_personal(
     registration: ProviderRegistration,
     browser: BrowserAuthority,
@@ -509,6 +556,15 @@ async def _dispatch_native_personal(
             provider_http_status=http,
             error=exc,
         )
+        if (
+            isinstance(exc, ChatGPTProviderRejection)
+            and exc.code == _USAGE_LIMIT_CODE
+            and exc.state == "limited"
+            and exc.http_status == http
+            and http is not None
+        ):
+            _publish_usage_limit(browser, test, authority)
+            return original_native_personal_status(browser, test.operation.operation_id)
         raise
     return original_native_personal_status(browser, test.operation.operation_id)
 
@@ -762,7 +818,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 binding = InferenceBinding(**intent["binding"])
                 prepared = prepare_openai(
                     binding,
-                    _payload(binding.model, binding.effort),
+                    _payload(binding.model, binding.effort, policy=intent["policy"]),
                     LIMITS,
                     native_allowance=True,
                 )
@@ -784,7 +840,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 if (
                     status != "response_not_verified"
                     or marker["result_receipt_sha"] != _result_digest(marker, encoded)
-                    or intent["policy"] != _POLICY
+                    or intent["policy"] not in (_LEGACY_POLICY, _POLICY)
                     or semantic_digest(intent) != operation.input_sha256
                     or marker["fingerprint"] != fingerprint
                     or binding.owner != browser.owner
@@ -813,6 +869,23 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 status, verified, http_status = "model_responded", True, 200
             elif marker["result_receipt_sha"] is not None:
                 raise ProjectError("Original Personal diagnostic proof changed.")
+            # Older ledgers have no diagnostic metadata; never infer a rejection.
+            marker_keys = marker.keys()
+            error_code = (
+                marker["diagnostic_error_code"] if "diagnostic_error_code" in marker_keys else None
+            )
+            error_sha = (
+                marker["diagnostic_error_sha"] if "diagnostic_error_sha" in marker_keys else None
+            )
+            if (error_code is not None or error_sha is not None) and (
+                status != "unknown"
+                or marker["state"] != "unknown"
+                or marker["model"] == _STALE_TOMBSTONE
+                or marker["result_source_text"] is not None
+                or error_code != _USAGE_LIMIT_CODE
+                or error_sha != _result_digest(marker, _USAGE_LIMIT_CODE)
+            ):
+                raise ProjectError("Original Personal diagnostic rejection changed.")
             original = {
                 "slot": operation.resource_id,
                 "model": marker["model"],
@@ -841,6 +914,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 "status": status,
                 "http_status": http_status,
                 "physical_receipt_verified": verified,
+                **({"provider_error_code": error_code} if error_code is not None else {}),
             }
     except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
         raise ProjectError("Original Personal diagnostic unavailable.") from exc

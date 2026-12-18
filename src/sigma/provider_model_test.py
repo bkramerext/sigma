@@ -29,6 +29,7 @@ from sigma.inference_adapter import (
     Limits,
     WireAdmission,
 )
+from sigma.plan_stream import KNOWN_ERRORS, ChatGPTProviderRejection
 from sigma.projects import ProjectError
 from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
 from sigma.provider_admission import (
@@ -150,6 +151,36 @@ def _test_event(
         "provider_http_status": provider_http_status,
         "route_http_status": route_http_status,
     }
+    if isinstance(error, ChatGPTProviderRejection):
+        # The HTTP response can be 200 while an in-band provider error rejects
+        # generation. Emit only fixed local classifications, never raw error text,
+        # request identifiers, headers, or arbitrary provider-supplied codes.
+        known_codes = set(KNOWN_ERRORS) | {
+            "invalid_request_error",
+            "invalid_parameter",
+            "missing_required_parameter",
+            "unsupported_parameter",
+            "unsupported_value",
+            "model_not_found",
+            "model_access_denied",
+        }
+        known_states = {"unavailable", "limited", "forbidden", "unauthorized", "plan_not_permitted"}
+        known_shapes = {
+            "responses-error",
+            "admission-detail",
+            "error-string",
+            "top-level-error",
+            "other-object",
+            "unknown",
+        }
+        fields["provider_error_code"] = error.code if error.code in known_codes else "unclassified"
+        fields["provider_error_state"] = (
+            error.state if error.state in known_states else "unclassified"
+        )
+        fields["provider_stream_event"] = error.stream_event
+        fields["provider_response_shape"] = (
+            error.response_shape if error.response_shape in known_shapes else "unknown"
+        )
     _LOG.info("model_test %s", json.dumps(fields, sort_keys=True))
 
 

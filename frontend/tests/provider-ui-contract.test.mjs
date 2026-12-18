@@ -523,3 +523,21 @@ test('native read-only original status rejects false proof or a different operat
     assert.throws(() => nativePersonalStatusValue({...result, ...patch}, 'primary', nativeId));
   }
 });
+
+test('native usage-limit rejection explains the failure without releasing the original hold', () => {
+  const result = {operation_id: nativeId, slot: 'primary', funding: 'personal',
+    budget_kind: 'native_subscription_allowance', status: 'unknown',
+    http_status: null, physical_receipt_verified: false,
+    provider_error_code: 'subscription_sharing_usage_limit_exceeded'};
+  assert.deepEqual(nativePersonalStatusValue(result, 'primary', nativeId), result);
+  assert.equal(modelTestSettled(result), false);
+  const outcome = modelTestOutcome(result);
+  assert.equal(outcome.succeeded, false);
+  assert.match(outcome.message, /usage limit has been reached/);
+  assert.match(outcome.message, /no new model request will be sent/);
+  for (const patch of [{provider_error_code: 'untrusted-text'}, {status: 'not_dispatched'},
+    {status: 'model_responded', http_status: 200, physical_receipt_verified: true},
+    {extra: true}, {slot: 'secondary'}]) {
+    assert.throws(() => nativePersonalStatusValue({...result, ...patch}, 'primary', nativeId));
+  }
+});

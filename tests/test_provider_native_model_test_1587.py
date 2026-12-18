@@ -7,6 +7,7 @@ No live network or operator credentials.
 import asyncio
 import json
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -128,6 +129,7 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(raw["stream"])
             self.assertFalse(raw["store"])
             self.assertNotIn("max_output_tokens", raw)
+            self.assertEqual(raw["instructions"], "Reply with exactly OK.")
             self.assertEqual(len(raw["input"]), 1)
             return self.response()
 
@@ -170,6 +172,30 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
                     ).fetchone()
                 )
         self.assertEqual(len(sends), 2)
+
+    async def test_original_v1_receipt_remains_readable_after_request_format_upgrade(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+
+        def respond(request):
+            self.assertNotIn("instructions", json.loads(request.content))
+            return self.response()
+
+        # Create an authentic v1 result with the old wire, then read it under v2.
+        with patch("sigma.provider_native_model_test._POLICY", "personal_native_one_call_v1"):
+            preview = await self.preview("primary")
+            original = await self.execute(preview, httpx.MockTransport(respond))
+        self.assertEqual(original["status"], "model_responded")
+        self.assertEqual(
+            original_native_personal_status(self.browser, preview["operation_id"]), original
+        )
+        # Simulate the original schema, before diagnostic rejection metadata existed.
+        with cloud_research._transaction() as db:
+            db.execute("ALTER TABLE native_workspace_claims_v1 DROP COLUMN diagnostic_error_code")
+            db.execute("ALTER TABLE native_workspace_claims_v1 DROP COLUMN diagnostic_error_sha")
+        self.assertEqual(
+            original_native_personal_status(self.browser, preview["operation_id"]), original
+        )
 
     async def test_wrong_output_settles_but_is_not_success(self):
         client, personal_id = await self.prepare_saved_slots()

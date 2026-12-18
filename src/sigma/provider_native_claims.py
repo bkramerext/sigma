@@ -59,6 +59,8 @@ def _schema(db: sqlite3.Connection) -> None:
             result_text TEXT,
             result_receipt_sha TEXT,
             result_source_text TEXT,
+            diagnostic_error_code TEXT,
+            diagnostic_error_sha TEXT,
             PRIMARY KEY(workspace_id,operation_id)
         )
     """)
@@ -71,6 +73,8 @@ def _schema(db: sqlite3.Connection) -> None:
         ("result_text", "TEXT"),
         ("result_receipt_sha", "TEXT"),
         ("result_source_text", "TEXT"),
+        ("diagnostic_error_code", "TEXT"),
+        ("diagnostic_error_sha", "TEXT"),
     ):
         if column not in columns:
             db.execute(f"ALTER TABLE native_workspace_claims_v1 ADD COLUMN {column} {kind}")
