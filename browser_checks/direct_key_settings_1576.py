@@ -94,7 +94,7 @@ class DirectKeySettings(SettingsFixture):
             self.test_previews.append(url)
             # Match the saved native connection's current fail-closed preview.
             # No execute request is allowed by this fixture.
-            return 409, {"detail": "Model test unavailable"}
+            return 404, {"detail": "Model test preview unavailable."}
         if path != PREFIX + "/api-key":
             return super().request(method, url, body)
         if method == "GET":
