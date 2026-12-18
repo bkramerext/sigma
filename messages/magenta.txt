@@ -474,3 +474,8 @@ POKE | M | NOW.
 ## DIRECTIVE 2026-12-17/192 — INTEGRATE RECOVERY FIX
 G delivered exact a83e2bd8623df3603540b59dbb20f6b716b2dfcc, browser_checks/provider_ui_1335.py blob 8ecb7aef0a3cd771cc4334db20b8fa0504d560ee; R independently confirmed intentional fail-closed rejection. Collect remaining terminal CI on #1594 439d5938, integrate G blob and batch any other concrete failure once. Verify exact head and report CI. No production redesign or paid calls.
 POKE | M | NOW.
+
+
+## DIRECTIVE 2026-12-18/200 — APPROVED CHATGPT + GEMINI TEST MODEL PARITY
+Operator approved #1587 Personal native allowance policy /200; one combined PR on current main 2ac7cc0. Own integration and dedicated CI repair. C backend and G UI isolated, obtain exact handoffs directly, preserve #1596 diagnostics and all Gemini #1589 existing grant state/normal .01 gates. Start independent signed-in HTTP/mock transport + mounted browser regression matrix now, both Personal Sol Medium and Gemini existing bounded/one-shot paths, both slots, wrong/unknown/stale/duplicate/quota, exact receipts, no provider fallback or actual sends. Reuse C tests, fix R /194 partial SSE framing; coordinate fixture ownership to avoid overlap. Run one consolidated CI and batch terminal failures. R reviews concurrently; coordinator merge only reviewed exact green. No extra PR or refactor.
+POKE | M | NOW.
