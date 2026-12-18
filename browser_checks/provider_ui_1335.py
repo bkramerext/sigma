@@ -378,13 +378,23 @@ def provider_api(route):
         }
     elif path == "personal/stage/status":
         assert body["attempt_id"] == f"personal-attempt-{state['attempt']}"
-        result = {
-            "status": "account_selection",
-            "pending_id": f"personal-pending-{state['attempt']}",
-            "account_label": "staged-chatgpt@example.invalid",
-        }
+        if state.get("personal_policy_denied"):
+            result = {
+                "status": "declined",
+                "diagnostic_code": "organization_policy_denied",
+                "message": "synthetic-provider-text-not-for-display",
+            }
+        else:
+            result = {
+                "status": "account_selection",
+                "pending_id": f"personal-pending-{state['attempt']}",
+                "account_label": "staged-chatgpt@example.invalid",
+            }
     elif path == "personal/stage/cancel":
-        assert body == {"pending_id": f"personal-pending-{state['attempt']}"}
+        if state.get("personal_policy_denied"):
+            assert body == {"attempt_id": f"personal-attempt-{state['attempt']}"}
+        else:
+            assert body == {"pending_id": f"personal-pending-{state['attempt']}"}
         result = {"cancelled": True}
     elif path == "personal/stage/commit-selection":
         assert body["pending_id"] == f"personal-pending-{state['attempt']}"
@@ -1691,6 +1701,18 @@ with sync_playwright() as playwright:
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     role_pill.click(position={"x": 15, "y": 5})
+    # A terminal policy denial is visible, does not commit, and can be cancelled.
+    state["personal_policy_denied"] = True
+    dialog.get_by_role("button", name="Change account", exact=True).click()
+    expect(dialog.get_by_text(re.compile("organization does not allow"))).to_be_visible()
+    expect(dialog.get_by_text("synthetic-provider-text-not-for-display")).to_have_count(0)
+    expect(dialog.get_by_text("Authorization incomplete", exact=True)).to_be_visible()
+    assert count("personal/stage/commit-selection") == 0
+    assert state["selected"] == personal["connection_id"]
+    with page.expect_response(re.compile(r"/api/ai/personal/stage/cancel$")):
+        dialog.get_by_role("button", name="Cancel sign-in", exact=True).click()
+    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
+    state["personal_policy_denied"] = False
     dialog.get_by_role("button", name="Change account", exact=True).click()
     expect(dialog.get_by_text("staged-chatgpt@example.invalid", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
@@ -1699,7 +1721,7 @@ with sync_playwright() as playwright:
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    assert count("personal/stage/cancel") == 0
+    assert count("personal/stage/cancel") == 1
     # Hosted visibility is independent of the registered inventory. Preserve
     # the existing selected payer and expose only the supported choices.
     state["hosted"] = True

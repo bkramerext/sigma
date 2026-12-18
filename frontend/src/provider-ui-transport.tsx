@@ -335,9 +335,9 @@ return {
         if (!record(value)) throw new ProviderRequestError();
         if (value.status === 'authorizing') { await wait(deadline); continue; }
         if (value.status !== 'account_selection') throw new PersonalAuthorizationError(personalAuthorizationMessage(value.status, value.diagnostic_code));
-        if (value.pending_id !== attemptId || typeof value.account_label !== 'string') throw new ProviderRequestError();
-        onPending(attemptId);
-        return { pending_id: attemptId, account_label: value.account_label };
+        if (typeof value.pending_id !== 'string' || !value.pending_id || typeof value.account_label !== 'string') throw new ProviderRequestError();
+        onPending(value.pending_id);
+        return { pending_id: value.pending_id, account_label: value.account_label };
       }
     } catch (cause) {
       if (signal.aborted || cause instanceof PersonalAuthorizationError) throw cause;

@@ -100,10 +100,9 @@ class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
     async def request(self, attempt, query):
         reader = asyncio.StreamReader()
         reader.feed_data(
-            (
-                f"GET /auth/callback?{query} HTTP/1.1\r\n"
-                "Host: 127.0.0.1:12345\r\n\r\n"
-            ).encode("ascii")
+            (f"GET /auth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n\r\n").encode(
+                "ascii"
+            )
         )
         reader.feed_eof()
         writer = Mock()
