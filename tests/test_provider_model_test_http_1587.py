@@ -16,9 +16,11 @@ from sigma import (
     chatgpt_auth,
     cloud_auth,
     cloud_personal,
+    cloud_research,
     cloud_workspaces,
     openai_connection,
 )
+from sigma.inference_adapter import dispatch_openai
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_model_test import _explicit_selection
 from sigma.provider_openai_authority import context_scope
@@ -143,103 +145,242 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.json()["status"], "invalid_consent")
         self.assertNotIn("fixture-personal-token", missing.text + invalid.text)
 
-    async def test_model_test_diagnostics_native_no_send_and_redaction(self):
-        client, personal_id = await self.prepare_saved_slots()
-        await self.select_saved(client, "primary", personal_id)
-        await self.select_saved(client, "secondary", self.connection)
+    async def preview_native(self, client, slot):
         prefix = "/api/ai/providers/model-test"
         operation = str(uuid4())
-        sponsored_operation = str(uuid4())
-        # Consent is structurally valid but cannot bypass the actual saved native
-        # budget gate. Its opaque fields must never appear in the logs.
-        body = {
-            "operation_id": operation,
-            "slot": "primary",
-            "model": "gpt-6.1-sol",
-            "effort": "medium",
-            "mode": "standard",
-            "transport": "chatgpt",
-            "funding": "personal",
-            "region": "fixture-private-project",
-            "selection_revision": "fixture-private-selection",
-            "preference_revision": "fixture-private-preference",
-            "budget_commitment": "a" * 64,
-            "scope_commitment": "b" * 64,
-            "consented": True,
-        }
-        with (
-            patch("sigma.provider_model_test.reserve_model_test") as reserve,
-            patch("sigma.inference_vertex.dispatch_vertex") as dispatch,
-            self.assertLogs("sigma.lifecycle.model_test", level="INFO") as captured,
+        response = await client.post(
+            prefix + "/preview", params={"slot": slot, "operation_id": operation}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        self.assertEqual(preview["operation_id"], operation)
+        self.assertEqual(preview["slot"], slot)
+        self.assertEqual(
+            (preview["model"], preview["effort"], preview["mode"]),
+            ("gpt-6.1-sol", "medium", "standard"),
+        )
+        self.assertEqual(
+            (preview["transport"], preview["funding"], preview["budget_kind"]),
+            ("chatgpt", "personal", "native_subscription_allowance"),
+        )
+        self.assertEqual(preview["status"], "ready")
+        self.assertIs(preview["execution_available"], True)
+        self.assertIs(preview["one_shot"], False)
+        self.assertEqual(preview["call_limit"], 1)
+        for field in (
+            "region",
+            "maximum_reviewed_liability_usd",
+            "maximum_test_liability_usd",
+            "total_token_bound",
+            "output_token_bound",
         ):
-            denied = await client.post(
-                prefix + "/preview", params={"slot": "primary", "operation_id": operation}
+            self.assertIsNone(preview[field], field)
+        return {
+            key: preview[key]
+            for key in (
+                "operation_id", "slot", "model", "effort", "mode", "transport", "funding",
+                "budget_kind", "region", "selection_revision", "preference_revision",
+                "budget_commitment", "scope_commitment", "one_shot",
             )
-            self.assertEqual(denied.status_code, 404)
-            self.assertEqual(denied.json()["detail"], "Model test preview unavailable.")
-            executed = await client.post(prefix + "/execute", json=body)
-            self.assertEqual(executed.status_code, 409)
-            self.assertEqual(executed.json(), {"status": "consent_unavailable"})
-            sponsored = await client.post(
+        } | {"consented": True}
+
+    @staticmethod
+    def native_response(text="OK", *, partial=False):
+        raw = {
+            "id": "resp_fixture",
+            "status": "completed",
+            "model": "gpt-6.1-sol",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}],
+                }
+            ],
+            "usage": {
+                "input_tokens": 20,
+                "output_tokens": 600,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 598},
+            },
+        }
+        events = [{"type": "response.created", "response": {"id": raw["id"]}}]
+        if partial:
+            events.append({"type": "response.output_text.delta", "delta": text})
+        else:
+            events.append({"type": "response.completed", "response": raw})
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content="".join(
+                "data: " + json.dumps(event | {"sequence_number": index}) + "\n\n"
+                for index, event in enumerate(events)
+            ),
+        )
+
+    def native_transport(self, handler):
+        # Inject only below the real registered route/authority/ledger. An
+        # unexpected Vertex call fails even if code incorrectly attempts fallback.
+        transport = httpx.MockTransport(handler)
+
+        async def dispatch(*args, **kwargs):
+            kwargs["transport"] = transport
+            return await dispatch_openai(*args, **kwargs)
+
+        native = patch("sigma.provider_native_model_test.dispatch_openai", side_effect=dispatch)
+        vertex = patch(
+            "sigma.inference_vertex.dispatch_vertex",
+            side_effect=AssertionError("Unexpected provider fallback"),
+        )
+        self.addCleanup(native.stop)
+        self.addCleanup(vertex.stop)
+        native.start()
+        vertex.start()
+
+    async def original(self, client, body):
+        response = await client.get(
+            "/api/ai/providers/model-test/status/" + body["operation_id"]
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result["operation_id"], body["operation_id"])
+        self.assertEqual(result["slot"], body["slot"])
+        self.assertEqual(result["funding"], "personal")
+        self.assertEqual(result["budget_kind"], "native_subscription_allowance")
+        return result
+
+    async def test_registered_native_exact_both_slots_and_diagnostics(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        await self.select_saved(client, "secondary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        sends = []
+
+        def respond(request):
+            sends.append(request)
+            self.assertEqual(request.headers["Authorization"], "Bearer fixture-personal-token")
+            wire = json.loads(request.content)
+            self.assertEqual(wire["model"], "gpt-6.1-sol")
+            self.assertEqual(wire["reasoning"], {"effort": "medium"})
+            self.assertIs(wire["stream"], True)
+            self.assertIs(wire["store"], False)
+            self.assertNotIn("max_output_tokens", wire)
+            self.assertEqual(len(wire["input"]), 1)
+            return self.native_response()
+
+        self.native_transport(respond)
+        with self.assertLogs("sigma.lifecycle.model_test", level="INFO") as captured:
+            for count, slot in enumerate(("primary", "secondary"), 1):
+                body = await self.preview_native(client, slot)
+                invalid = await client.post(
+                    prefix + "/execute", json=body | {"scope_commitment": "a" * 64}
+                )
+                self.assertEqual(invalid.status_code, 409, invalid.text)
+                self.assertEqual(len(sends), count - 1)
+                missing = await client.get(prefix + "/status/" + body["operation_id"])
+                self.assertEqual(missing.status_code, 404)
+                executed = await client.post(prefix + "/execute", json=body)
+                self.assertEqual(executed.status_code, 200, executed.text)
+                result = await self.original(client, body)
+                self.assertEqual(executed.json(), result)
+                self.assertEqual(result["status"], "model_responded")
+                self.assertEqual(result["http_status"], 200)
+                self.assertIs(result["physical_receipt_verified"], True)
+                await client.post(prefix + "/execute", json=body)
+                self.assertEqual(await self.original(client, body), result)
+                self.assertEqual(len(sends), count)
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT funding,state,job_id,call_id,reserved_units,reserved_tokens "
+                        "FROM native_workspace_claims_v1 WHERE operation_id=?",
+                        (body["operation_id"],),
+                    ).fetchone()
+                    self.assertEqual(
+                        tuple(row), ("personal", "usage_reported", None, None, None, None)
+                    )
+            await self.select_saved(client, "secondary", self.connection)
+            sponsored_operation = str(uuid4())
+            denied = await client.post(
                 prefix + "/preview",
                 params={"slot": "secondary", "operation_id": sponsored_operation},
             )
-            self.assertEqual(sponsored.status_code, 404)
-            missing = await client.get(prefix + "/status/" + operation)
-            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(denied.status_code, 404)
+            # Previously settled Personal receipt remains bound to its original
+            # slot and payer, regardless of current saved provider.
+            self.assertEqual(await self.original(client, body), result)
             malformed = await client.post(
                 prefix + "/preview",
                 params={"slot": "fixture-secret-slot", "operation_id": "fixture-secret-id"},
             )
             self.assertEqual(malformed.status_code, 404)
-            reserve.assert_not_called()
-            dispatch.assert_not_called()
+        self.assertEqual(len(sends), 2)
         events = [
             json.loads(record.getMessage().removeprefix("model_test "))
             for record in captured.records
         ]
-        native = [
-            event
-            for event in events
-            if event["reason"] == "native_subscription_output_bound_unavailable"
-        ]
-        self.assertEqual([event["stage"] for event in native], ["preview", "consent"])
-        for event in native:
-            self.assertEqual(event["operation_id"], operation)
-            self.assertEqual(event["slot"], "primary")
-            self.assertEqual(event["transport"], "chatgpt")
-            self.assertEqual(event["funding"], "personal")
-            self.assertEqual(event["model"], "gpt-6.1-sol")
-            self.assertEqual(event["effort"], "medium")
-            self.assertEqual(event["mode"], "standard")
-            self.assertEqual(event["physical_send"], "none")
-            self.assertEqual(event["send_scope"], "current_request")
-            self.assertEqual(event["exception_class"], "ProjectError")
         unsupported = next(
             event for event in events if event["reason"] == "model_test_transport_unavailable"
         )
         self.assertEqual(unsupported["operation_id"], sponsored_operation)
         self.assertEqual(unsupported["funding"], "sponsored")
         self.assertEqual(unsupported["transport"], "api_key")
-        status = next(event for event in events if event["reason"] == "original_status_unavailable")
-        self.assertEqual(status["operation_id"], operation)
-        self.assertEqual(status["physical_send"], "unknown")
-        self.assertEqual(status["send_scope"], "original_operation")
-        malformed_event = events[-1]
-        self.assertIsNone(malformed_event["operation_id"])
-        self.assertIsNone(malformed_event["slot"])
+        self.assertIsNone(events[-1]["operation_id"])
+        self.assertIsNone(events[-1]["slot"])
         logs = "\n".join(captured.output)
         for forbidden in (
             "fixture-personal-token",
             "fixture@example.invalid",
             personal_id,
             self.connection,
-            "fixture-private-project",
-            "fixture-private-selection",
-            "fixture-private-preference",
             "fixture-secret-slot",
             "fixture-secret-id",
             "a" * 64,
-            "b" * 64,
+            body["scope_commitment"],
+            body["budget_commitment"],
         ):
             self.assertNotIn(forbidden, logs)
+
+    async def test_registered_native_negative_receipts_never_resend(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        sends = []
+        scenario = "wrong"
+
+        def respond(request):
+            sends.append(request)
+            if scenario == "wrong":
+                return self.native_response("NOT OK")
+            if scenario == "partial":
+                return self.native_response(partial=True)
+            if scenario == "quota":
+                return httpx.Response(429, json={"error": {"code": "fixture_quota"}})
+            raise httpx.ReadTimeout("fixture", request=request)
+
+        self.native_transport(respond)
+        for count, scenario in enumerate(("wrong", "partial", "timeout", "quota"), 1):
+            body = await self.preview_native(client, "primary")
+            await client.post(prefix + "/execute", json=body)
+            result = await self.original(client, body)
+            self.assertIn(result["status"], ("unknown", "response_not_verified"))
+            self.assertIs(result["physical_receipt_verified"], False)
+            await client.post(prefix + "/execute", json=body)
+            self.assertEqual(await self.original(client, body), result)
+            self.assertEqual(len(sends), count)
+
+    async def test_registered_native_stale_consent_has_no_claim(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        body = await self.preview_native(client, "primary")
+
+        def forbid(_request):
+            raise AssertionError("Stale consent reached physical transport")
+
+        self.native_transport(forbid)
+        await self.select_saved(client, "primary", self.connection)
+        rejected = await client.post(prefix + "/execute", json=body)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        original = await client.get(prefix + "/status/" + body["operation_id"])
+        self.assertEqual(original.status_code, 404)
