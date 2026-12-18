@@ -427,9 +427,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             json.loads(record.getMessage().removeprefix("model_test "))
             for record in captured.records
         ]
-        rejection = next(
-            event for event in events if event["reason"] == "native_execution_failed"
-        )
+        rejection = next(event for event in events if event["reason"] == "native_execution_failed")
         self.assertEqual(rejection["provider_http_status"], 200)
         self.assertEqual(rejection["physical_send"], "confirmed")
         self.assertEqual(rejection["exception_class"], "ChatGPTProviderRejection")
@@ -439,6 +437,68 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rejection["provider_error_state"], "forbidden")
         self.assertEqual(rejection["provider_stream_event"], "error")
         self.assertNotIn("private-fixture-provider-message", "\n".join(captured.output))
+
+    async def test_registered_native_usage_limit_is_reported_without_resend(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        body = await self.preview_native(client, "primary")
+        sends = []
+
+        def respond(request):
+            sends.append(request)
+            event = {
+                "type": "error",
+                "sequence_number": 0,
+                "error": {
+                    "code": "subscription_sharing_usage_limit_exceeded",
+                    "message": "private-fixture-provider-message",
+                },
+            }
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content="data: " + json.dumps(event) + "\n\n",
+            )
+
+        self.native_transport(respond)
+        with self.assertLogs("sigma.lifecycle.model_test", level="INFO") as captured:
+            executed = await client.post(prefix + "/execute", json=body)
+            self.assertEqual(executed.status_code, 200, executed.text)
+            result = await self.original(client, body)
+            self.assertEqual(executed.json(), result)
+            self.assertEqual(result["status"], "unknown")
+            self.assertEqual(
+                result["provider_error_code"], "subscription_sharing_usage_limit_exceeded"
+            )
+            self.assertIsNone(result["http_status"])
+            self.assertFalse(result["physical_receipt_verified"])
+            await client.post(prefix + "/execute", json=body)
+            self.assertEqual(await self.original(client, body), result)
+        self.assertEqual(len(sends), 1)
+        events = [
+            json.loads(record.getMessage().removeprefix("model_test "))
+            for record in captured.records
+        ]
+        rejection = next(event for event in events if event["reason"] == "native_execution_failed")
+        self.assertEqual(rejection["provider_http_status"], 200)
+        self.assertEqual(rejection["physical_send"], "confirmed")
+        self.assertEqual(rejection["exception_class"], "ChatGPTProviderRejection")
+        self.assertEqual(
+            rejection["provider_error_code"], "subscription_sharing_usage_limit_exceeded"
+        )
+        self.assertEqual(rejection["provider_error_state"], "limited")
+        self.assertEqual(rejection["provider_stream_event"], "error")
+        self.assertNotIn("private-fixture-provider-message", "\n".join(captured.output))
+        self.assertNotIn("private-fixture-provider-message", json.dumps(result))
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE native_workspace_claims_v1 SET diagnostic_error_sha=? WHERE operation_id=?",
+                ("0" * 64, body["operation_id"]),
+            )
+        tampered = await client.get(prefix + "/status/" + body["operation_id"])
+        self.assertEqual(tampered.status_code, 404)
+        self.assertEqual(len(sends), 1)
 
     async def test_registered_native_stale_consent_settles_original_without_send(self):
         client, personal_id = await self.prepare_saved_slots()

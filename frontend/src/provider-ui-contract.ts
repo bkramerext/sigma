@@ -305,7 +305,9 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
     return { succeeded: true, message: 'Succeeded' };
   }
   if ('budget_kind' in status) {
-    const message = status.status === 'not_dispatched' ? 'No model request was sent.'
+    const message = status.provider_error_code === 'subscription_sharing_usage_limit_exceeded'
+      ? 'ChatGPT reported that your plan or app usage limit has been reached. Check your ChatGPT usage settings at https://chatgpt.com/settings/usage. The original test was rejected; no new model request will be sent.'
+      : status.status === 'not_dispatched' ? 'No model request was sent.'
       : status.status === 'response_not_verified' ? 'The original Personal model response could not be verified.'
       : 'The Personal model test outcome is unknown. Click Test model to check the original result; no new model request will be sent.';
     return { succeeded: false, message };
@@ -394,10 +396,15 @@ export type NativePersonalTestStatus = {
   operation_id: string; slot: PMTSlot; funding: 'personal'; budget_kind: 'native_subscription_allowance';
   status: 'unknown' | 'not_dispatched' | 'response_not_verified' | 'model_responded';
   http_status: null | 200; physical_receipt_verified: boolean;
+  provider_error_code?: 'subscription_sharing_usage_limit_exceeded';
 };
 export function nativePersonalStatusValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestStatus {
   if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
-    || Object.keys(value).length !== 7 || value.funding !== 'personal'
+    || Object.keys(value).length !== (value.provider_error_code === undefined ? 7 : 8)
+    || Object.keys(value).some(k => !['operation_id', 'slot', 'funding', 'budget_kind', 'status', 'http_status', 'physical_receipt_verified', 'provider_error_code'].includes(k))
+    || (value.provider_error_code !== undefined && (value.status !== 'unknown'
+      || value.provider_error_code !== 'subscription_sharing_usage_limit_exceeded'))
+    || value.funding !== 'personal'
     || value.budget_kind !== 'native_subscription_allowance'
     || !['unknown', 'not_dispatched', 'response_not_verified', 'model_responded'].includes(String(value.status))
     || (value.status === 'model_responded'
