@@ -523,3 +523,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-18/197 — FINAL CI AND REVIEW #1596
 Immediate exact head review #1596 ea0c60f798123855b690f660f5b4c7383018c6d7, all 10 other workflows green including Provider UI mock, SIGMA, Ruff; Browser group4 failed, G owns artifact diagnosis. Review actual full 8+ file diff (including C safe logs, all operator UI acceptance and recent fixture-only corrections), report exact-head PASS/BLOCK and concrete findings NOW, do not wait on CI. No edits or new PR.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-18/200 — APPROVED CHATGPT + GEMINI TEST MODEL PARITY
+Operator approved #1587 Personal subscription diagnostic policy /200, both ChatGPT and Gemini required. Review C/G actual source and M integrated exact head in parallel with CI. Check original saved scope/ordinary allowance only, no hard bound claim, one physical send, status-only reconciliation, no metered/Sponsored fallback, preserved Gemini one-use state and .01 cost gate, receipt-only success, safe logs. Verify R /194 actual SSE framing fix and signed-in/mounted both-provider regressions. Investigate defensible bounded Sponsored path only (no unbounded sponsor authority); report precise blocker if unavailable. No code writes/paid calls. One combined M PR.
+POKE | R | NOW.
