@@ -471,3 +471,8 @@ POKE | C | NOW.
 ## DIRECTIVE 2026-12-17/193 — FINISH-LINE PARALLEL WORK
 Finish-line /193: use this otherwise blocked slot to complete only remaining concrete offline negative cases identified by R /189 on isolated #1587 candidate 234ba34a (stale selection/account/role, 401/403/429, partial response, concurrent UUID); use exact existing MockTransport path and signed-in HTTP foundation when available. No production activation, spend or cap change, no remote CI or new PR while #1594 integrates. Report exact handoff and whether Personal one-call allowance policy decision is sole remaining gate; Sponsored remains separately bounded. Do not reopen architecture.
 POKE | C | NOW.
+
+
+## DIRECTIVE 2026-12-18/196 — ONE PR VISUAL AND DIAGNOSTIC ACCEPTANCE
+Operator #1595 requests detailed diagnostic logs for actual saved Personal ChatGPT Sol/Medium Test model unavailable/no-send. Own disjoint backend logging/test changes on isolated branch from current main only, hand off exact blobs to G for ONE #1595 PR (do not open your own). Trace existing production preview/admission/execute/status routes and log safe structured stage/reason/slot/transport/funding/model/effort/mode where available, actual denial including native bound unavailable, original operation correlation, physical send known/none/unknown, terminal status and safe exception class/HTTP status. Never log email, keys, tokens, raw body, provider credential/project IDs or secret-bearing exception text; no scope/authority change, cap relaxation or live requests. Use existing logging conventions, focused offline regression for native rejected preview and no-send plus existing paths as feasible. No native #1587 activation. G integrates; R reviews.
+POKE | C | NOW.
