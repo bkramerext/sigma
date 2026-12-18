@@ -60,6 +60,14 @@ export default function SigmaSelect({ id, ariaLabel, describedBy, value, options
       if (menu.matches(':popover-open')) menu.hidePopover();
     };
   }, [open, options.length, !!pill]);
+  const closeToTrigger = () => {
+    const element = trigger.current;
+    setOpen(false);
+    // Restore focus after the popover and details have closed.
+    requestAnimationFrame(() => {
+      if (element?.isConnected && trigger.current === element) element.focus();
+    });
+  };
   const choose = (next: string) => {
     if (!options.some(item => item.value === next && !item.disabled)) return;
     onChange(next); setOpen(false);
@@ -81,7 +89,7 @@ export default function SigmaSelect({ id, ariaLabel, describedBy, value, options
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault(); setActive(event.key === 'ArrowDown' ? initialIndex : lastEnabled); setOpen(true);
     } else if (event.key === 'Escape' && open) {
-      event.preventDefault(); event.stopPropagation(); setOpen(false);
+      event.preventDefault(); event.stopPropagation(); closeToTrigger();
     } else if (pill && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault(); toggle();
     }
@@ -97,7 +105,7 @@ export default function SigmaSelect({ id, ariaLabel, describedBy, value, options
           else if (event.key === 'Home') { event.preventDefault(); setActive(firstEnabled); }
           else if (event.key === 'End') { event.preventDefault(); setActive(lastEnabled); }
           else if (event.key === 'Escape') {
-            event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus();
+            event.preventDefault(); event.stopPropagation(); closeToTrigger();
           } else if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault(); choose(item.value);
           }
