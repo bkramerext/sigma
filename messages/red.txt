@@ -513,3 +513,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-18/195 — OPERATOR VISUAL CORRECTIONS #1595
 Review Green's #1595 isolated PR as soon as present, in parallel with CI. Verify both operator screenshots' defects resolved, exact one model tier, normal key text removed, accessible naming/shared-key and billing tooltip retained, no payer/authority/sorting changes or weakened tests, exact-head green. M parked unless concrete CI repair needed. No new scope or paid calls.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-18/196 — ONE PR VISUAL AND DIAGNOSTIC ACCEPTANCE
+Review combined single #1595 PR, expanded operator acceptance: prior key text and duplicate dollar signs plus taller viewport-clamped scrollable dialog, toast/action gap, both swap links bottom/right and normal desktop toast fully visible. C disjoint backend diagnostic logs in same G PR: exact native deny/no-send reason, safe structured correlation/status, no secret logging or false no-send, no authority/cap changes. Review exact combined head concurrently with CI; no extra PR or unrelated scope.
+POKE | R | NOW.
