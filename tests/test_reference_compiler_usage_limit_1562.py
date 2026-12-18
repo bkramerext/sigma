@@ -7,11 +7,12 @@ def test_streamed_chatgpt_usage_limit_interrupt_reason() -> None:
     reason = interrupted_reason(
         1, "ChatGPTProviderRejection", "subscription_sharing_usage_limit_exceeded"
     )
-    assert "ChatGPT plan or app usage limit reached" in reason
-    assert "subscription_sharing_usage_limit_exceeded" in reason
-    assert "settlement remains uncertain" in reason
-    assert "Not retried" in reason
-    assert "separate from SIGMA's sponsored-dollar allowance" in reason
+    assert reason.startswith("ChatGPT usage limit reached for the selected account.")
+    assert "not SIGMA's spending cap" in reason
+    assert "https://chatgpt.com/settings/usage" in reason
+    assert "did not retry" in reason
+    assert "could not be verified" in reason
+    assert "subscription_sharing_usage_limit_exceeded" not in reason
     assert retry_plan(
         attempt_number=1,
         http_status=200,

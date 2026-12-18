@@ -30,12 +30,11 @@ def interrupted_reason(
     """Explain an interrupted attempt without implying settlement or replay."""
     if diagnostic_provider_error_code == "subscription_sharing_usage_limit_exceeded":
         return (
-            "ChatGPT plan or app usage limit reached "
-            "(subscription_sharing_usage_limit_exceeded). "
-            f"Reference compilation attempt {attempt_number} was rejected; original delivery, "
-            "usage or settlement remains uncertain. Not retried; the original frozen "
-            "references remain available. Check https://chatgpt.com/settings/usage. "
-            "This is separate from SIGMA's sponsored-dollar allowance."
+            "ChatGPT usage limit reached for the selected account. "
+            "ChatGPT rejected the request because of a plan or app usage limit, "
+            "not SIGMA's spending cap. Check https://chatgpt.com/settings/usage. "
+            "SIGMA did not retry because usage from the rejected request could not be verified. "
+            "The original references are preserved."
         )
     return (
         "Reference compilation delivery, usage or settlement uncertain "
