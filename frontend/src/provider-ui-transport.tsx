@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class ModelTestRequestError extends Error {
@@ -184,7 +184,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   // Separate diagnostic journal: persist only UUID, opaque commitments and
   // the attempted flag, never credentials or private selection fields.
   type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean;
-    selection?: string; preference?: string; blocked?: boolean };
+    selection?: string; preference?: string; blocked?: boolean; funding?: ModelTestFunding };
   const diagnosticKey = (slot: PMTSlot) => 'sigma.model-test.' + epoch + '.' + slot;
   function diagnostic(slot: PMTSlot): Diagnostic | null {
     const raw = window.sessionStorage.getItem(diagnosticKey(slot));
@@ -199,6 +199,8 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (value.selection !== undefined && typeof value.selection !== 'string')
       || (value.preference !== undefined && typeof value.preference !== 'string')
       || (value.blocked !== undefined && typeof value.blocked !== 'boolean')
+      || (value.funding !== undefined && value.funding !== 'personal' && value.funding !== 'google_project')
+      || (value.funding !== undefined && !value.scope)
       || (value.attempted && !value.scope)) throw new OperationUnresolved();
     return value as unknown as Diagnostic;
   }
@@ -224,16 +226,18 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   function bindPreview(preview: ModelTestPreview, signal: AbortSignal): ModelTestPreview {
     const saved = diagnostic(preview.slot);
     if (signal.aborted || !saved || saved.id !== preview.operation_id
-      || (saved.scope !== undefined && (saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment))) throw new OperationUnresolved();
+      || (saved.scope !== undefined && (saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment
+        || (saved.funding ?? 'google_project') !== preview.funding))) throw new OperationUnresolved();
     storeDiagnostic(preview.slot, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment,
-      selection: preview.selection_revision, preference: preview.preference_revision,
+      selection: preview.selection_revision, preference: preview.preference_revision, funding: preview.funding,
       blocked: !saved.attempted && !modelTestCanExecute(preview) });
     return { ...preview, client_execution_attempted: saved.attempted };
   }
   function markDiagnosticAttempt(preview: ModelTestPreview) {
     const saved = diagnostic(preview.slot);
     if (!saved || saved.attempted || saved.id !== preview.operation_id
-      || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment) throw new OperationUnresolved();
+      || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment
+      || (saved.funding ?? 'google_project') !== preview.funding) throw new OperationUnresolved();
     storeDiagnostic(preview.slot, { ...saved, attempted: true, blocked: false });
   }
   return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt, finishDiagnostic };
@@ -257,18 +261,21 @@ return {
       return journal.bindPreview(preview, scoped);
     });
   },
-  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision) {
+  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding) {
     return fence.run(signal, async scoped => {
       const saved = journal.diagnostic(slot);
       if (!saved?.attempted) return null;
-      const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot);
+      // Legacy journals predate the funding discriminator and could only be Gemini.
+      const funding = saved.funding ?? 'google_project';
+      const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
       scoped.throwIfAborted();
-      const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision;
+      const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision && funding === currentFunding;
       if (modelTestSettled(result)) {
         // This click reconciled the original attempt. Release only proven
         // settlement; a subsequent explicit click may run a new test.
         journal.finishDiagnostic(slot, saved.id);
-        return matches ? result : null;
+        if (!matches) throw new ModelTestRequestError('previous_selection');
+        return result;
       }
       if (!matches) throw new ModelTestRequestError('previous_selection');
       return result;
@@ -280,7 +287,7 @@ return {
       if (scoped.aborted) throw new OperationUnresolved();
       // Record before POST. Never resend after a timeout, close or ambiguous error.
       journal.markDiagnosticAttempt(preview);
-      const result = modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot);
+      const result = modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot, preview.operation_id, preview.funding);
       scoped.throwIfAborted();
       // A received, verified terminal result is settled, not an unresolved
       // attempt. Another explicit Test model click must test present access.
