@@ -60,7 +60,8 @@ if TYPE_CHECKING:
     from sigma.provider_router import SelectedProvider
     from sigma.provider_settings import PMTSlot, ProviderSettings
 
-_POLICY = "personal_native_one_call_v1"
+_LEGACY_POLICY = "personal_native_one_call_v1"
+_POLICY = "personal_native_one_call_v2"
 _STALE_TOMBSTONE = "personal_diagnostic_stale_preclaim_v1"
 
 
@@ -71,14 +72,22 @@ class NativeTest:
     intent: dict
 
 
-def _payload(model: str, effort: str) -> dict:
-    return {
+def _payload(model: str, effort: str, *, policy: str | None = None) -> dict:
+    # Keep the legacy wire reproducible for original receipt verification;
+    # new tests use the same explicit instructions field as ordinary ChatGPT chat.
+    policy = _POLICY if policy is None else policy
+    if policy not in (_LEGACY_POLICY, _POLICY):
+        raise ProjectError("Original Personal diagnostic policy unavailable.")
+    payload = {
         "model": model,
         "reasoning": {"effort": effort},
         "store": False,
         "stream": True,
         "input": [{"role": "user", "content": PROMPT}],
     }
+    if policy != _LEGACY_POLICY:
+        payload["instructions"] = PROMPT
+    return payload
 
 
 def _selection_record(selected: SelectedProvider) -> dict:
@@ -762,7 +771,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 binding = InferenceBinding(**intent["binding"])
                 prepared = prepare_openai(
                     binding,
-                    _payload(binding.model, binding.effort),
+                    _payload(binding.model, binding.effort, policy=intent["policy"]),
                     LIMITS,
                     native_allowance=True,
                 )
@@ -784,7 +793,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 if (
                     status != "response_not_verified"
                     or marker["result_receipt_sha"] != _result_digest(marker, encoded)
-                    or intent["policy"] != _POLICY
+                    or intent["policy"] not in (_LEGACY_POLICY, _POLICY)
                     or semantic_digest(intent) != operation.input_sha256
                     or marker["fingerprint"] != fingerprint
                     or binding.owner != browser.owner
