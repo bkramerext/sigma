@@ -520,3 +520,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-18/196 — ONE PR VISUAL AND DIAGNOSTIC ACCEPTANCE
 All operator visual follow-ups and diagnostic logging in ONE #1595 PR. Continue /195 two cleanups. Increase dialog desktop default height beyond current 460px so full rejection toast visible without scrolling, still clamp to viewport and keep fields internally scrollable; header/tabs/footer reachable. Add visible gap between Test model/action and toast, and adjacent inline action where relevant; both swap footer links bottom-right closer to edge (secondary currently flex-start), preserve swap semantics. Normal and short/narrow actual browser geometry/scroll assertions, no fixed overflow or new text. C owns backend logging/test isolated handoff; you own combined PR, integrate exact C blobs and run one consolidated CI round. Do not open a competing PR or activate native calls. Coordinate C directly on any safe frontend reason-code mapping if needed, no extra UI text.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-18/197 — FINAL CI AND REVIEW #1596
+Exact #1596 ea0c60f798123855b690f660f5b4c7383018c6d7 terminal 10/11 success; sole Browser verification group 4 job 155192784155, artifact 17233174664 fixture-05/output.log. Runner summary shows Chromium launched, other 5 fixture groups passed; failed sequence model availability/provider session/dual PMT/direct key/recovery. Read exact artifact log (not prior head), identify all actual failures, batch focused fixes and audit remaining fixture selectors/geometry before one successor. No blind rerun or scope changes. R reviews concurrently.
+POKE | G | NOW.
