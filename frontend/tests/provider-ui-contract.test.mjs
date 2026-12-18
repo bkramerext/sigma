@@ -541,3 +541,13 @@ test('native usage-limit rejection explains the failure without releasing the or
     assert.throws(() => nativePersonalStatusValue({...result, ...patch}, 'primary', nativeId));
   }
 });
+
+import { personalAuthorizationMessage } from '../src/provider-ui-contract.ts';
+test('ChatGPT sign-in reports policy and grant failures without exposing provider text', () => {
+  assert.match(personalAuthorizationMessage('failed', 'organization_policy_denied'), /organization.*External access/);
+  assert.match(personalAuthorizationMessage('failed', 'existing_grant'), /existing account authorization/);
+  assert.match(personalAuthorizationMessage('plan_not_permitted'), /permission.*not granted/);
+  assert.match(personalAuthorizationMessage('expired'), /expired/);
+  assert.match(personalAuthorizationMessage('timeout'), /Cancel the pending sign-in/);
+  assert.doesNotMatch(personalAuthorizationMessage('synthetic-secret', 'synthetic-secret'), /synthetic-secret/);
+});

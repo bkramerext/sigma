@@ -89,6 +89,7 @@ async def status(body: Attempt, request: Request, response: Response):
     return {
         "status": "authorizing" if attempt.status == "connecting" else attempt.status,
         "message": attempt.message,
+        **({"diagnostic_code": attempt.diagnostic_code} if attempt.diagnostic_code else {}),
     }
 
 
@@ -99,7 +100,7 @@ async def cancel(body: Cancellation, request: Request):
     identifier = body.attempt_id or body.pending_id
     assert identifier is not None
     verified = authority(request)
-    personal_staged_auth.owned_attempt(identifier, verified)
+    personal_staged_auth.owned_attempt(identifier, verified, allow_expired=True)
     chatgpt_auth.cancel(identifier, staged_generation=verified.generation)
     return {"cancelled": True}
 

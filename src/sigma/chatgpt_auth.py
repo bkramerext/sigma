@@ -193,6 +193,7 @@ class Attempt:
     redirect_uri: str = ""
     status: str = "connecting"
     message: str = "Complete sign-in in your browser."
+    diagnostic_code: str | None = None
     expires: float = field(default_factory=lambda: time.monotonic() + 300)
     server: asyncio.Server | None = None
     retry_client_id: str | None = None
@@ -242,8 +243,11 @@ def _cancel_attempt(attempt: Attempt) -> None:
     )
 
 
-def finish(attempt: Attempt, status: str, message: str) -> None:
+def finish(
+    attempt: Attempt, status: str, message: str, *, diagnostic_code: str | None = None
+) -> None:
     attempt.status, attempt.message = status, message
+    attempt.diagnostic_code = diagnostic_code
     if status != "account_selection":
         attempt.staged_record = None
     if attempt.sponsor:
@@ -425,6 +429,7 @@ async def callback(
     attempt: Attempt, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ) -> None:
     accepted = False
+    failure_code = "callback_invalid"
     try:
         async with asyncio.timeout(20):
             head = await reader.readuntil(b"\r\n\r\n")
@@ -449,8 +454,8 @@ async def callback(
                 or parsed.scheme
                 or headers.get("host") != urlsplit(attempt.redirect_uri).netloc
                 or headers.get("origin") not in (None, ISSUER)
-                or any(len(values) != 1 for values in query.values())
-                or not hmac.compare_digest(query.get("state", [""])[0], attempt.state)
+                or len(query.get("state", [])) != 1
+                or not hmac.compare_digest(query["state"][0], attempt.state)
                 or not attempt.state
                 or attempt.status != "connecting"
                 or attempt.consumed
@@ -461,11 +466,21 @@ async def callback(
             attempt.consumed = True
             attempt.task = asyncio.current_task()
             accepted = True
+            # A valid single-use state lets us report malformed callback parameters
+            # as a terminal failure without exchanging a code. Invalid or unrelated
+            # states must never cancel the legitimate pending authorization.
+            if any(len(values) != 1 for values in query.values()):
+                raise ValueError()
             if "error" in query:
                 finish(
                     attempt,
                     "declined",
                     "ChatGPT sign-in was declined. Retry sign-in or choose another billing mode.",
+                    diagnostic_code=(
+                        "organization_policy_denied"
+                        if query["error"] == ["3p_delegated_access_policy_denied"]
+                        else "provider_declined"
+                    ),
                 )
             else:
                 client_id = query.get("client_id", [attempt.client_id])[0]
@@ -484,6 +499,7 @@ async def callback(
                 store = attempt.store_directory or (
                     sponsor_directory() if attempt.sponsor else directory()
                 )
+                failure_code = "credential_state_changed"
                 async with transaction_at(store) as state:
                     previous = (
                         state["accounts"].get(attempt.account_id) if attempt.account_id else None
@@ -491,11 +507,15 @@ async def callback(
                     if attempt.staged_generation is not None:
                         from sigma.personal_staged_auth import personal_credential_baseline
 
-                        if attempt.staged_baseline != personal_credential_baseline(state) or any(
+                        if attempt.staged_baseline != personal_credential_baseline(state):
+                            raise ValueError("Staged authorization state changed")
+                        if any(
                             account["client_id"] == client_id
                             for account in state["accounts"].values()
                         ):
+                            failure_code = "existing_grant"
                             raise ValueError("Staged authorization requires an independent grant")
+                    failure_code = "code_exchange_failed"
                     result, raw = await http(
                         "POST",
                         EXPECTED_ENDPOINTS["token_endpoint"],
@@ -509,12 +529,15 @@ async def callback(
                         },
                     )
                     if result != 200:
+                        if raw.get("error") == "3p_delegated_access_policy_denied":
+                            failure_code = "organization_policy_denied"
                         if raw.get("error") == "invalid_grant":
                             attempt.retry_client_id = client_id
                         raise AuthFailure(
                             "failed",
                             "ChatGPT code exchange failed. Retry sign-in; existing credentials were retained.",
                         )
+                    failure_code = "token_validation_failed"
                     record = await validate_tokens(
                         raw, client_id, attempt.nonce, previous, state["ext_agent_host_id"]
                     )
@@ -558,6 +581,7 @@ async def callback(
                             or record["access_token"] == account.get("access_token")
                             for account in state["accounts"].values()
                         ):
+                            failure_code = "existing_grant"
                             raise ValueError("Staged authorization returned an existing grant")
                         if record["plan_authorized"]:
                             attempt.staged_record = record
@@ -614,13 +638,27 @@ async def callback(
                 attempt,
                 "failed",
                 "ChatGPT sign-in validation failed. Retry; existing accounts were retained.",
+                diagnostic_code=failure_code,
             )
     finally:
         # Never reflect code/state/token/provider error or log the request target.
-        body = b"Return to SIGMA to continue. You can close this sign-in tab."
+        # Only this authenticated callback's verified result may claim success.
+        if accepted and attempt.status in {"connected", "account_selection"}:
+            body = (
+                b"ChatGPT sign-in verified. Return to SIGMA to continue. "
+                b"You can close this sign-in tab."
+            )
+            response_line = b"HTTP/1.1 200 OK"
+        else:
+            body = (
+                b"ChatGPT sign-in did not complete. Return to SIGMA to review the status "
+                b"or cancel the sign-in and try again. You can close this sign-in tab."
+            )
+            response_line = b"HTTP/1.1 400 Bad Request"
         try:
             writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\nContent-Length: "
+                response_line
+                + b"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\nContent-Length: "
                 + str(len(body)).encode()
                 + b"\r\n\r\n"
                 + body

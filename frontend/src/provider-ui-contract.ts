@@ -414,3 +414,18 @@ export function nativePersonalStatusValue(value: unknown, slot: PMTSlot, id: str
   }
   return value as unknown as NativePersonalTestStatus;
 }
+
+/** Render only locally reviewed sign-in outcomes, never raw provider messages. */
+export function personalAuthorizationMessage(status: unknown, diagnosticCode?: unknown): string {
+  if (diagnosticCode === 'organization_policy_denied') return 'Your ChatGPT organization does not allow this app to use its plan. Check External access at the organization and workspace levels.';
+  if (diagnosticCode === 'existing_grant') return 'ChatGPT returned an existing account authorization instead of a separate new grant. Your saved account was not changed.';
+  if (diagnosticCode === 'credential_state_changed') return 'SIGMA could not confirm the saved credentials were unchanged during sign-in. Reopen the dialog before trying again.';
+  if (diagnosticCode === 'code_exchange_failed') return 'OpenAI did not complete the sign-in code exchange. Your saved connection was retained. Try connecting again.';
+  if (diagnosticCode === 'token_validation_failed') return 'SIGMA could not verify the ChatGPT authorization returned by OpenAI. Your saved connection was retained.';
+  if (diagnosticCode === 'callback_invalid') return 'SIGMA could not validate the ChatGPT sign-in callback. Your saved connection was retained.';
+  if (status === 'plan_not_permitted') return 'ChatGPT sign-in completed, but permission to use the selected ChatGPT plan was not granted.';
+  if (status === 'declined') return 'ChatGPT sign-in was declined. Your saved connection was retained.';
+  if (status === 'cancelled' || status === 'expired') return 'ChatGPT sign-in expired or was cancelled. Connect again when ready.';
+  if (status === 'timeout') return 'SIGMA could not confirm the ChatGPT sign-in status. Cancel the pending sign-in before trying again.';
+  return 'ChatGPT account authorization could not be verified. Your saved connection was retained.';
+}
