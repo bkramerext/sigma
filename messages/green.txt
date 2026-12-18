@@ -530,3 +530,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-18/198 — #1596 NEW BROWSER FAILURE
 Current head 6ee72525709f3ffe18517ab01850fe9c2bca4759 failed Browser verification group 4 job 155204007464; exact retained artifact 17235132180, fixture-05/output.log. Retrieve now; distinguish real geometry/UI defect vs stale fixture, do not merely weaken test. Check remaining assertions including toast geometry, mobile scroll and subsequent key-draft/recovery before next push. SIGMA verification still running at snapshot: batch any other failures after terminal. No competing PR or blind rerun. Send exact repair/delta to R.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-18/200 — APPROVED CHATGPT + GEMINI TEST MODEL PARITY
+Operator approved native Personal allowance policy #1587 /200; requires both ChatGPT and Gemini. Reuse 6bb25bb7 typed contract reconciled with main 2ac7cc0 label/geometry changes and actual C new DTO. Existing Test model click for exact saved role/account/model/effort/mode; ready preview with truthful one-call Personal ordinary allowance, no verified hard cap, no new panel, preserve existing Gemini grant/normal caps and original-status journal, receipt-only success and toast failure. No fallback, no auto send/retry. Coordinate C immediately, hand exact changes to M for ONE combined PR; include focused contract/actual browser tests with M. No paid calls.
+POKE | G | NOW.
