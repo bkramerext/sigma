@@ -17,13 +17,13 @@ from sigma import ai_store, cloud_auth, cloud_research
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_model_test import NativeModelTestExecuteBody
-from sigma.provider_registration import ProviderRegistration
-from sigma.provider_settings import ProviderSettings
 from sigma.provider_native_model_test import (
     execute_native_personal_offline,
     native_personal_preview,
     original_native_personal_status,
 )
+from sigma.provider_registration import ProviderRegistration
+from sigma.provider_settings import ProviderSettings
 
 
 class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
@@ -45,12 +45,14 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
             "id": "resp_fixture",
             "status": "completed",
             "model": "gpt-6.1-sol",
-            "output": [{
-                "type": "message",
-                "role": "assistant",
-                "status": "completed",
-                "content": [{"type": "output_text", "text": text, "annotations": []}],
-            }],
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}],
+                }
+            ],
             "usage": {
                 "input_tokens": 20,
                 "output_tokens": 600,
@@ -63,14 +65,13 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
             {"type": "response.completed", "sequence_number": 1, "response": raw},
         ]
         return httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"},
+            200,
+            headers={"Content-Type": "text/event-stream"},
             content="".join("data: " + json.dumps(event) + "\n\n" for event in events),
         )
 
     async def preview(self, slot):
-        return await native_personal_preview(
-            self.registration, self.browser, slot, str(uuid4())
-        )
+        return await native_personal_preview(self.registration, self.browser, slot, str(uuid4()))
 
     async def execute(self, preview, transport, **changes):
         arguments = {
@@ -81,7 +82,10 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
             **changes,
         }
         return await execute_native_personal_offline(
-            self.registration, self.browser, preview["slot"], preview["operation_id"],
+            self.registration,
+            self.browser,
+            preview["slot"],
+            preview["operation_id"],
             **arguments,
         )
 
@@ -153,12 +157,18 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
                     "FROM native_workspace_claims_v1 WHERE operation_id=?",
                     (preview["operation_id"],),
                 ).fetchone()
-                self.assertEqual(tuple(row)[:6], ("personal", "usage_reported", None, None, None, None))
-                self.assertEqual(json.loads(row["usage_json"]), ["usage_reported", 20, 600, None, 0])
-                self.assertIsNone(db.execute(
-                    "SELECT 1 FROM jobs WHERE idempotency_key=?",
-                    ("native:" + preview["operation_id"],),
-                ).fetchone())
+                self.assertEqual(
+                    tuple(row)[:6], ("personal", "usage_reported", None, None, None, None)
+                )
+                self.assertEqual(
+                    json.loads(row["usage_json"]), ["usage_reported", 20, 600, None, 0]
+                )
+                self.assertIsNone(
+                    db.execute(
+                        "SELECT 1 FROM jobs WHERE idempotency_key=?",
+                        ("native:" + preview["operation_id"],),
+                    ).fetchone()
+                )
         self.assertEqual(len(sends), 2)
 
     async def test_wrong_output_settles_but_is_not_success(self):
@@ -210,10 +220,12 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
                 "AND name='native_workspace_claims_v1'"
             ).fetchone()
             if table:
-                self.assertIsNone(db.execute(
-                    "SELECT 1 FROM native_workspace_claims_v1 WHERE operation_id=?",
-                    (preview["operation_id"],),
-                ).fetchone())
+                self.assertIsNone(
+                    db.execute(
+                        "SELECT 1 FROM native_workspace_claims_v1 WHERE operation_id=?",
+                        (preview["operation_id"],),
+                    ).fetchone()
+                )
 
     @staticmethod
     def _forbidden_transport(_request):
@@ -316,11 +328,16 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
             sends.append(request)
             # Even apparent OK text is insufficient without terminal receipt.
             events = [
-                {"type": "response.created", "sequence_number": 0, "response": {"id": "partial_fixture"}},
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": "partial_fixture"},
+                },
                 {"type": "response.output_text.delta", "sequence_number": 1, "delta": "OK"},
             ]
             return httpx.Response(
-                200, headers={"Content-Type": "text/event-stream"},
+                200,
+                headers={"Content-Type": "text/event-stream"},
                 content="".join("data: " + json.dumps(event) + "\n\n" for event in events),
             )
 

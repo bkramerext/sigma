@@ -83,6 +83,11 @@ def main():
                                     "call_limit": 1,
                                     "execution_available": True,
                                     "status": "ready",
+                                    "message": (
+                                        "No model request was sent. One explicitly requested call "
+                                        "uses ordinary Personal subscription allowance; upstream "
+                                        "output and dollar limits are not verified."
+                                    ),
                                 }
                             )
                             return
@@ -151,12 +156,37 @@ def main():
                                 "one_shot": False,
                                 "consented": True,
                             }
+                            if test_scenario in ("native_stale", "native_stale_settled"):
+                                # Another window changes the saved PMT before consent is
+                                # accepted. The backend rejects before making a claim.
+                                fixture.preferences[consent["slot"], PERSONAL] = (
+                                    catalog["selected_model_id"],
+                                    "low" if catalog["selected_thinking_id"] != "low" else "high",
+                                    int(catalog["revision"]) + 1,
+                                )
+                                fixture.revision += 1
+                                if test_scenario == "native_stale_settled":
+                                    original_results[operation_id] = {
+                                        "operation_id": operation_id,
+                                        "slot": consent["slot"],
+                                        "funding": "personal",
+                                        "budget_kind": "native_subscription_allowance",
+                                        "status": "not_dispatched",
+                                        "http_status": None,
+                                        "physical_receipt_verified": False,
+                                    }
+                                route.fulfill(status=409, json={"status": "execution_unavailable"})
+                                return
                             execute_ids.append(operation_id)
                             verified = test_scenario in ("native_success", "native_lost")
-                            status = "model_responded" if verified else (
-                                "response_not_verified"
-                                if test_scenario == "native_wrong"
-                                else "unknown"
+                            status = (
+                                "model_responded"
+                                if verified
+                                else (
+                                    "response_not_verified"
+                                    if test_scenario == "native_wrong"
+                                    else "unknown"
+                                )
                             )
                             result = {
                                 "operation_id": operation_id,
@@ -652,6 +682,74 @@ def main():
             assert api_requests[-1][1].endswith("/status/" + original)
             assert len(set(execute_ids)) == 4
             assert_unchanged(start, fixture.readback())
+            assert not fixture.mutations and not fixture.errors and not escaped
+
+            # A real closed no-dispatch original releases the journal only
+            # after readback. Reconciliation cannot send, and a subsequent
+            # explicit click on the new PMT must use a fresh UUID.
+            ready_slot(secondary, start.secondary)
+            test_scenario = "native_stale_settled"
+            test_model.click()
+            expect(toast).to_contain_text("outcome is unknown")
+            settled_id = test_ids[-1]
+            assert original_results[settled_id]["status"] == "not_dispatched"
+            assert settled_id not in execute_ids
+            changed = fixture.readback()
+            assert changed.secondary.thinking_id == "low"
+            close_dialog()
+            page.reload()
+            open_dialog()
+            ready_slot(secondary, changed.secondary)
+            before_reconcile = len(api_requests)
+            preview_count = len(test_ids)
+            test_model.click()
+            expect(toast).to_contain_text("original test belongs to different saved model settings")
+            assert len(test_ids) == preview_count and len(execute_ids) == 4
+            assert api_requests[-1][0:2] == (
+                "GET",
+                "/api/ai/providers/model-test/status/" + settled_id,
+            )
+            assert not any(
+                path.endswith("/model-test/execute")
+                for _, path, _ in api_requests[before_reconcile:]
+            )
+            test_scenario = "native_success"
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(execute_ids) == 5 and execute_ids[-1] != settled_id
+            assert len(test_ids) == preview_count + 1
+            assert_unchanged(changed, fixture.readback())
+
+            # A preclaim 409 followed by missing original status is not
+            # authoritative settlement. Even after the saved PMT changes,
+            # never resend or silently replace the attempted UUID.
+            ready_slot(secondary, changed.secondary)
+            test_scenario = "native_stale"
+            test_model.click()
+            expect(toast).to_contain_text("outcome is unknown")
+            stale_id = test_ids[-1]
+            assert stale_id not in original_results and stale_id not in execute_ids
+            changed = fixture.readback()
+            assert changed.secondary.thinking_id == "high"
+            request_count = len(api_requests)
+            preview_count = len(test_ids)
+            close_dialog()
+            page.reload()
+            open_dialog()
+            ready_slot(secondary, changed.secondary)
+            test_scenario = "native_success"
+            test_model.click()
+            expect(toast).to_contain_text("original model test outcome is unknown or unavailable")
+            assert len(test_ids) == preview_count
+            assert len(execute_ids) == 5
+            assert api_requests[-1][0:2] == (
+                "GET",
+                "/api/ai/providers/model-test/status/" + stale_id,
+            )
+            assert not any(
+                path.endswith("/model-test/execute") for _, path, _ in api_requests[request_count:]
+            )
+            assert_unchanged(changed, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)

@@ -469,7 +469,9 @@ async def _diagnostic_selection_and_budget(
     selected: SelectedProvider | None = None,
 ) -> tuple[SelectedProvider, ExecutionBudget]:
     if selected is None:
-        selected = await _logged_explicit_selection(registration, browser, slot, operation_id, stage)
+        selected = await _logged_explicit_selection(
+            registration, browser, slot, operation_id, stage
+        )
     try:
         budget = model_test_budget(selected)
     except ProjectError as exc:
@@ -505,7 +507,11 @@ async def model_test_preview(
             )
         except (ProjectError, ValueError) as exc:
             _test_event(
-                "preview", "native_allowance_unavailable", operation_id, selected=selected, error=exc
+                "preview",
+                "native_allowance_unavailable",
+                operation_id,
+                selected=selected,
+                error=exc,
             )
             raise
         _test_event(
@@ -1639,7 +1645,8 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             raw = await request.json()
             body = (
                 NativeModelTestExecuteBody.model_validate(raw)
-                if isinstance(raw, dict) and raw.get("budget_kind") == "native_subscription_allowance"
+                if isinstance(raw, dict)
+                and raw.get("budget_kind") == "native_subscription_allowance"
                 else ModelTestExecuteBody.model_validate(raw)
             )
         except ValueError as exc:

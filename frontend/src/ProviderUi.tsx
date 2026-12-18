@@ -114,6 +114,8 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
         await transport.cancelGemini(previous.id, previous.kind);
         attempt.current = null;
       }
+      // End native modality before the parent restores focus to its pill.
+      dialog.current?.close();
       onClose();
     } catch { setError('Could not cancel the Gemini authorization. Retry Cancel.'); }
     finally { cancelling.current = false; setBusy(false); }

@@ -1,5 +1,6 @@
 """Signed-in saved-PMT model-test route regression, isolated upstream fixtures."""
 
+import asyncio
 import hashlib
 import json
 import time
@@ -18,14 +19,19 @@ from sigma import (
     cloud_personal,
     cloud_research,
     cloud_workspaces,
+    login_sessions,
     openai_connection,
 )
 from sigma.inference_adapter import dispatch_openai
+from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_model_test import _explicit_selection
+from sigma.provider_native_claims import _schema as native_schema
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ProviderRegistration
 from sigma.provider_settings import PMTSlot, ProviderSettings
+from sigma.provider_workspace_operations import WorkspaceOperation, _require_no_native_claim
+from sigma.provider_workspace_operations import _schema as registered_schema
 
 
 class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
@@ -178,9 +184,20 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         return {
             key: preview[key]
             for key in (
-                "operation_id", "slot", "model", "effort", "mode", "transport", "funding",
-                "budget_kind", "region", "selection_revision", "preference_revision",
-                "budget_commitment", "scope_commitment", "one_shot",
+                "operation_id",
+                "slot",
+                "model",
+                "effort",
+                "mode",
+                "transport",
+                "funding",
+                "budget_kind",
+                "region",
+                "selection_revision",
+                "preference_revision",
+                "budget_commitment",
+                "scope_commitment",
+                "one_shot",
             )
         } | {"consented": True}
 
@@ -239,9 +256,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         vertex.start()
 
     async def original(self, client, body):
-        response = await client.get(
-            "/api/ai/providers/model-test/status/" + body["operation_id"]
-        )
+        response = await client.get("/api/ai/providers/model-test/status/" + body["operation_id"])
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
         self.assertEqual(result["operation_id"], body["operation_id"])
@@ -270,6 +285,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             return self.native_response()
 
         self.native_transport(respond)
+        last_body = last_result = None
         with self.assertLogs("sigma.lifecycle.model_test", level="INFO") as captured:
             for count, slot in enumerate(("primary", "secondary"), 1):
                 body = await self.preview_native(client, slot)
@@ -278,7 +294,9 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(invalid.status_code, 409, invalid.text)
                 self.assertEqual(len(sends), count - 1)
-                missing = await client.get(prefix + "/status/" + body["operation_id"])
+                operation_id = body["operation_id"]
+                assert isinstance(operation_id, str)
+                missing = await client.get(prefix + "/status/" + operation_id)
                 self.assertEqual(missing.status_code, 404)
                 executed = await client.post(prefix + "/execute", json=body)
                 self.assertEqual(executed.status_code, 200, executed.text)
@@ -299,6 +317,8 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         tuple(row), ("personal", "usage_reported", None, None, None, None)
                     )
+                last_body, last_result = body, result
+            assert last_body is not None and last_result is not None
             await self.select_saved(client, "secondary", self.connection)
             sponsored_operation = str(uuid4())
             denied = await client.post(
@@ -308,7 +328,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.status_code, 404)
             # Previously settled Personal receipt remains bound to its original
             # slot and payer, regardless of current saved provider.
-            self.assertEqual(await self.original(client, body), result)
+            self.assertEqual(await self.original(client, last_body), last_result)
             malformed = await client.post(
                 prefix + "/preview",
                 params={"slot": "fixture-secret-slot", "operation_id": "fixture-secret-id"},
@@ -336,8 +356,8 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             "fixture-secret-slot",
             "fixture-secret-id",
             "a" * 64,
-            body["scope_commitment"],
-            body["budget_commitment"],
+            last_body["scope_commitment"],
+            last_body["budget_commitment"],
         ):
             self.assertNotIn(forbidden, logs)
 
@@ -369,18 +389,208 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.original(client, body), result)
             self.assertEqual(len(sends), count)
 
-    async def test_registered_native_stale_consent_has_no_claim(self):
+    async def test_registered_native_stale_consent_settles_original_without_send(self):
         client, personal_id = await self.prepare_saved_slots()
         await self.select_saved(client, "primary", personal_id)
         prefix = "/api/ai/providers/model-test"
         body = await self.preview_native(client, "primary")
+        operation_id = body["operation_id"]
+        assert isinstance(operation_id, str)
+        sends = []
 
-        def forbid(_request):
-            raise AssertionError("Stale consent reached physical transport")
+        def respond(request):
+            sends.append(request)
+            return self.native_response()
 
-        self.native_transport(forbid)
+        self.native_transport(respond)
         await self.select_saved(client, "primary", self.connection)
         rejected = await client.post(prefix + "/execute", json=body)
         self.assertEqual(rejected.status_code, 409, rejected.text)
-        original = await client.get(prefix + "/status/" + body["operation_id"])
-        self.assertEqual(original.status_code, 404)
+        original = await self.original(client, body)
+        self.assertEqual(original["status"], "not_dispatched")
+        self.assertIs(original["physical_receipt_verified"], False)
+        self.assertIsNone(original["http_status"])
+        self.assertEqual(sends, [])
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        with cloud_research._transaction() as db:
+            marker = db.execute(
+                "SELECT * FROM native_workspace_claims_v1 WHERE operation_id=?", (operation_id,)
+            ).fetchone()
+            self.assertEqual(marker["owner"], self.owner)
+            self.assertEqual(marker["workspace_id"], workspace.workspace_id)
+            self.assertTrue(
+                all(
+                    marker[key] is None
+                    for key in (
+                        "job_id",
+                        "call_id",
+                        "reserved_units",
+                        "reserved_tokens",
+                        "result_text",
+                    )
+                )
+            )
+            with self.assertRaises(ProjectError):
+                _require_no_native_claim(
+                    db,
+                    WorkspaceOperation(
+                        workspace.workspace_id, "test_model", operation_id, "primary", "0" * 64
+                    ),
+                )
+        # A genuine later preview using the *same* UUID still cannot dispatch.
+        await self.select_saved(client, "primary", personal_id)
+        fresh = await self.preview_native(client, "primary")
+        stale_preview = await client.post(
+            prefix + "/preview", params={"slot": "primary", "operation_id": operation_id}
+        )
+        self.assertEqual(stale_preview.status_code, 200, stale_preview.text)
+        reused = {key: stale_preview.json()[key] for key in fresh if key != "consented"}
+        reused["consented"] = True
+        await client.post(prefix + "/execute", json=reused)
+        self.assertEqual(await self.original(client, body), original)
+        self.assertEqual(sends, [])
+        # A different, explicit operation can proceed on the current PMT.
+        executed = await client.post(prefix + "/execute", json=fresh)
+        self.assertEqual(executed.status_code, 200, executed.text)
+        self.assertEqual((await self.original(client, fresh))["status"], "model_responded")
+        self.assertEqual(len(sends), 1)
+
+        other_raw = uuid4().hex
+        other_owner, other_email = "other-owner", "other@example.invalid"
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES ('email',?,'member',1,?)",
+                (other_email, cloud_auth._now()),
+            )
+            login_sessions.issue(
+                db, other_raw, other_owner, other_email, cloud_auth._now(), persistent=True
+            )
+        # A signed-in other owner must never see this receipt.
+        other_principal = cloud_auth.resolve_session(other_raw)
+        assert other_principal is not None
+        other_workspace = cloud_workspaces.Workspace(
+            "other-workspace", "other-hash", workspace.path, other_email, other_owner
+        )
+        token = cloud_workspaces.bind_workspace(other_workspace)
+        try:
+            with (
+                patch.object(cloud_auth, "_raw_session", return_value=other_raw),
+                patch.object(cloud_auth, "current_principal", return_value=other_principal),
+            ):
+                denied = await client.get(prefix + "/status/" + operation_id)
+                self.assertEqual(denied.status_code, 404, denied.text)
+                # Even an unexpected same-ID workspace mapping must not
+                # reveal another owner's original receipt.
+                alias = cloud_workspaces.Workspace(
+                    workspace.workspace_id, "other-hash", workspace.path, other_email, other_owner
+                )
+                alias_token = cloud_workspaces.bind_workspace(alias)
+                try:
+                    denied = await client.get(prefix + "/status/" + operation_id)
+                    self.assertEqual(denied.status_code, 404, denied.text)
+                finally:
+                    cloud_workspaces.reset(alias_token)
+        finally:
+            cloud_workspaces.reset(token)
+
+    async def test_stale_preference_revision_settles_without_selection_change(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "secondary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        body = await self.preview_native(client, "secondary")
+        saved = self.store.selection(self.owner, slot="secondary")
+        changed = await client.put(
+            f"/api/ai/providers/{personal_id}/preferences",
+            json={
+                "operation_id": str(uuid4()),
+                "expected_revision": body["preference_revision"],
+                "model_id": "gpt-6.1-sol",
+                "thinking_id": "high",
+                "slot": "secondary",
+            },
+        )
+        self.assertEqual(changed.json()["status"], "applied", changed.text)
+        self.assertEqual(
+            self.store.selection(self.owner, slot="secondary").revision, saved.revision
+        )
+        self.native_transport(lambda _request: self.fail("Stale preference reached transport"))
+        rejected = await client.post(prefix + "/execute", json=body)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual((await self.original(client, body))["status"], "not_dispatched")
+
+    async def test_stale_rejection_cannot_replace_concurrent_original_claim(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        body = await self.preview_native(client, "primary")
+        entered, release = asyncio.Event(), asyncio.Event()
+        sends = []
+
+        async def respond(request):
+            sends.append(request)
+            entered.set()
+            await release.wait()
+            return self.native_response()
+
+        self.native_transport(respond)
+        winner = asyncio.create_task(client.post(prefix + "/execute", json=body))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            # Real saved mutation while the original's physical mock is held.
+            await self.select_saved(client, "primary", self.connection)
+            rejected = await client.post(prefix + "/execute", json=body)
+            self.assertEqual(rejected.status_code, 409, rejected.text)
+            original = await self.original(client, body)
+            self.assertEqual(original["status"], "unknown")
+            self.assertIs(original["physical_receipt_verified"], False)
+        finally:
+            release.set()
+            accepted = await winner
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual((await self.original(client, body))["status"], "model_responded")
+        self.assertEqual(len(sends), 1)
+
+    async def test_stale_rejection_does_not_overwrite_registered_collision(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        prefix = "/api/ai/providers/model-test"
+        body = await self.preview_native(client, "primary")
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        # An existing registered reservation is opaque to the native writer:
+        # any matching durable UUID must block creation of a tombstone.
+        with cloud_research._transaction() as db:
+            registered_schema(db)
+            native_schema(db)
+            db.execute(
+                "INSERT INTO admitted_workspace_operations_v1("
+                "workspace_id,operation_id,owner,job_id,attempt_id,marker,call_limit,"
+                "token_limit,cost_scope,cost_limit_units) VALUES(?,?,?,?,?,?,1,1,'metered',1)",
+                (
+                    workspace.workspace_id,
+                    body["operation_id"],
+                    self.owner,
+                    str(uuid4()),
+                    str(uuid4()),
+                    "{}",
+                ),
+            )
+        self.native_transport(lambda _request: self.fail("Stale consent reached transport"))
+        await self.select_saved(client, "primary", self.connection)
+        rejected = await client.post(prefix + "/execute", json=body)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        with cloud_research._transaction() as db:
+            self.assertIsNone(
+                db.execute(
+                    "SELECT 1 FROM native_workspace_claims_v1 WHERE operation_id=?",
+                    (body["operation_id"],),
+                ).fetchone()
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT marker FROM admitted_workspace_operations_v1 WHERE operation_id=?",
+                    (body["operation_id"],),
+                ).fetchone()[0],
+                "{}",
+            )

@@ -821,7 +821,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(primary_data["slot"], "primary")
             self.assertEqual(primary_data["effort"], "medium")
             self.assertIs(primary_data["one_shot"], False)
-            self.assertIs(primary_data["execution_available"], True)
+            self.assertIs(primary_data["execution_available"], False)
+            self.assertEqual(primary_data["status"], "dispatch_disabled")
             self.assertEqual(primary_data["maximum_test_liability_usd"], "0.01")
             primary_body = execute_body(primary_data)
             primary_sends = []

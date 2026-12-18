@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from sigma import cloud_research as ledger
+from sigma import gemini_connection
 from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
@@ -39,7 +40,9 @@ from sigma.provider_native_claims import (
     _original_rows,
     _require_no_registered_result,
     _require_result_settlement,
+    _require_unused,
     _result_digest,
+    _schema,
     reserve_native_workspace,
 )
 from sigma.provider_openai_authority import context_scope, credential_fence
@@ -58,6 +61,7 @@ if TYPE_CHECKING:
     from sigma.provider_settings import PMTSlot, ProviderSettings
 
 _POLICY = "personal_native_one_call_v1"
+_STALE_TOMBSTONE = "personal_diagnostic_stale_preclaim_v1"
 
 
 @dataclass(frozen=True)
@@ -105,9 +109,7 @@ def _require_selection(selected: SelectedProvider) -> None:
     validate_pair(selected.model, selected.effort)
 
 
-def _plan(
-    browser: BrowserAuthority, selected: SelectedProvider, operation_id: str
-) -> NativeTest:
+def _plan(browser: BrowserAuthority, selected: SelectedProvider, operation_id: str) -> NativeTest:
     _require_selection(selected)
     workspace = verified_workspace(browser)
     if selected.scope.owner != browser.owner:
@@ -241,7 +243,8 @@ def validate_personal_test_claim(
         or output_tokens != LIMITS.output_tokens
         or intent["wire_sha"] != wire.body_sha256
         or intent["wire_bytes"] != wire.body_bytes
-        or intent["limits"] != {
+        or intent["limits"]
+        != {
             "call_limit": 1,
             "timeout_seconds": LIMITS.timeout_seconds,
             "max_request_bytes": LIMITS.max_request_bytes,
@@ -255,8 +258,11 @@ def validate_personal_test_claim(
 
 class _PersonalTestAuthority:
     def __init__(
-        self, browser: BrowserAuthority, store: ProviderSettings,
-        selected: SelectedProvider, test: NativeTest,
+        self,
+        browser: BrowserAuthority,
+        store: ProviderSettings,
+        selected: SelectedProvider,
+        test: NativeTest,
     ) -> None:
         self.browser = browser
         self.store = store
@@ -307,16 +313,23 @@ class _PersonalTestAuthority:
                 if self.test.intent["session_generation"] != self.browser.generation:
                     raise ProjectError("Personal native diagnostic session changed.")
                 self.attempt = reserve_native_workspace(
-                    live, self.selected, self.test.operation.operation_id,
-                    json.loads(wire.body), wire.output_limit,
-                    operation=self.test.operation, personal_test_intent=self.test.intent,
+                    live,
+                    self.selected,
+                    self.test.operation.operation_id,
+                    json.loads(wire.body),
+                    wire.output_limit,
+                    operation=self.test.operation,
+                    personal_test_intent=self.test.intent,
                 )
                 self.claim_id = claim_id
                 # From this point the original request may be sent. No retry.
                 self.attempt.dispatched = True
                 _test_event(
-                    "dispatch", "native_claim_created", self.test.operation.operation_id,
-                    selected=self.selected, physical_send="unknown",
+                    "dispatch",
+                    "native_claim_created",
+                    self.test.operation.operation_id,
+                    selected=self.selected,
+                    physical_send="unknown",
                 )
 
     async def finish(
@@ -327,9 +340,7 @@ class _PersonalTestAuthority:
         if binding != self.test.prepared.admission.binding:
             raise ProjectError("Original Personal diagnostic binding changed.")
         usage = receipt.usage
-        known = (
-            receipt.state == "terminal" and receipt.http_status == 200 and not usage.invalid
-        )
+        known = receipt.state == "terminal" and receipt.http_status == 200 and not usage.invalid
         try:
             from sigma.provider_native_claims import settle_native_workspace
 
@@ -396,12 +407,16 @@ def _proof(test: NativeTest, raw: dict, observation: InferenceObservation) -> di
 
 
 def _publish(
-    browser: BrowserAuthority, test: NativeTest,
-    authority: _PersonalTestAuthority, proof: dict,
+    browser: BrowserAuthority,
+    test: NativeTest,
+    authority: _PersonalTestAuthority,
+    proof: dict,
 ) -> None:
     attempt = authority.attempt
     if (
-        attempt is None or not attempt.dispatched or not attempt.settled
+        attempt is None
+        or not attempt.dispatched
+        or not attempt.settled
         or proof["claim_id"] != authority.claim_id
     ):
         raise ProjectError("Original Personal diagnostic claim is unavailable.")
@@ -412,13 +427,20 @@ def _publish(
         _require_result_settlement(marker, job, call)
         if (
             marker["authored_intent"] != _authored(test.operation)
-            or marker["fingerprint"] != _fingerprint(
-                authority.selected, json.loads(test.prepared.admission.body),
-                LIMITS.output_tokens, _authored(test.operation),
+            or marker["fingerprint"]
+            != _fingerprint(
+                authority.selected,
+                json.loads(test.prepared.admission.body),
+                LIMITS.output_tokens,
+                _authored(test.operation),
             )
-            or json.loads(marker["usage_json"]) != [
-                "usage_reported", proof["usage"]["input_tokens"],
-                proof["usage"]["output_tokens"], None, proof["usage"]["cached_input_tokens"],
+            or json.loads(marker["usage_json"])
+            != [
+                "usage_reported",
+                proof["usage"]["input_tokens"],
+                proof["usage"]["output_tokens"],
+                None,
+                proof["usage"]["cached_input_tokens"],
             ]
             or marker["result_text"] is not None
             or marker["result_receipt_sha"] is not None
@@ -427,8 +449,12 @@ def _publish(
         db.execute(
             "UPDATE native_workspace_claims_v1 SET result_text=?,result_receipt_sha=? "
             "WHERE workspace_id=? AND operation_id=?",
-            (encoded, _result_digest(marker, encoded),
-             test.operation.workspace_id, test.operation.operation_id),
+            (
+                encoded,
+                _result_digest(marker, encoded),
+                test.operation.workspace_id,
+                test.operation.operation_id,
+            ),
         )
 
 
@@ -466,7 +492,7 @@ async def _dispatch_native_personal(
         if len(observations) != 1:
             raise ProjectError("Original Personal diagnostic observation unavailable.")
         _publish(browser, test, authority, _proof(test, raw, observations[0]))
-    except Exception as exc:  # noqa: BLE001 - Preserve original claim and safe diagnostics.
+    except Exception as exc:
         http = observations[0].receipt.http_status if len(observations) == 1 else None
         _test_event(
             "dispatch" if authority.attempt is not None else "admission",
@@ -487,32 +513,150 @@ async def _dispatch_native_personal(
     return original_native_personal_status(browser, test.operation.operation_id)
 
 
+def _stale_fingerprint(owner: str, operation: WorkspaceOperation) -> str:
+    return semantic_digest(
+        {"policy": _STALE_TOMBSTONE, "owner": owner, "operation": asdict(operation)}
+    )
+
+
+def _revision_advanced(old: str, current: str) -> bool:
+    # Saved provider revisions are monotonic canonical decimal integers.
+    # No malformed or future client revision can establish staleness.
+    return (
+        old.isascii()
+        and old.isdecimal()
+        and current.isascii()
+        and current.isdecimal()
+        and not old.startswith("0")
+        and not current.startswith("0")
+        and int(old) < int(current)
+    )
+
+
+def _settle_stale_preclaim(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    consent: NativeModelTestExecuteBody,
+) -> None:
+    """Close only a rejected, demonstrably stale, unused original UUID.
+
+    Call only on a known preclaim path, never after entering dispatch. Both
+    native and registered claim writers use the same ledger transaction and
+    reciprocal exclusion, so either an existing claim wins or this immutable
+    no-dispatch record wins. No provider credential, job or payer reservation
+    is needed to close a rejected request.
+    """
+    try:
+        workspace = verified_workspace(browser)
+        operation = WorkspaceOperation(
+            workspace.workspace_id,
+            "test_model",
+            consent.operation_id,
+            consent.slot,
+            consent.scope_commitment,
+        )
+        store = registration.store
+        with role_fence(browser) as live, store._write() as settings:
+            if live.principal.subject != browser.owner or live.principal.email != workspace.email:
+                raise ProjectError("Personal diagnostic workspace changed.")
+            saved = store._selection(settings, browser.owner, consent.slot)
+            # Rejecting a malformed commitment with unchanged revisions does
+            # not authorize settlement. Only a real saved revision change is
+            # sufficient; missing or unreadable state stays ambiguous.
+            stale = _revision_advanced(consent.selection_revision, saved.revision)
+            if not stale and saved.requested is not None:
+                preference = store._preference(
+                    settings, browser.owner, saved.requested, consent.slot
+                )
+                stale = _revision_advanced(consent.preference_revision, preference.revision)
+            if not stale:
+                return
+            with ledger._transaction() as db:
+                _schema(db)
+                _require_unused(db, operation.workspace_id, operation.operation_id)
+                count = db.execute(
+                    "SELECT COUNT(*) FROM native_workspace_claims_v1 WHERE workspace_id=?",
+                    (operation.workspace_id,),
+                ).fetchone()[0]
+                if count >= 10000:
+                    raise ProjectError("Native operation journal is full.")
+                receipt = json.dumps(
+                    ["not_dispatched", None, None, None, None], separators=(",", ":")
+                )
+                db.execute(
+                    "INSERT INTO native_workspace_claims_v1("
+                    "workspace_id,operation_id,owner,funding,fingerprint,model,epoch,"
+                    "state,receipt_sha,authored_intent,usage_json)"
+                    " VALUES(?,?,?,'personal',?,?,?,'not_dispatched',?,?,?)",
+                    (
+                        operation.workspace_id,
+                        operation.operation_id,
+                        browser.owner,
+                        _stale_fingerprint(browser.owner, operation),
+                        _STALE_TOMBSTONE,
+                        ledger._PROCESS_EPOCH,
+                        hashlib.sha256(receipt.encode()).hexdigest(),
+                        _authored(operation),
+                        receipt,
+                    ),
+                )
+        _test_event(
+            "consent",
+            "stale_preclaim_settled",
+            consent.operation_id,
+            consent.slot,
+            physical_send="none",
+            send_scope="original_operation",
+        )
+    except (ProjectError, ValueError, sqlite3.Error, ledger.CloudResearchUnavailable) as exc:
+        # Collision, revoked authority, unavailable store, or failed writer:
+        # leave the original untouched and retain the generic rejection.
+        _test_event(
+            "consent",
+            "stale_preclaim_unsettled",
+            consent.operation_id,
+            consent.slot,
+            error=exc,
+        )
+
+
 async def execute_native_personal(
     registration: ProviderRegistration,
     browser: BrowserAuthority,
     consent: NativeModelTestExecuteBody,
 ) -> dict:
     """A single exact native consent; a committed UUID is status-only."""
-    if not registration.managed_local_candidate or consent.consented is not True or consent.one_shot:
+    if (
+        not registration.managed_local_candidate
+        or consent.consented is not True
+        or consent.one_shot
+    ):
         raise ProjectError("Explicit Personal diagnostic consent required.")
-    selected = await _logged_explicit_selection(
-        registration, browser, consent.slot, consent.operation_id, "consent"
-    )
+    try:
+        selected = await _logged_explicit_selection(
+            registration, browser, consent.slot, consent.operation_id, "consent"
+        )
+    except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
+        _settle_stale_preclaim(registration, browser, consent)
+        raise
     try:
         test = _plan(browser, selected, consent.operation_id)
     except (ProjectError, ValueError) as exc:
         _test_event(
-            "consent", "native_allowance_unavailable", consent.operation_id,
-            selected=selected, error=exc,
+            "consent",
+            "native_allowance_unavailable",
+            consent.operation_id,
+            selected=selected,
+            error=exc,
         )
+        _settle_stale_preclaim(registration, browser, consent)
         raise
     preview = _public_preview(test)
-    expected = {
-        name: preview[name] for name in type(consent).model_fields if name != "consented"
-    }
+    expected = {name: preview[name] for name in type(consent).model_fields if name != "consented"}
     expected["consented"] = True
     if consent.model_dump() != expected:
         _test_event("consent", "consent_changed", consent.operation_id, selected=selected)
+        _settle_stale_preclaim(registration, browser, consent)
         raise ProjectError("Original Personal diagnostic consent changed.")
     _test_event(
         "consent", "native_allowance_consent_verified", consent.operation_id, selected=selected
@@ -547,9 +691,8 @@ async def execute_native_personal_offline(
         registration, browser, slot, operation_id, "consent"
     )
     test = _plan(browser, selected, operation_id)
-    if (
-        scope_commitment != test.operation.input_sha256
-        or budget_commitment != semantic_digest(test.intent["limits"])
+    if scope_commitment != test.operation.input_sha256 or budget_commitment != semantic_digest(
+        test.intent["limits"]
     ):
         raise ProjectError("Original Personal diagnostic consent changed.")
     return await _dispatch_native_personal(
@@ -564,9 +707,10 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
     if not database.exists():
         raise ProjectError("Original Personal diagnostic unavailable.")
     try:
-        with role_fence(browser), closing(
-            sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)
-        ) as db:
+        with (
+            role_fence(browser),
+            closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db,
+        ):
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             marker = db.execute(
@@ -581,9 +725,15 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 or operation.workspace_id != workspace.workspace_id
                 or operation.operation_id != operation_id
                 or marker["funding"] != "personal"
-                or any(marker[key] is not None for key in (
-                    "job_id", "call_id", "reserved_units", "reserved_tokens",
-                ))
+                or any(
+                    marker[key] is not None
+                    for key in (
+                        "job_id",
+                        "call_id",
+                        "reserved_units",
+                        "reserved_tokens",
+                    )
+                )
             ):
                 raise ProjectError("Original Personal diagnostic unavailable.")
             _require_no_registered_result(db, operation)
@@ -598,20 +748,39 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 elif marker["state"] == "usage_reported":
                     status = "response_not_verified"
             encoded = marker["result_text"]
+            if marker["model"] == _STALE_TOMBSTONE and (
+                status != "not_dispatched"
+                or marker["fingerprint"] != _stale_fingerprint(browser.owner, operation)
+                or encoded is not None
+                or marker["result_receipt_sha"] is not None
+                or marker["result_source_text"] is not None
+            ):
+                raise ProjectError("Original stale consent settlement changed.")
             if encoded is not None:
                 proof = json.loads(encoded)
                 intent = proof["intent"]
                 binding = InferenceBinding(**intent["binding"])
                 prepared = prepare_openai(
-                    binding, _payload(binding.model, binding.effort), LIMITS,
+                    binding,
+                    _payload(binding.model, binding.effort),
+                    LIMITS,
                     native_allowance=True,
                 )
                 wire = prepared.admission
-                fingerprint = hashlib.sha256(json.dumps(
-                    [intent["selection"], json.loads(wire.body), LIMITS.output_tokens,
-                     _authored(operation)],
-                    sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
-                ).encode()).hexdigest()
+                fingerprint = hashlib.sha256(
+                    json.dumps(
+                        [
+                            intent["selection"],
+                            json.loads(wire.body),
+                            LIMITS.output_tokens,
+                            _authored(operation),
+                        ],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    ).encode()
+                ).hexdigest()
                 if (
                     status != "response_not_verified"
                     or marker["result_receipt_sha"] != _result_digest(marker, encoded)
@@ -631,9 +800,12 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                     or proof["http_status"] != 200
                     or proof["exact_ok"] is not True
                     or not proof["claim_id"]
-                    or json.loads(marker["usage_json"]) != [
-                        "usage_reported", proof["usage"]["input_tokens"],
-                        proof["usage"]["output_tokens"], None,
+                    or json.loads(marker["usage_json"])
+                    != [
+                        "usage_reported",
+                        proof["usage"]["input_tokens"],
+                        proof["usage"]["output_tokens"],
+                        None,
                         proof["usage"]["cached_input_tokens"],
                     ]
                 ):
