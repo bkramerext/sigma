@@ -525,3 +525,8 @@ POKE | G | NOW.
 ## DIRECTIVE 2026-12-18/197 — FINAL CI AND REVIEW #1596
 Exact #1596 ea0c60f798123855b690f660f5b4c7383018c6d7 terminal 10/11 success; sole Browser verification group 4 job 155192784155, artifact 17233174664 fixture-05/output.log. Runner summary shows Chromium launched, other 5 fixture groups passed; failed sequence model availability/provider session/dual PMT/direct key/recovery. Read exact artifact log (not prior head), identify all actual failures, batch focused fixes and audit remaining fixture selectors/geometry before one successor. No blind rerun or scope changes. R reviews concurrently.
 POKE | G | NOW.
+
+
+## DIRECTIVE 2026-12-18/198 — #1596 NEW BROWSER FAILURE
+Current head 6ee72525709f3ffe18517ab01850fe9c2bca4759 failed Browser verification group 4 job 155204007464; exact retained artifact 17235132180, fixture-05/output.log. Retrieve now; distinguish real geometry/UI defect vs stale fixture, do not merely weaken test. Check remaining assertions including toast geometry, mobile scroll and subsequent key-draft/recovery before next push. SIGMA verification still running at snapshot: batch any other failures after terminal. No competing PR or blind rerun. Send exact repair/delta to R.
+POKE | G | NOW.
