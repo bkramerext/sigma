@@ -592,7 +592,7 @@ with sync_playwright() as playwright:
     bounds = startup_dialog.bounding_box()
     # Approved fixed-height centered dialog; the provider row contains
     # the label, compact selector and account action.
-    assert bounds and abs(bounds["height"] - 460) < 5, bounds
+    assert bounds and abs(bounds["height"] - 580) < 5, bounds
     assert abs(bounds["width"] - 610) < 5, bounds
     # html reserves a stable scrollbar gutter. Chromium's clientWidth
     # can still include it, while fixed-position elements exclude it.
@@ -1604,7 +1604,7 @@ with sync_playwright() as playwright:
     old_confirm = count("gemini/confirm")
     field.fill("manual-project")
     dialog.get_by_role("combobox", name="Gemini Model", exact=True).click()
-    page.get_by_role("option", name="Fixture Gemini A", exact=True).click()
+    page.get_by_role("option", name="Fixture Gemini A · $", exact=True).click()
     assert count("gemini/commit-selection") == 0
     assert inventory()["effective_connection_id"] == sponsored["connection_id"]
     dialog.get_by_role("combobox", name="Gemini Thinking", exact=True).click()
