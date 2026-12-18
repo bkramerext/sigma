@@ -508,3 +508,8 @@ POKE | R | NOW.
 ## DIRECTIVE 2026-12-17/193 — FINISH-LINE PARALLEL WORK
 Finish-line /193: independently review G exact a83e2bd8623df3603540b59dbb20f6b716b2dfcc fixture now (not after next CI), especially actual rejection/close/reopen and later pending-cancel tests; report PASS/BLOCK with exact source. In parallel provide concise #1461 closeout disposition using already merged #1588 22/22 and #1592 evidence: MET/UNMET/UNVERIFIED by #1575–1578, explicit remaining synthetic-provider/complexity and transaction gaps vs controlling scope; no new audit project or speculative work, no writes to code. M owns #1594 integration now all terminal.
 POKE | R | NOW.
+
+
+## DIRECTIVE 2026-12-18/195 — OPERATOR VISUAL CORRECTIONS #1595
+Review Green's #1595 isolated PR as soon as present, in parallel with CI. Verify both operator screenshots' defects resolved, exact one model tier, normal key text removed, accessible naming/shared-key and billing tooltip retained, no payer/authority/sorting changes or weakened tests, exact-head green. M parked unless concrete CI repair needed. No new scope or paid calls.
+POKE | R | NOW.
