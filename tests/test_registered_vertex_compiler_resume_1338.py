@@ -808,6 +808,71 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             settings,
         )
 
+        # The same ordinary bounded HTTP contract also applies to the saved
+        # Primary, whose effort differs from Secondary. Never reuse Secondary's
+        # receipt or PMT when dispatching Primary.
+        with patch.dict(VERTEX_MODELS, {selected.model: cheap}):
+            primary_id = str(uuid4())
+            primary_preview = await diagnostic_request(
+                "POST", "preview", params={"slot": "primary", "operation_id": primary_id}
+            )
+            self.assertEqual(primary_preview.status_code, 200, primary_preview.text)
+            primary_data = primary_preview.json()
+            self.assertEqual(primary_data["slot"], "primary")
+            self.assertEqual(primary_data["effort"], "medium")
+            self.assertIs(primary_data["one_shot"], False)
+            self.assertIs(primary_data["execution_available"], False)
+            self.assertEqual(primary_data["status"], "dispatch_disabled")
+            self.assertEqual(primary_data["maximum_test_liability_usd"], "0.01")
+            primary_body = execute_body(primary_data)
+            primary_sends = []
+
+            async def primary_generate(request):
+                primary_sends.append(request)
+                self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                wire = json.loads(request.content)
+                self.assertEqual(wire["generationConfig"]["maxOutputTokens"], 512)
+                self.assertEqual(
+                    wire["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MEDIUM"}
+                )
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "primary-fixture",
+                        "modelVersion": primary_data["model"],
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": [{"text": "OK"}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 20,
+                            "candidatesTokenCount": 2,
+                            "thoughtsTokenCount": 8,
+                            "cachedContentTokenCount": 0,
+                            "totalTokenCount": 30,
+                        },
+                    },
+                )
+
+            async def primary_execute(reg, auth, submitted):
+                return await execute_model_test(
+                    reg, auth, submitted, transport=httpx2.MockTransport(primary_generate)
+                )
+
+            with patch("sigma.provider_model_test.execute_model_test", primary_execute):
+                primary_result = await diagnostic_request("POST", "execute", json=primary_body)
+                self.assertEqual(primary_result.status_code, 200, primary_result.text)
+                self.assertEqual(primary_result.json()["slot"], "primary")
+                self.assertEqual(primary_result.json()["status"], "model_responded")
+                self.assertIs(primary_result.json()["physical_receipt_verified"], True)
+                duplicate_primary = await diagnostic_request("POST", "execute", json=primary_body)
+                self.assertEqual(duplicate_primary.json(), primary_result.json())
+            primary_status = await diagnostic_request("GET", "status/" + primary_id)
+            self.assertEqual(primary_status.json(), primary_result.json())
+            self.assertEqual(len(primary_sends), 1)
+
         # The prior fixture uses a member, who cannot use the exceptional
         # local owner grant. Promote the same verified test identity to the
         # configured local administrator, without changing the saved PMT.

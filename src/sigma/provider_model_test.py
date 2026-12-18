@@ -445,18 +445,33 @@ async def _explicit_selection(
     return selected
 
 
+async def _logged_explicit_selection(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    slot: PMTSlot,
+    operation_id: str,
+    stage: str,
+) -> SelectedProvider:
+    try:
+        return await _explicit_selection(registration, browser, slot)
+    except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+        _test_event(stage, "saved_selection_unavailable", operation_id, slot, error=exc)
+        raise
+
+
 async def _diagnostic_selection_and_budget(
     registration: ProviderRegistration,
     browser: BrowserAuthority,
     slot: PMTSlot,
     operation_id: str,
     stage: str,
+    *,
+    selected: SelectedProvider | None = None,
 ) -> tuple[SelectedProvider, ExecutionBudget]:
-    try:
-        selected = await _explicit_selection(registration, browser, slot)
-    except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
-        _test_event(stage, "saved_selection_unavailable", operation_id, slot, error=exc)
-        raise
+    if selected is None:
+        selected = await _logged_explicit_selection(
+            registration, browser, slot, operation_id, stage
+        )
     try:
         budget = model_test_budget(selected)
     except ProjectError as exc:
@@ -476,8 +491,39 @@ async def model_test_preview(
     registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
 ) -> dict:
     """Show the actual conservative envelope, never imply a successful call."""
-    selected, budget = await _diagnostic_selection_and_budget(
+    selected = await _logged_explicit_selection(
         registration, browser, slot, operation_id, "preview"
+    )
+    if (
+        registration.managed_local_candidate
+        and selected.kind == "chatgpt"
+        and selected.transport_mode == "chatgpt"
+    ):
+        from sigma.provider_native_model_test import native_personal_preview
+
+        try:
+            result = await native_personal_preview(
+                registration, browser, slot, operation_id, selected=selected
+            )
+        except (ProjectError, ValueError) as exc:
+            _test_event(
+                "preview",
+                "native_allowance_unavailable",
+                operation_id,
+                selected=selected,
+                error=exc,
+            )
+            raise
+        _test_event(
+            "preview",
+            "native_allowance_ready",
+            operation_id,
+            selected=selected,
+            route_http_status=200,
+        )
+        return result
+    selected, budget = await _diagnostic_selection_and_budget(
+        registration, browser, slot, operation_id, "preview", selected=selected
     )
     eligible = (
         registration._bounded_vertex_admission
@@ -530,6 +576,14 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
     try:
         if str(UUID(operation_id)) != operation_id or UUID(operation_id).version != 4:
             raise unavailable
+        from sigma.provider_native_model_test import original_native_personal_status
+
+        # Both readers enforce original workspace ownership and reject any
+        # conflicting same-UUID claim. Neither resolves today's selection.
+        try:
+            return original_native_personal_status(browser, operation_id)
+        except ProjectError:
+            pass
         with role_fence(browser):
             uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
@@ -1403,6 +1457,28 @@ class ModelTestExecuteBody(BaseModel):
     one_shot: bool = False
 
 
+class NativeModelTestExecuteBody(BaseModel):
+    """Explicit approved subscription action; no client-supplied bound or payer."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    operation_id: str = Field(min_length=36, max_length=36)
+    slot: Literal["primary", "secondary"]
+    model: str = Field(min_length=1, max_length=256)
+    effort: str = Field(min_length=1, max_length=64)
+    mode: Literal["standard"]
+    transport: Literal["chatgpt"]
+    funding: Literal["personal"]
+    budget_kind: Literal["native_subscription_allowance"]
+    region: None
+    selection_revision: str = Field(min_length=1, max_length=256)
+    preference_revision: str = Field(min_length=1, max_length=256)
+    budget_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
+    scope_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
+    consented: bool
+    one_shot: bool
+
+
 async def _execute_consent(
     registration: ProviderRegistration, browser: BrowserAuthority, body: ModelTestExecuteBody
 ) -> tuple[ModelTestConsent, ExecutionBudget]:
@@ -1566,10 +1642,35 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
         try:
             # Manual validation prevents a framework validation response from
             # reflecting arbitrary supplied data, including accidental secrets.
-            body = ModelTestExecuteBody.model_validate(await request.json())
+            raw = await request.json()
+            body = (
+                NativeModelTestExecuteBody.model_validate(raw)
+                if isinstance(raw, dict)
+                and raw.get("budget_kind") == "native_subscription_allowance"
+                else ModelTestExecuteBody.model_validate(raw)
+            )
         except ValueError as exc:
             _test_event("consent", "invalid_consent", error=exc, route_http_status=422)
             return JSONResponse({"status": "invalid_consent"}, status_code=422, headers=headers)
+        if isinstance(body, NativeModelTestExecuteBody):
+            from sigma.provider_native_model_test import execute_native_personal
+
+            try:
+                result = await execute_native_personal(registration, browser, body)
+            except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+                _test_event(
+                    "execute",
+                    "native_execution_unavailable",
+                    body.operation_id,
+                    body.slot,
+                    physical_send="unknown",
+                    error=exc,
+                    route_http_status=409,
+                )
+                return JSONResponse(
+                    {"status": "execution_unavailable"}, status_code=409, headers=headers
+                )
+            return JSONResponse(result, headers=headers)
         try:
             consent, budget = await _execute_consent(registration, browser, body)
         except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
