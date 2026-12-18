@@ -20,6 +20,7 @@ class DirectKeySettings(SettingsFixture):
         super().__init__(configured=True)
         self.key_revision = "0"
         self.key_writes = 0
+        self.test_previews = []
         self.personal_modes = dict.fromkeys(SLOTS, "standard")
         self.connections[DIRECT] = {
             "connection_id": DIRECT,
@@ -29,11 +30,21 @@ class DirectKeySettings(SettingsFixture):
             "availability": "unavailable",
         }
         self.models[DIRECT] = (("gpt-6-sol", "Sol"), ("gpt-6-luna", "Luna"))
+        for connection in (PERSONAL, SPONSORED):
+            self.models[connection] += (("gpt-6-astra", "Astra"),)
         for slot in SLOTS:
             self.preferences[slot, DIRECT] = ("gpt-6-sol", "medium", 1)
 
     def catalog(self, connection, slot):
         result = super().catalog(connection, slot)
+        if connection in (PERSONAL, SPONSORED):
+            labels = {
+                "gpt-6-luna": ("Luna · Economy ($)", "$"),
+                "gpt-6-sol": ("Sol · Balanced ($$)", "$$"),
+                "gpt-6-astra": ("Astra · Advanced ($$$)", "$$$"),
+            }
+            for model in result["models"]:
+                model["label"], model["relative_cost"] = labels[model["id"]]
         if connection == PERSONAL:
             result["selected_mode_id"] = self.personal_modes[slot]
             for model in result["models"]:
@@ -77,6 +88,13 @@ class DirectKeySettings(SettingsFixture):
 
     def request(self, method, url, body=None):
         path = urlsplit(url).path
+        if path == PREFIX + "/model-test/preview":
+            assert method == "POST"
+            assert "slot=secondary" in url
+            self.test_previews.append(url)
+            # Match the saved native connection's current fail-closed preview.
+            # No execute request is allowed by this fixture.
+            return 404, {"detail": "Model test preview unavailable."}
         if path != PREFIX + "/api-key":
             return super().request(method, url, body)
         if method == "GET":
@@ -149,8 +167,42 @@ def main():
                 control.click()
                 page.get_by_role("option").and_(page.locator(f'[data-value="{value}"]')).click()
 
+            def check_cost_labels():
+                expect(model.locator("span").first).to_have_text("Sol · Balanced ($$)")
+                model.click()
+                menu = page.get_by_role("listbox", name="Model", exact=True)
+                for label in (
+                    "Luna · Economy ($)",
+                    "Sol · Balanced ($$)",
+                    "Astra · Advanced ($$$)",
+                ):
+                    expect(menu.get_by_role("option", name=label, exact=True)).to_be_visible()
+                page.keyboard.press("Escape")
+
+            def assert_swap_edge(name):
+                swap = dialog.get_by_role("button", name=name, exact=True)
+                expect(swap).to_be_in_viewport(ratio=1)
+                frame = dialog.bounding_box()
+                box = swap.bounding_box()
+                assert frame and box
+                right = frame["x"] + frame["width"] - box["x"] - box["width"]
+                bottom = frame["y"] + frame["height"] - box["y"] - box["height"]
+                assert 0 <= right <= 20 and 0 <= bottom <= 16, (right, bottom)
+
+            def rejected_native_test():
+                expect(test_model).to_be_enabled()
+                test_model.click()
+                toast = dialog.get_by_role("alert").filter(
+                    has_text="Model test unavailable for this saved provider."
+                )
+                expect(toast).to_contain_text("No model request was sent.")
+                expect(toast).to_be_in_viewport(ratio=1)
+                return toast
+
             start = fixture.readback()
             open_dialog()
+            check_cost_labels()
+            assert_swap_edge("Swap with Secondary")
             secondary.click()
             expect(model).to_have_attribute("data-value", "gemini-4-neon")
             select(provider, "chatgpt")
@@ -160,12 +212,26 @@ def main():
             expect(test_model).to_have_count(0)
             assert fixture.readback() == start and not fixture.mutations
             method.get_by_role("radio", name="API key", exact=True).click()
-            expect(dialog.get_by_text("No API key configured.", exact=True)).to_be_visible()
             # Password inputs have no implicit textbox role in Chromium.
             field = dialog.locator('input[type="password"][aria-label="API key"]')
+            save_key = dialog.get_by_role("button", name="Save key", exact=True)
+            expect(field).to_be_enabled()
+            expect(save_key).to_be_enabled()
+            expect(dialog.get_by_text("Shared API key", exact=True)).to_have_count(0)
+            expect(dialog.get_by_text("No API key configured.", exact=True)).to_have_count(0)
+            expect(field).to_have_attribute(
+                "data-tooltip",
+                "OpenAI API charges are billed separately to your API account. "
+                "A saved key is shared by both slots; replacing or removing it affects both.",
+            )
+            geometry = [item.bounding_box() for item in (method, field, save_key)]
+            assert all(geometry), geometry
+            centers = [box["y"] + box["height"] / 2 for box in geometry]
+            assert max(centers) - min(centers) < 5, geometry
+            assert geometry[0]["x"] < geometry[1]["x"] < geometry[2]["x"], geometry
             expect(field).to_have_attribute("type", "password")
             field.fill(SECRET)
-            dialog.get_by_role("button", name="Save key", exact=True).click()
+            save_key.click()
             expect(use_connection).to_be_enabled()
             expect(field).to_have_value("")
             assert fixture.readback() == start and not fixture.mutations
@@ -223,7 +289,8 @@ def main():
             assert fixture.key_writes == 1
             dialog.get_by_role("button", name="Remove key", exact=True).click()
             confirmation.get_by_role("button", name="Confirm", exact=True).click()
-            expect(dialog.get_by_text("No API key configured.", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("button", name="Save key", exact=True)).to_be_enabled()
+            expect(dialog.get_by_text("No API key configured.", exact=True)).to_have_count(0)
             assert fixture.key_writes == 2
             assert fixture.readback() == accepted
             assert fixture.effective("secondary") is None
@@ -257,6 +324,18 @@ def main():
             expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
             assert fixture.selected["primary"] == SPONSORED
             assert fixture.personal_modes["primary"] == "standard"
+            check_cost_labels()
+            assert_swap_edge("Swap with Primary")
+            body = dialog.locator(".model-provider-fields")
+            body.evaluate("(el) => {el.scrollTop = 0}")
+            toast = rejected_native_test()
+            assert body.evaluate("(el) => el.scrollTop") == 0
+            action_box = test_model.bounding_box()
+            toast_box = toast.bounding_box()
+            assert action_box and toast_box
+            assert toast_box["y"] - action_box["y"] - action_box["height"] >= 8
+            assert len(fixture.test_previews) == 1
+            toast.get_by_role("button", name="Dismiss request error").click()
             rows = dialog.locator("[data-provider-step]")
             assert rows.count() >= 5
             assert rows.evaluate_all(
@@ -264,7 +343,7 @@ def main():
             )
             assert rows.first.evaluate("(r) => getComputedStyle(r).borderBottomWidth") == "1px"
             dialog.screenshot(path="/tmp/provider-ui-compact-desktop.png")
-            page.set_viewport_size({"width": 390, "height": 640})
+            page.set_viewport_size({"width": 390, "height": 360})
             expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
             expect(dialog.get_by_role("button", name="Back", exact=True)).to_have_count(0)
             method.get_by_role("radio", name="Account sign-in", exact=True).focus()
@@ -277,7 +356,16 @@ def main():
             page.keyboard.press("ArrowLeft")
             expect(thinking).to_have_attribute("data-value", "high")
             expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
-            expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_in_viewport()
+            assert_swap_edge("Swap with Primary")
+            assert body.evaluate("(el) => el.scrollHeight > el.clientHeight")
+            toast = rejected_native_test()
+            assert len(fixture.test_previews) == 2
+            expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
+            expect(dialog.get_by_role("tab", name="Primary")).to_be_in_viewport()
+            assert_swap_edge("Swap with Primary")
+            toast.get_by_role("button", name="Dismiss request error").click()
+            body.evaluate("(el) => {el.scrollTop = 0}")
+            expect(provider).to_be_in_viewport(ratio=1)
             dialog.screenshot(path="/tmp/provider-ui-compact-narrow.png")
             storage = page.evaluate(
                 "() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}})"

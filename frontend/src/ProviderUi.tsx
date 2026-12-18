@@ -8,6 +8,7 @@ import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -462,7 +463,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled 
   const testHelp = gemini
     ? 'Checks the original test result first without sending another request. If authorized, sends a short real request to the saved Gemini model (Reply with exactly OK.) to verify it responds. The selected Google Cloud project pays for usage; the one-time reviewed cost limit is $1.58, and ordinary tests are limited to $0.01. An attempted request is never automatically retried.'
     : 'Checks the original test result first. If authorized, sends a short real request to the saved model to verify it responds. Provider usage charges may apply; ordinary tests are limited to $0.01. An attempted request is never automatically retried.';
-  return <div>
+  return <div className="model-provider-verification">
     {gemini && !disabled && <p className="settings-hint">If available, the authorized one-time Gemini test may cost up to $1.58. Ordinary tests remain limited to $0.01.</p>}
     <button type="button" className="text-view-link" data-tooltip={testHelp} disabled={disabled || busy || !catalog
       || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
@@ -505,11 +506,10 @@ function DirectApiKeyFields({ transport, disabled, revision, configure }: {
     setReload(n => n + 1);
   }
   return <div className="model-provider-key-fields">
-    <p className="settings-hint" data-tooltip="OpenAI API charges are billed separately to your API account. A saved key is shared by both slots; replacing or removing it affects both.">Shared API key</p>
-    <p className="settings-hint" role="status">{status ? status.configured ? 'API key configured. Model access is not yet verified.' : 'No API key configured.' : failed ? 'Key status unavailable.' : 'Checking key configuration…'}</p>
+    {!status && <p className="settings-hint" role="status">{failed ? 'Key status unavailable.' : 'Checking key configuration…'}</p>}
     {failed && <button type="button" className="text-view-link" disabled={disabled} onClick={() => setReload(n => n + 1)}>Retry</button>}
     <div className="model-provider-inline">
-      <label><input ref={input} type="password" aria-label="API key" autoComplete="off" spellCheck={false} maxLength={1024} disabled={disabled || !status}/></label>
+      <label><input ref={input} type="password" aria-label="API key" data-tooltip="OpenAI API charges are billed separately to your API account. A saved key is shared by both slots; replacing or removing it affects both." autoComplete="off" spellCheck={false} maxLength={1024} disabled={disabled || !status}/></label>
       <button type="button" className="text-view-link" disabled={disabled || !status} onClick={() => void save()}>{status?.configured ? 'Replace key' : 'Save key'}</button>
       {status?.configured && <button type="button" className="text-view-link" disabled={disabled} onClick={() => setRemove(true)}>Remove key</button>}
     </div>
@@ -1055,12 +1055,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       </>}
       {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
       {changing && kind === 'gemini' && verified === project && stagedModels.length > 0 && <>
-        <ProviderStep label="Model"><SigmaSelect ariaLabel="Gemini Model" className="sigma-select-compact" value={stagedModel} options={[{value: '', label: 'Choose a model', disabled: true}, ...stagedModels.map(m => ({value: m.id, label: m.label}))]} disabled={busy || checking || authorizing} onChange={value => {setStagedModel(value); setStagedThinking('');}}/></ProviderStep>
+        <ProviderStep label="Model"><SigmaSelect ariaLabel="Gemini Model" className="sigma-select-compact" value={stagedModel} options={[{value: '', label: 'Choose a model', disabled: true}, ...stagedModels.map(m => ({value: m.id, label: modelDisplayLabel(m)}))]} disabled={busy || checking || authorizing} onChange={value => {setStagedModel(value); setStagedThinking('');}}/></ProviderStep>
         {stagedModel && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Gemini Thinking" className="sigma-select-compact" value={stagedThinking} options={[{value: '', label: 'Choose Thinking', disabled: true}, ...(stagedModels.find(m => m.id === stagedModel)?.efforts.map(e => ({value: e.id, label: e.label})) ?? [])]} disabled={busy || checking || authorizing || !stagedModel} onChange={setStagedThinking}/></ProviderStep>}
       </>}
       {enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && <>
           <ProviderStep label="Model"><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
-            value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
+            value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelDisplayLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending} onChange={chooseModel}/></ProviderStep>
           {currentModel && !modelChanging && !costPending && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
@@ -1208,7 +1208,6 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
 }
 
 const priceTier = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
-const modelLabel = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) && !/\$+$/.test(model.label.trim()) ? model.label + ' · ' + model.relative_cost : model.label;
 /** Connection-keyed selector: only current catalog responses can update it. */
 export function ConnectionModelSelector({ connection, transport, runMutation, blocked = false, selectionRevision }: { connection: Connection; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>; blocked?: boolean; selectionRevision?: string }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -1293,7 +1292,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
     finally { if (mutation.current === controller) { mutation.current = null; setBusy(false); } }
   }
   const effort = model?.efforts.find(e => e.id === current?.selected_thinking_id);
-  const label = model ? modelLabel(model) : current ? 'Unavailable' : error ? 'Unavailable' : 'Checking models…';
+  const label = model ? modelDisplayLabel(model) : current ? 'Unavailable' : error ? 'Unavailable' : 'Checking models…';
   const nextThinking = next && compatibleEffort(next, current?.selected_thinking_id ?? null);
   const thinkingNotice = nextThinking && nextThinking !== current?.selected_thinking_id
     ? ' Switching models also changes Thinking to ' + (next?.efforts.find(e => e.id === nextThinking)?.label ?? nextThinking) + '.' : '';

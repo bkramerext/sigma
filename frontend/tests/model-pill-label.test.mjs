@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compactModelName, shortModelPillLine, pillWidthCandidates } from '../src/model-pill-label.ts';
+import { compactModelName, shortModelPillLine, pillWidthCandidates, modelDisplayLabel } from '../src/model-pill-label.ts';
 
 const model = {id: 'sol', label: 'Sol · Balanced ($$)', relative_cost: '$$', availability: 'available',
   efforts: [{id:'medium', label:'Medium'}, {id:'extra-high', label:'Extra High'}]};
@@ -20,4 +20,15 @@ test('width reserves every eligible model and Thinking, plus Pro if applicable',
 });
 test('unadorned model names retain their identity', () => {
   assert.equal(shortModelPillLine({...model, label:'Gemini 4 Neon', relative_cost:'$'}, 'High'), 'Gemini 4 Neon $ · High');
+});
+
+test('dropdown labels preserve existing parenthesized and trailing cost tiers exactly once', () => {
+  for (const [label, cost] of [['Luna · Economy ($)', '$'], ['Sol · Balanced ($$)', '$$'], ['Astra · Advanced ($$$)', '$$$'], ['Sol $$', '$$'], ['Sol · $$', '$$'], ['Sol ($$)', '$$']]) {
+    const entry = {...model, label, relative_cost:cost};
+    assert.equal(modelDisplayLabel(entry), label);
+    assert.equal(shortModelPillLine(entry, 'Medium'), label.split(/[ ·(]/)[0] + ' ' + cost + ' · Medium');
+  }
+  assert.equal(modelDisplayLabel({...model, label:'Sol'}), 'Sol · $$');
+  assert.equal(modelDisplayLabel({...model, label:'Sol', relative_cost:undefined}), 'Sol');
+  assert.equal(shortModelPillLine({...model, label:'Sol ($$)', relative_cost:undefined}, 'Medium'), 'Sol $$ · Medium');
 });
