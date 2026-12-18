@@ -496,7 +496,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
                 "UPDATE native_workspace_claims_v1 SET diagnostic_error_sha=? WHERE operation_id=?",
                 ("0" * 64, body["operation_id"]),
             )
-        tampered = await client.get(prefix + "/status/" + body["operation_id"])
+        tampered = await client.get(f"{prefix}/status/{body['operation_id']}")
         self.assertEqual(tampered.status_code, 404)
         self.assertEqual(len(sends), 1)
 

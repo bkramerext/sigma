@@ -870,26 +870,22 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
             elif marker["result_receipt_sha"] is not None:
                 raise ProjectError("Original Personal diagnostic proof changed.")
             # Older ledgers have no diagnostic metadata; never infer a rejection.
+            marker_keys = marker.keys()
             error_code = (
-                marker["diagnostic_error_code"]
-                if "diagnostic_error_code" in marker.keys()
-                else None
+                marker["diagnostic_error_code"] if "diagnostic_error_code" in marker_keys else None
             )
             error_sha = (
-                marker["diagnostic_error_sha"]
-                if "diagnostic_error_sha" in marker.keys()
-                else None
+                marker["diagnostic_error_sha"] if "diagnostic_error_sha" in marker_keys else None
             )
-            if error_code is not None or error_sha is not None:
-                if (
-                    status != "unknown"
-                    or marker["state"] != "unknown"
-                    or marker["model"] == _STALE_TOMBSTONE
-                    or marker["result_source_text"] is not None
-                    or error_code != _USAGE_LIMIT_CODE
-                    or error_sha != _result_digest(marker, _USAGE_LIMIT_CODE)
-                ):
-                    raise ProjectError("Original Personal diagnostic rejection changed.")
+            if (error_code is not None or error_sha is not None) and (
+                status != "unknown"
+                or marker["state"] != "unknown"
+                or marker["model"] == _STALE_TOMBSTONE
+                or marker["result_source_text"] is not None
+                or error_code != _USAGE_LIMIT_CODE
+                or error_sha != _result_digest(marker, _USAGE_LIMIT_CODE)
+            ):
+                raise ProjectError("Original Personal diagnostic rejection changed.")
             original = {
                 "slot": operation.resource_id,
                 "model": marker["model"],

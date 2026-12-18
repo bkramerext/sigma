@@ -189,6 +189,13 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             original_native_personal_status(self.browser, preview["operation_id"]), original
         )
+        # Simulate the original schema, before diagnostic rejection metadata existed.
+        with cloud_research._transaction() as db:
+            db.execute("ALTER TABLE native_workspace_claims_v1 DROP COLUMN diagnostic_error_code")
+            db.execute("ALTER TABLE native_workspace_claims_v1 DROP COLUMN diagnostic_error_sha")
+        self.assertEqual(
+            original_native_personal_status(self.browser, preview["operation_id"]), original
+        )
 
     async def test_wrong_output_settles_but_is_not_success(self):
         client, personal_id = await self.prepare_saved_slots()
