@@ -152,6 +152,7 @@ def reserve_native_workspace(
     output_tokens: int,
     *,
     operation: WorkspaceOperation,
+    personal_test_intent: dict | None = None,
 ) -> ledger.ProviderAttempt:
     """NativeWorkspaceClaim port, under the already-held authoritative writer."""
     try:
@@ -184,10 +185,21 @@ def reserve_native_workspace(
         not isinstance(operation, WorkspaceOperation)
         or operation.workspace_id != workspace_id
         or operation.operation_id != operation_id
-        or operation.kind not in ("chat_turn", "chat_supervisor", "lean_analysis")
-        or operation.semantic_v2_sha256 is None
+        or (
+            personal_test_intent is None
+            and (
+                operation.kind not in ("chat_turn", "chat_supervisor", "lean_analysis")
+                or operation.semantic_v2_sha256 is None
+            )
+        )
     ):
         raise ProjectError("Verified native authored operation changed.")
+    if personal_test_intent is not None:
+        from sigma.provider_native_model_test import validate_personal_test_claim
+
+        validate_personal_test_claim(
+            live, selected, operation, payload, output_tokens, personal_test_intent
+        )
     scope = workspace_scope_key(workspace_id)
     authored = json.dumps(asdict(operation), sort_keys=True, separators=(",", ":"), allow_nan=False)
     fingerprint = _fingerprint(selected, payload, output_tokens, authored)
