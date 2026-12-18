@@ -16,7 +16,7 @@ from dual_pmt_assertions import (
     assert_slot_edit,
     assert_unchanged,
 )
-from dual_pmt_settings_fixture import GEMINI, SPONSORED, SettingsFixture
+from dual_pmt_settings_fixture import GEMINI, PERSONAL, SPONSORED, SettingsFixture
 from playwright.sync_api import expect, sync_playwright
 
 UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
@@ -58,6 +58,34 @@ def main():
                         slot = query["slot"][0]
                         operation_id = query["operation_id"][0]
                         test_ids.append(operation_id)
+                        if fixture.selected[slot] == PERSONAL:
+                            catalog = fixture.catalog(PERSONAL, slot)
+                            route.fulfill(
+                                json={
+                                    "operation_id": operation_id,
+                                    "slot": slot,
+                                    "model": catalog["selected_model_id"],
+                                    "effort": catalog["selected_thinking_id"],
+                                    "mode": "standard",
+                                    "transport": "chatgpt",
+                                    "funding": "personal",
+                                    "budget_kind": "native_subscription_allowance",
+                                    "region": None,
+                                    "selection_revision": str(fixture.revision),
+                                    "preference_revision": catalog["revision"],
+                                    "budget_commitment": "c" * 64,
+                                    "scope_commitment": "d" * 64,
+                                    "one_shot": False,
+                                    "maximum_reviewed_liability_usd": None,
+                                    "maximum_test_liability_usd": None,
+                                    "total_token_bound": None,
+                                    "output_token_bound": None,
+                                    "call_limit": 1,
+                                    "execution_available": True,
+                                    "status": "ready",
+                                }
+                            )
+                            return
                         if fixture.selected[slot] != GEMINI:
                             route.fulfill(
                                 status=404, json={"detail": "Model test preview unavailable."}
@@ -104,6 +132,47 @@ def main():
                         assert operation_id == test_ids[-1] and operation_id not in execute_ids
                         assert consent["slot"] in ("primary", "secondary")
                         assert consent["consented"] is True
+                        if fixture.selected[consent["slot"]] == PERSONAL:
+                            catalog = fixture.catalog(PERSONAL, consent["slot"])
+                            assert consent == {
+                                "operation_id": operation_id,
+                                "slot": consent["slot"],
+                                "model": catalog["selected_model_id"],
+                                "effort": catalog["selected_thinking_id"],
+                                "mode": "standard",
+                                "transport": "chatgpt",
+                                "funding": "personal",
+                                "budget_kind": "native_subscription_allowance",
+                                "region": None,
+                                "selection_revision": str(fixture.revision),
+                                "preference_revision": catalog["revision"],
+                                "budget_commitment": "c" * 64,
+                                "scope_commitment": "d" * 64,
+                                "one_shot": False,
+                                "consented": True,
+                            }
+                            execute_ids.append(operation_id)
+                            verified = test_scenario in ("native_success", "native_lost")
+                            status = "model_responded" if verified else (
+                                "response_not_verified"
+                                if test_scenario == "native_wrong"
+                                else "unknown"
+                            )
+                            result = {
+                                "operation_id": operation_id,
+                                "slot": consent["slot"],
+                                "funding": "personal",
+                                "budget_kind": "native_subscription_allowance",
+                                "status": status,
+                                "http_status": 200 if verified else None,
+                                "physical_receipt_verified": verified,
+                            }
+                            original_results[operation_id] = result
+                            if test_scenario == "native_lost":
+                                route.abort()
+                            else:
+                                route.fulfill(json=result)
+                            return
                         assert (
                             consent["model"]
                             == fixture.catalog(GEMINI, consent["slot"])["selected_model_id"]
@@ -127,7 +196,7 @@ def main():
                             else 404
                         )
                         result = {
-                            "slot": "secondary",
+                            "slot": consent["slot"],
                             "status": "model_responded" if http == 200 else "unknown_held",
                             "http_status": http,
                             "physical_receipt_verified": http == 200,
@@ -514,6 +583,77 @@ def main():
             close_dialog()
             assert_unchanged(start, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
+            # Personal native acceptance uses the actual mounted dialog, with
+            # signed-in account selection and both slots. A fresh browser
+            # session separates this matrix from the consumed Gemini grant.
+            page.close()
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+            fixture = SettingsFixture(configured=True)
+            fixture.selected = {"primary": PERSONAL, "secondary": PERSONAL}
+            fixture.models[PERSONAL] = (("gpt-6.1-sol", "Sol"),)
+            for slot in ("primary", "secondary"):
+                fixture.preferences[slot, PERSONAL] = ("gpt-6.1-sol", "medium", 1)
+            start = fixture.readback()
+            test_ids.clear()
+            execute_ids.clear()
+            original_results.clear()
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            primary = dialog.get_by_role("tab", name="Primary", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            toast = dialog.locator(".model-provider-error-toast")
+            open_dialog()
+            visible_pair(start.primary)
+            test_scenario = "native_success"
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(execute_ids) == 1
+            assert original_results[execute_ids[0]]["slot"] == "primary"
+            ready_slot(secondary, start.secondary)
+            test_scenario = "native_lost"
+            test_model.click()
+            expect(toast).to_be_visible()
+            assert len(execute_ids) == 2
+            original = execute_ids[-1]
+            assert original_results[original]["slot"] == "secondary"
+            close_dialog()
+            open_dialog()
+            ready_slot(secondary, start.secondary)
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
+            assert len(execute_ids) == 2
+            assert api_requests[-1][1].endswith("/status/" + original)
+            test_scenario = "native_wrong"
+            test_model.click()
+            expect(toast).to_be_visible()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
+            assert len(execute_ids) == 3
+            # Use Primary for independent unknown receipt: no duplicate POST,
+            # including after the dialog is closed and reopened.
+            ready_slot(primary, start.primary)
+            test_scenario = "native_unknown"
+            test_model.click()
+            expect(toast).to_be_visible()
+            assert len(execute_ids) == 4
+            original = execute_ids[-1]
+            close_dialog()
+            open_dialog()
+            visible_pair(start.primary)
+            test_model.click()
+            expect(toast).to_be_visible()
+            assert len(execute_ids) == 4
+            assert api_requests[-1][1].endswith("/status/" + original)
+            assert len(set(execute_ids)) == 4
+            assert_unchanged(start, fixture.readback())
+            assert not fixture.mutations and not fixture.errors and not escaped
+            close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)
         finally:
             browser.close()
