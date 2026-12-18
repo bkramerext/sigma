@@ -7,6 +7,7 @@ is consumed once; ordinary workspace/chat operations cannot acquire it.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
@@ -20,8 +21,14 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma import cloud_auth, cloud_research, gemini_connection, local_model_test_cli
-from sigma.inference_adapter import IncompleteInference, InferenceBinding, Limits, WireAdmission
+from sigma import cloud_auth, cloud_research, gemini_connection, local_model_test_cli, model_catalog
+from sigma.inference_adapter import (
+    IncompleteInference,
+    InferenceBinding,
+    InferenceObservation,
+    Limits,
+    WireAdmission,
+)
 from sigma.projects import ProjectError
 from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
 from sigma.provider_admission import (
@@ -65,6 +72,85 @@ MAX_TEST_COST = Decimal("0.01")
 ONE_SHOT_MAX_COST = Decimal("1.58")
 _ONE_SHOT_GRANT = "1589-local-gemini-once"
 _ONE_SHOT_TABLE = "model_test_one_shot_v1"
+_LOG = logging.getLogger("sigma.lifecycle.model_test")
+
+
+def _test_event(
+    stage: str,
+    reason: str,
+    operation_id: str | None = None,
+    slot: str | None = None,
+    *,
+    selected: SelectedProvider | None = None,
+    original: dict | None = None,
+    physical_send: str = "none",
+    send_scope: str = "current_request",
+    error: Exception | None = None,
+    provider_http_status: int | None = None,
+    route_http_status: int | None = None,
+) -> None:
+    """Log enums, reviewed model IDs and canonical operation UUIDs, never raw inputs.
+
+    A denial of this request does not establish that a reused ID never sent.
+    """
+    correlation = None
+    if isinstance(operation_id, str) and len(operation_id) == 36:
+        try:
+            parsed = UUID(operation_id)
+            if parsed.version == 4 and str(parsed) == operation_id:
+                correlation = operation_id
+        except ValueError:
+            pass
+    if selected is not None:
+        slot = selected.slot
+        funding = {
+            "gemini": "google_project",
+            "chatgpt_sponsored": "sponsored",
+            "chatgpt": "api_key" if selected.transport_mode == "api_key" else "personal",
+        }.get(selected.kind)
+        source = {
+            "transport": selected.transport_mode,
+            "funding": funding,
+            "model": selected.model,
+            "effort": selected.effort,
+            "mode": selected.reasoning_mode,
+        }
+    else:
+        source = original or {}
+        if original is not None:
+            slot = original.get("slot")
+    model = source.get("model")
+    if not isinstance(model, str) or (
+        model not in model_catalog.CATALOG and model not in VERTEX_MODELS
+    ):
+        model = None
+    effort = source.get("effort")
+    reviewed_efforts = (
+        VERTEX_MODELS[model].efforts
+        if model is not None and model in VERTEX_MODELS
+        else model_catalog.EFFORTS
+    )
+    fields = {
+        "stage": stage,
+        "reason": reason,
+        "operation_id": correlation,
+        "slot": slot if slot in ("primary", "secondary") else None,
+        "transport": source.get("transport")
+        if source.get("transport") in ("chatgpt", "api_key", "gemini")
+        else None,
+        "funding": source.get("funding")
+        if source.get("funding") in ("personal", "api_key", "sponsored", "google_project")
+        else None,
+        "model": model,
+        "effort": effort if isinstance(effort, str) and effort in reviewed_efforts else None,
+        "mode": source.get("mode") if source.get("mode") in ("standard", "pro") else None,
+        "physical_send": physical_send,
+        "send_scope": send_scope,
+        "exception_class": type(error).__name__ if error is not None else None,
+        "provider_http_status": provider_http_status,
+        "route_http_status": route_http_status,
+    }
+    _LOG.info("model_test %s", json.dumps(fields, sort_keys=True))
 
 
 def _one_shot_principal(principal: cloud_auth.Principal | None) -> bool:
@@ -359,12 +445,40 @@ async def _explicit_selection(
     return selected
 
 
+async def _diagnostic_selection_and_budget(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    slot: PMTSlot,
+    operation_id: str,
+    stage: str,
+) -> tuple[SelectedProvider, ExecutionBudget]:
+    try:
+        selected = await _explicit_selection(registration, browser, slot)
+    except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+        _test_event(stage, "saved_selection_unavailable", operation_id, slot, error=exc)
+        raise
+    try:
+        budget = model_test_budget(selected)
+    except ProjectError as exc:
+        if selected.transport_mode == "chatgpt":
+            reason = "native_subscription_output_bound_unavailable"
+        elif selected.transport_mode != "gemini":
+            reason = "model_test_transport_unavailable"
+        else:
+            reason = "reviewed_vertex_bound_unavailable"
+        _test_event(stage, reason, operation_id, selected=selected, error=exc)
+        raise
+    _test_event(stage, "reviewed_budget_available", operation_id, selected=selected)
+    return selected, budget
+
+
 async def model_test_preview(
     registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
 ) -> dict:
     """Show the actual conservative envelope, never imply a successful call."""
-    selected = await _explicit_selection(registration, browser, slot)
-    budget = model_test_budget(selected)
+    selected, budget = await _diagnostic_selection_and_budget(
+        registration, browser, slot, operation_id, "preview"
+    )
     eligible = (
         registration._bounded_vertex_admission
         and _one_shot_principal(cloud_auth.resolve_session(browser.proof))
@@ -373,6 +487,16 @@ async def model_test_preview(
     )
     used = eligible and _one_shot_used()
     one_shot = eligible and not used
+    status = (
+        "ready"
+        if one_shot
+        else "one_shot_used"
+        if used
+        else "cost_bound_unavailable"
+        if budget.cost_limit is None or budget.cost_limit > MAX_TEST_COST
+        else "dispatch_disabled"
+    )
+    _test_event("preview", status, operation_id, selected=selected, route_http_status=200)
     return {
         "operation_id": operation_id,
         "slot": slot,
@@ -394,15 +518,7 @@ async def model_test_preview(
         "total_token_bound": budget.token_limit,
         "output_token_bound": budget.limits.output_tokens,
         "execution_available": one_shot,
-        "status": (
-            "ready"
-            if one_shot
-            else "one_shot_used"
-            if used
-            else "cost_bound_unavailable"
-            if budget.cost_limit is None or budget.cost_limit > MAX_TEST_COST
-            else "dispatch_disabled"
-        ),
+        "status": status,
         "message": "No model call was made.",
     }
 
@@ -469,7 +585,25 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     ).fetchone()
                 ):
                     raise unavailable
-                return _original_status(db, tables, row, operation, marker)
+                result = _original_status(db, tables, row, operation, marker)
+                http = result["http_status"]
+                physical_send = (
+                    "confirmed"
+                    if http is not None or result["physical_receipt_verified"]
+                    else "none"
+                    if result["status"] == "dispatch_disabled"
+                    else "unknown"
+                )
+                _test_event(
+                    "status",
+                    result["status"],
+                    operation_id,
+                    original=selection,
+                    physical_send=physical_send,
+                    send_scope="original_operation",
+                    provider_http_status=http,
+                )
+                return result
     except (
         sqlite3.Error,
         cloud_research.CloudResearchUnavailable,
@@ -1071,17 +1205,48 @@ async def execute_model_test(
     from sigma.provider_inventory import reviewed_vertex_capability
     from sigma.provider_resolver import AttemptRequest, binding_for, reviewed_policy
 
-    selected = await _explicit_selection(registration, browser, consent.slot)
-    budget = model_test_budget(selected)
-    _require_test_cost(budget, one_shot=consent.one_shot)
+    selected, budget = await _diagnostic_selection_and_budget(
+        registration, browser, consent.slot, consent.operation_id, "admission"
+    )
+    try:
+        _require_test_cost(budget, one_shot=consent.one_shot)
+    except ProjectError as exc:
+        _test_event(
+            "admission",
+            "cost_bound_unavailable",
+            consent.operation_id,
+            selected=selected,
+            error=exc,
+        )
+        raise
     if consent.one_shot and not _one_shot_principal(cloud_auth.resolve_session(browser.proof)):
+        _test_event(
+            "admission", "one_shot_authority_unavailable", consent.operation_id, selected=selected
+        )
         raise ProjectError("One-shot model test authorization unavailable.")
     if not registration._bounded_vertex_admission:
+        _test_event("admission", "live_grant_unavailable", consent.operation_id, selected=selected)
         raise ProjectError("Reviewed model test live-grant authority unavailable.")
-    job = await reserve_model_test(registration, browser, consent)
+    try:
+        job = await reserve_model_test(registration, browser, consent)
+    except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+        _test_event(
+            "admission",
+            "reservation_unavailable",
+            consent.operation_id,
+            selected=selected,
+            error=exc,
+        )
+        raise
     if isinstance(job, dict):
         # The workspace replay result contains private proof, not a public DTO.
+        _test_event(
+            "admission", "original_operation_replay", consent.operation_id, selected=selected
+        )
         return model_test_status(browser, consent.operation_id)
+    _test_event("admission", "reservation_created", consent.operation_id, selected=selected)
+    observations: list[InferenceObservation] = []
+    dispatch_entered = False
     try:
         # The reservation has already checked the vault. The actual Gemini
         # authority holds its own fresh dispatch fence; do not re-enter it
@@ -1133,8 +1298,28 @@ async def execute_model_test(
             project_fence=lambda: workspace_fence(browser, claim_job),
             selection_fence=selection_fence,
         )
-        observations = []
+
+        def observe(observation: InferenceObservation) -> None:
+            observations.append(observation)
+            http = observation.receipt.http_status
+            _test_event(
+                "dispatch",
+                "response_observed" if http is not None else "response_unverified",
+                consent.operation_id,
+                selected=selected,
+                physical_send="confirmed" if http is not None else "unknown",
+                provider_http_status=http,
+            )
+
         try:
+            dispatch_entered = True
+            _test_event(
+                "dispatch",
+                "dispatch_entered",
+                consent.operation_id,
+                selected=selected,
+                physical_send="unknown",
+            )
             answer = await dispatch_vertex(
                 binding,
                 capability=reviewed_vertex_capability(binding),
@@ -1143,7 +1328,7 @@ async def execute_model_test(
                 limits=budget.limits,
                 authority=authority,
                 transport=transport,
-                on_observation=observations.append,
+                on_observation=observe,
             )
             status = "model_responded" if answer == "OK" else "response_not_accepted"
         except IncompleteInference:
@@ -1175,7 +1360,21 @@ async def execute_model_test(
             observation,
         )
         return model_test_status(browser, consent.operation_id)
-    except Exception:  # noqa: BLE001 - Never return raw provider exceptions.
+    except Exception as exc:  # noqa: BLE001 - Never return raw provider exceptions.
+        http = observations[0].receipt.http_status if len(observations) == 1 else None
+        _test_event(
+            "dispatch" if dispatch_entered else "admission",
+            "execution_failed",
+            consent.operation_id,
+            selected=selected,
+            physical_send="confirmed"
+            if http is not None
+            else "unknown"
+            if dispatch_entered
+            else "none",
+            provider_http_status=http,
+            error=exc,
+        )
         # Read-only original status distinguishes a committed unknown hold
         # from a pre-claim rejection. The winning operation is never replayed.
         return model_test_status(browser, consent.operation_id)
@@ -1209,8 +1408,9 @@ async def _execute_consent(
 ) -> tuple[ModelTestConsent, ExecutionBudget]:
     if body.consented is not True:
         raise ProjectError("Explicit model test consent required.")
-    selected = await _explicit_selection(registration, browser, body.slot)
-    budget = model_test_budget(selected)
+    selected, budget = await _diagnostic_selection_and_budget(
+        registration, browser, body.slot, body.operation_id, "consent"
+    )
     expected = {
         "operation_id": body.operation_id,
         "slot": selected.slot,
@@ -1230,7 +1430,9 @@ async def _execute_consent(
         "one_shot": body.one_shot,
     }
     if body.model_dump() != expected:
+        _test_event("consent", "consent_changed", body.operation_id, selected=selected)
         raise ProjectError("Original diagnostic consent changed.")
+    _test_event("consent", "consent_verified", body.operation_id, selected=selected)
     return (
         ModelTestConsent(
             **body.model_dump(),
@@ -1245,8 +1447,9 @@ async def diagnose_model_test(
     registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
 ) -> dict:
     """Verify exact saved scope and live IAM metadata, never generate or reserve."""
-    selected = await _explicit_selection(registration, browser, slot)
-    budget = model_test_budget(selected)
+    selected, budget = await _diagnostic_selection_and_budget(
+        registration, browser, slot, operation_id, "metadata"
+    )
     principal = cloud_auth.resolve_session(browser.proof)
     if principal is None:
         raise ProjectError("Verified diagnostic identity unavailable.")
@@ -1328,7 +1531,25 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             result = await model_test_preview(
                 registration, browser, cast("PMTSlot", slot), operation_id
             )
-        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
+        except HTTPException as exc:
+            _test_event(
+                "preview",
+                "request_denied",
+                operation_id,
+                slot,
+                error=exc,
+                route_http_status=exc.status_code,
+            )
+            raise
+        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+            _test_event(
+                "preview",
+                "preview_unavailable",
+                operation_id,
+                slot,
+                error=exc,
+                route_http_status=404,
+            )
             raise HTTPException(404, "Model test preview unavailable.") from None
         return JSONResponse(result, headers=headers)
 
@@ -1336,22 +1557,49 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
     async def execute(request: Request):
         try:
             browser = browser_for(request)
-        except (ProjectError, ValueError):
+        except HTTPException as exc:
+            _test_event("consent", "request_denied", error=exc, route_http_status=exc.status_code)
+            raise
+        except (ProjectError, ValueError) as exc:
+            _test_event("consent", "session_unavailable", error=exc, route_http_status=401)
             raise HTTPException(401, "Verified session required.") from None
         try:
             # Manual validation prevents a framework validation response from
             # reflecting arbitrary supplied data, including accidental secrets.
             body = ModelTestExecuteBody.model_validate(await request.json())
-        except ValueError:
+        except ValueError as exc:
+            _test_event("consent", "invalid_consent", error=exc, route_http_status=422)
             return JSONResponse({"status": "invalid_consent"}, status_code=422, headers=headers)
         try:
             consent, budget = await _execute_consent(registration, browser, body)
-        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
+        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+            _test_event(
+                "consent",
+                "consent_unavailable",
+                body.operation_id,
+                body.slot,
+                error=exc,
+                route_http_status=409,
+            )
             return JSONResponse({"status": "consent_unavailable"}, status_code=409, headers=headers)
         ceiling = ONE_SHOT_MAX_COST if consent.one_shot else MAX_TEST_COST
         if consent.one_shot and not _one_shot_principal(cloud_auth.resolve_session(browser.proof)):
+            _test_event(
+                "admission",
+                "one_shot_authority_unavailable",
+                consent.operation_id,
+                consent.slot,
+                route_http_status=409,
+            )
             return JSONResponse({"status": "consent_unavailable"}, status_code=409, headers=headers)
         if budget.cost_limit is None or not 0 < budget.cost_limit <= ceiling:
+            _test_event(
+                "admission",
+                "cost_bound_unavailable",
+                consent.operation_id,
+                consent.slot,
+                route_http_status=409,
+            )
             return JSONResponse(
                 {
                     "status": "cost_bound_unavailable",
@@ -1368,15 +1616,33 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             )
         try:
             result = await execute_model_test(registration, browser, consent)
-        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError):
+        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+            _test_event(
+                "execute",
+                "execution_unavailable",
+                consent.operation_id,
+                consent.slot,
+                physical_send="unknown",
+                error=exc,
+            )
             # A duplicate pending operation may already own the original
             # claim. Never mint a replacement ID or repeat the physical call.
             try:
                 result = model_test_status(browser, consent.operation_id)
-            except (ProjectError, ValueError):
+            except (ProjectError, ValueError) as exc:
                 status = "execution_unavailable"
                 if consent.one_shot and _one_shot_lost(browser, consent.operation_id):
                     status = "one_shot_used"
+                _test_event(
+                    "execute",
+                    status,
+                    consent.operation_id,
+                    consent.slot,
+                    physical_send="unknown",
+                    send_scope="original_operation",
+                    error=exc,
+                    route_http_status=409,
+                )
                 return JSONResponse({"status": status}, status_code=409, headers=headers)
         return JSONResponse(result, headers=headers)
 
@@ -1468,7 +1734,27 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
     def status(request: Request, operation_id: str):
         try:
             result = model_test_status(browser_for(request), operation_id)
-        except (ProjectError, ValueError):
+        except HTTPException as exc:
+            _test_event(
+                "status",
+                "request_denied",
+                operation_id,
+                physical_send="unknown",
+                send_scope="original_operation",
+                error=exc,
+                route_http_status=exc.status_code,
+            )
+            raise
+        except (ProjectError, ValueError) as exc:
+            _test_event(
+                "status",
+                "original_status_unavailable",
+                operation_id,
+                physical_send="unknown",
+                send_scope="original_operation",
+                error=exc,
+                route_http_status=404,
+            )
             raise HTTPException(404, "Original model test unavailable or access denied.") from None
         return JSONResponse(result, headers=headers)
 
