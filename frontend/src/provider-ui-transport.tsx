@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
+import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, preferredMode, modelTestPreviewValue, geminiConnectionCheckValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class PersonalAuthorizationError extends Error {}
@@ -10,17 +10,18 @@ export function personalAuthorizationFailure(cause: unknown): string {
   return cause instanceof PersonalAuthorizationError ? cause.message : personalAuthorizationMessage('failed');
 }
 class ModelTestRequestError extends Error {
-  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection' | 'one_shot_used',
+  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection' | 'one_shot_used' | 'sponsored_test_unavailable',
     readonly oneShot = false) { super('Model test unavailable'); }
 }
 export function modelTestRequestFailure(cause: unknown): string | undefined {
   if (!(cause instanceof ModelTestRequestError)) return undefined;
+  if (cause.kind === 'sponsored_test_unavailable') return 'This Sponsored API-key connection does not have a reviewed bounded model test. No model request was sent.';
   if (cause.kind === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
   if (cause.kind === 'cost_bound_unavailable') return cause.oneShot
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
     : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
   if (cause.kind === 'consent_unavailable') return 'Saved model settings changed or the test is unavailable. No new model request was sent.';
-  return 'The original test belongs to different saved model settings. Its result cannot verify this model.';
+  return 'An older test has an unresolved result and did not record its exact model settings. No new request was sent. The previous attempt must be reconciled before testing again.';
 }
 export class GeminiConfirmationUncertain extends Error {}
 /** Only a matching durable terminal receipt can settle an attempted write. */
@@ -39,7 +40,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 function validConnection(value: unknown): value is Connection {
   return record(value) && typeof value.connection_id === 'string' && !!value.connection_id
-    && ['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(String(value.provider))
+    && explicitProviderKinds.some(kind => kind === value.provider)
     && ['available', 'unavailable', 'temporarily_throttled'].includes(String(value.availability))
     && (value.connection_method === undefined || (value.provider === 'chatgpt'
       && (value.connection_method === 'account' || value.connection_method === 'api_key')))
@@ -77,13 +78,17 @@ function inventoryValue(value: unknown): Inventory {
 function apiKeyStatusValue(value: unknown): ApiKeyStatus {
   if (!record(value) || typeof value.configured !== 'boolean' || typeof value.revision !== 'string'
     || !/^(0|[a-f0-9]{32})$/.test(value.revision)) throw new ProviderRequestError();
-  return {configured: value.configured, revision: value.revision};
+  const length = value.key_length;
+  if (length !== undefined && (typeof length !== 'number' || !Number.isInteger(length)
+    || length < 0 || length > 1024 || value.configured !== (length > 0))) throw new ProviderRequestError();
+  return {configured: value.configured, revision: value.revision, ...(typeof length === 'number' ? {key_length: length} : {})};
 }
 function catalogValue(value: unknown, id: string): Catalog {
   if (!record(value) || value.connection_id !== id || typeof value.revision !== 'string'
     || !(value.selected_model_id === null || typeof value.selected_model_id === 'string')
     || !(value.selected_thinking_id === null || typeof value.selected_thinking_id === 'string')
     || (value.selected_mode_id !== undefined && value.selected_mode_id !== 'standard' && value.selected_mode_id !== 'pro')
+    || (value.prefer_pro !== undefined && typeof value.prefer_pro !== 'boolean')
     || !Array.isArray(value.models) || !value.models.every(m => record(m) && typeof m.id === 'string'
       && typeof m.label === 'string' && ['available', 'advertised', 'unavailable', 'temporarily_throttled'].includes(String(m.availability))
       && (m.relative_cost === undefined || typeof m.relative_cost === 'string')
@@ -92,7 +97,10 @@ function catalogValue(value: unknown, id: string): Catalog {
         && (mode.id === 'standard' || mode.id === 'pro') && typeof mode.label === 'string')
         && new Set(m.modes.map(mode => mode.id)).size === m.modes.length))
       && Array.isArray(m.efforts) && m.efforts.every(e => record(e) && typeof e.id === 'string' && typeof e.label === 'string'))) throw new ProviderRequestError();
-  return value as unknown as Catalog;
+  const catalog = value as unknown as Catalog;
+  if (catalog.prefer_pro !== undefined && catalog.selected_model_id !== null
+    && catalog.selected_mode_id !== preferredMode(catalog.models.find(model => model.id === catalog.selected_model_id), catalog.prefer_pro)) throw new ProviderRequestError();
+  return catalog;
 }
 async function request(path: string, signal?: AbortSignal, method = 'GET', body?: object): Promise<unknown> {
   const response = await fetch('/api/ai/' + path, {
@@ -104,6 +112,12 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     if (path.startsWith('gemini/')) {
       const value: unknown = await response.json().catch(() => null);
       throw new GeminiRequestError(response.status, record(value) ? value.detail : null, ({start: 'Google authorization start', status: 'Google authorization callback', projects: 'Cloud project discovery', verify: 'Cloud project verification', resume: 'Google authorization recovery'} as Record<string,string>)[path.slice(7)] ?? 'Gemini connection');
+    }
+    if (path.startsWith('providers/model-test/preview?') && response.status === 409) {
+      const value: unknown = await response.json().catch(() => null);
+      if (record(value) && value.status === 'sponsored_test_unavailable') {
+        throw new ModelTestRequestError('sponsored_test_unavailable');
+      }
     }
     if (path === 'providers/model-test/execute' && response.status === 409) {
       const value: unknown = await response.json().catch(() => null);
@@ -188,10 +202,13 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   // Separate diagnostic journal: persist only UUID, opaque commitments and
   // the attempted flag, never credentials or private selection fields.
   type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean;
-    selection?: string; preference?: string; blocked?: boolean; funding?: ModelTestFunding };
-  const diagnosticKey = (slot: PMTSlot) => 'sigma.model-test.' + epoch + '.' + slot;
-  function diagnostic(slot: PMTSlot): Diagnostic | null {
-    const raw = window.sessionStorage.getItem(diagnosticKey(slot));
+    selection?: string; preference?: string; blocked?: boolean; funding?: ModelTestFunding; routine?: boolean };
+  const diagnosticKey = (slot: PMTSlot, scope?: string) => {
+    if (scope !== undefined && !/^[a-f0-9]{64}$/.test(scope)) throw new OperationUnresolved();
+    return 'sigma.model-test.' + epoch + '.' + slot + (scope === undefined ? '' : '.' + scope);
+  };
+  function diagnostic(slot: PMTSlot, scope?: string): Diagnostic | null {
+    const raw = window.sessionStorage.getItem(diagnosticKey(slot, scope));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (!record(value) || typeof value.id !== 'string'
@@ -203,48 +220,69 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (value.selection !== undefined && typeof value.selection !== 'string')
       || (value.preference !== undefined && typeof value.preference !== 'string')
       || (value.blocked !== undefined && typeof value.blocked !== 'boolean')
-      || (value.funding !== undefined && value.funding !== 'personal' && value.funding !== 'google_project')
+      || (value.routine !== undefined && typeof value.routine !== 'boolean')
+      || (value.funding !== undefined && value.funding !== 'personal' && value.funding !== 'sponsored' && value.funding !== 'google_project')
       || (value.funding !== undefined && !value.scope)
       || (value.attempted && !value.scope)) throw new OperationUnresolved();
     return value as unknown as Diagnostic;
   }
-  function storeDiagnostic(slot: PMTSlot, value: Diagnostic) {
-    window.sessionStorage.setItem(diagnosticKey(slot), JSON.stringify(value));
+  function storeDiagnostic(slot: PMTSlot, scope: string, value: Diagnostic) {
+    window.sessionStorage.setItem(diagnosticKey(slot, scope), JSON.stringify(value));
   }
-  function modelTestId(slot: PMTSlot, selection: string, preference: string): string {
-    const saved = diagnostic(slot);
+  function diagnosticsForStatus(slot: PMTSlot, scope: string, selection: string, preference: string, funding: ModelTestFunding | null) {
+    const entries: { saved: Diagnostic; storageScope?: string }[] = [];
+    const scoped = diagnostic(slot, scope);
+    if (scoped?.attempted) entries.push({ saved: scoped, storageScope: scope });
+    const legacy = diagnostic(slot);
+    if (!legacy || (legacy.funding ?? 'google_project') !== funding) return entries;
+    const exact = legacy.selection === selection && legacy.preference === preference;
+    if (!scoped && exact) {
+      // Only the exact revision pair establishes a legacy record's scope.
+      storeDiagnostic(slot, scope, legacy);
+      window.sessionStorage.removeItem(diagnosticKey(slot));
+      if (legacy.attempted) entries.push({ saved: legacy, storageScope: scope });
+    } else if (legacy.attempted) {
+      // Revision changes are NOT proof of different payer/PMT. Reconcile
+      // potentially submitted legacy work in place before any fresh preview.
+      // Do not attach an ambiguous old UUID to the current scoped key.
+      entries.push({ saved: legacy });
+    }
+    return entries;
+  }
+  function modelTestId(slot: PMTSlot, selection: string, preference: string, scope: string, routine = false): string {
+    const saved = diagnostic(slot, scope);
     // A previous possible physical send can only be reconciled by original GET.
     if (saved?.attempted) throw new OperationUnresolved();
     // A new explicit click may replace a conclusively unsubmitted preview.
     // Preserve an unresolved preview ID across timeout/reopen.
-    if (saved && !saved.blocked && (!saved.scope
+    if (saved && (saved.routine ?? false) === routine && !saved.blocked && (!saved.scope
       || (saved.selection === selection && saved.preference === preference))) return saved.id;
     const id = crypto.randomUUID();
-    storeDiagnostic(slot, { id, attempted: false });
+    storeDiagnostic(slot, scope, { id, attempted: false, routine });
     return id;
   }
-  function finishDiagnostic(slot: PMTSlot, id: string) {
-    if (diagnostic(slot)?.id !== id) throw new OperationUnresolved();
-    window.sessionStorage.removeItem(diagnosticKey(slot));
+  function finishDiagnostic(slot: PMTSlot, id: string, scope?: string) {
+    if (diagnostic(slot, scope)?.id !== id) throw new OperationUnresolved();
+    window.sessionStorage.removeItem(diagnosticKey(slot, scope));
   }
-  function bindPreview(preview: ModelTestPreview, signal: AbortSignal): ModelTestPreview {
-    const saved = diagnostic(preview.slot);
+  function bindPreview(preview: ModelTestPreview, signal: AbortSignal, scope: string): ModelTestPreview {
+    const saved = diagnostic(preview.slot, scope);
     if (signal.aborted || !saved || saved.id !== preview.operation_id
       || (saved.scope !== undefined && (saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment
         || (saved.funding ?? 'google_project') !== preview.funding))) throw new OperationUnresolved();
-    storeDiagnostic(preview.slot, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment,
+    storeDiagnostic(preview.slot, scope, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment,
       selection: preview.selection_revision, preference: preview.preference_revision, funding: preview.funding,
       blocked: !saved.attempted && !modelTestCanExecute(preview) });
     return { ...preview, client_execution_attempted: saved.attempted };
   }
-  function markDiagnosticAttempt(preview: ModelTestPreview) {
-    const saved = diagnostic(preview.slot);
+  function markDiagnosticAttempt(preview: ModelTestPreview, scope: string) {
+    const saved = diagnostic(preview.slot, scope);
     if (!saved || saved.attempted || saved.id !== preview.operation_id
       || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment
       || (saved.funding ?? 'google_project') !== preview.funding) throw new OperationUnresolved();
-    storeDiagnostic(preview.slot, { ...saved, attempted: true, blocked: false });
+    storeDiagnostic(preview.slot, scope, { ...saved, attempted: true, blocked: false });
   }
-  return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt, finishDiagnostic };
+  return { pending, reconcile, execute, modelTestId, diagnosticsForStatus, bindPreview, markDiagnosticAttempt, finishDiagnostic };
 }
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
@@ -257,45 +295,90 @@ return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
-  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision) {
+  async geminiConnectionCheck(slot, signal) {
     return fence.run(signal, async scoped => {
-      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision);
+      const id = crypto.randomUUID();
       const query = new URLSearchParams({ slot, operation_id: id });
-      const preview = modelTestPreviewValue(await request('providers/model-test/preview?' + query, scoped, 'POST'), slot, id);
-      return journal.bindPreview(preview, scoped);
+      const path = 'providers/model-test/check?' + query;
+      // Metadata is read-only: retry a transient network failure once.
+      let value: unknown;
+      try { value = await request(path, scoped, 'POST'); }
+      catch (cause) {
+        if (scoped.aborted || !(cause instanceof TypeError || (cause instanceof ProviderRequestError
+          && [502, 503, 504].includes(cause.status ?? 0)))) throw cause;
+        await wait(scoped);
+        value = await request(path, scoped, 'POST');
+      }
+      return geminiConnectionCheckValue(value, slot, id);
     });
   },
-  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding) {
+  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision, diagnosticScope, routine = false) {
     return fence.run(signal, async scoped => {
-      const saved = journal.diagnostic(slot);
-      if (!saved?.attempted) return null;
-      // Legacy journals predate the funding discriminator and could only be Gemini.
-      const funding = saved.funding ?? 'google_project';
-      const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
-      scoped.throwIfAborted();
-      const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision && funding === currentFunding;
-      if (modelTestSettled(result)) {
-        // This click reconciled the original attempt. Release only proven
-        // settlement; a subsequent explicit click may run a new test.
-        journal.finishDiagnostic(slot, saved.id);
-        if (!matches) throw new ModelTestRequestError('previous_selection');
+      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision, diagnosticScope, routine);
+      const query = new URLSearchParams({ slot, operation_id: id, ...(routine ? {routine: 'true'} : {}) });
+      const path = 'providers/model-test/preview?' + query;
+      let value: unknown;
+      try { value = await request(path, scoped, 'POST'); }
+      catch (cause) {
+        // Preview does not dispatch or reserve. Retrying it is safe, but the
+        // execute POST below always preserves the exact original attempt.
+        if (!routine || scoped.aborted || !(cause instanceof TypeError || (cause instanceof ProviderRequestError
+          && [502, 503, 504].includes(cause.status ?? 0)))) throw cause;
+        await wait(scoped);
+        value = await request(path, scoped, 'POST');
+      }
+      return journal.bindPreview(modelTestPreviewValue(value, slot, id), scoped, diagnosticScope);
+    });
+  },
+  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope, automatic = false) {
+    return fence.run(signal, async scoped => {
+      for (const { saved, storageScope } of journal.diagnosticsForStatus(slot, diagnosticScope, selectionRevision, preferenceRevision, currentFunding)) {
+        // Legacy journals predate the funding discriminator and could only be Gemini.
+        const funding = saved.funding ?? 'google_project';
+        let result;
+        try {
+          result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
+        } catch (cause) {
+          // A legacy entry cannot be linked to this configuration. A new
+          // explicit click may start its own scoped operation; never replay
+          // the older UUID or release its uncertain ledger hold.
+          if (storageScope === undefined && !automatic && !scoped.aborted && cause instanceof ProviderRequestError && cause.status === 404) continue;
+          throw cause;
+        }
+        scoped.throwIfAborted();
+        // A scoped journal already identifies the exact payer, model,
+        // effort, effective mode and key generation. Preference revisions
+        // alone (e.g. a Pro preference with unchanged effective mode) are
+        // not a different diagnostic configuration.
+        const matches = storageScope === diagnosticScope && funding === currentFunding;
+        if (modelTestSettled(result)) {
+          // Release only proven settlement. If revisions changed, the old
+          // result cannot verify this selection. Check any remaining original
+          // before starting a fresh test.
+          journal.finishDiagnostic(slot, saved.id, storageScope);
+          if (matches) return result;
+          continue;
+        }
+        if (!matches) {
+          if (!automatic && storageScope === undefined) continue;
+          throw new ModelTestRequestError('previous_selection');
+        }
         return result;
       }
-      if (!matches) throw new ModelTestRequestError('previous_selection');
-      return result;
+      return null;
     });
   },
-  async modelTestExecute(preview, signal) {
+  async modelTestExecute(preview, signal, diagnosticScope) {
     return fence.run(signal, async scoped => {
       const body = modelTestConsentBody(preview);
       if (scoped.aborted) throw new OperationUnresolved();
       // Record before POST. Never resend after a timeout, close or ambiguous error.
-      journal.markDiagnosticAttempt(preview);
+      journal.markDiagnosticAttempt(preview, diagnosticScope);
       const result = modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot, preview.operation_id, preview.funding);
       scoped.throwIfAborted();
       // A received, verified terminal result is settled, not an unresolved
       // attempt. Another explicit Test model click must test present access.
-      if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id);
+      if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id, diagnosticScope);
       return result;
     });
   },
@@ -404,13 +487,8 @@ return {
       if (resumed && pendingId !== attemptId) throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization recovery');
       onPending(pendingId);
       const result = await read('gemini/projects', { pending_id: pendingId }, signal);
-      if (!record(result) || result.confirmation_required !== true || typeof result.manual_allowed !== 'boolean'
-        || !['complete', 'unavailable', 'truncated'].includes(String(result.discovery_status))
-        || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new GeminiRequestError(undefined, {code: 'response_invalid'}, 'Google project discovery');
-      const projects = result.projects.map(p => ({ project_id: p.project_id as string, label: p.display_name as string }));
-      const discoveryStatus: ProjectDiscovery['discovery_status'] = result.discovery_status === 'complete'
-        ? (projects.length ? 'ready' : 'empty') : result.discovery_status === 'truncated' ? 'truncated' : 'discovery_denied';
-      return { pending_id: pendingId, account_label: accountLabel, projects, discovery_status: discoveryStatus, manual_allowed: result.manual_allowed };
+      try { return parseProjectDiscovery(pendingId, accountLabel, result); }
+      catch { throw new GeminiRequestError(undefined, {code: 'response_invalid'}, 'Google project discovery'); }
     }
     throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization callback');
   },
@@ -433,16 +511,18 @@ return {
   async catalog(connectionId, signal, slot = 'primary') {
     return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models' + slotQuery(slot), signal), connectionId);
   },
-  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary', selectionRevision, modeId) {
+  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary', selectionRevision, modeId, preferPro) {
     const path = 'providers/' + encodeURIComponent(connectionId);
     await journal.execute('providers', path + '/preferences', {
       expected_revision: revision, model_id: modelId, thinking_id: thinkingId, ...slotBody(slot),
       ...(selectionRevision ? {expected_selection_revision: selectionRevision} : {}),
       ...(modeId !== undefined ? {mode_id: modeId} : {}),
+      ...(preferPro !== undefined ? {prefer_pro: preferPro} : {}),
     }, signal, 'PUT');
     try {
       const catalog = catalogValue(await request(path + '/models' + slotQuery(slot), signal), connectionId);
       if (modeId !== undefined && catalog.selected_mode_id !== modeId) throw new ProviderRequestError();
+      if (preferPro !== undefined && catalog.prefer_pro !== preferPro) throw new ProviderRequestError();
       return catalog;
     } catch { throw new OperationAppliedReadUnavailable(); }
   },

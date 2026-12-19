@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
+import { accountAdapterFor, cancelStagedAttempt } from '../src/provider-account-adapters.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, parseProjectDiscovery, projectDiscoveryIssue, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, preferredMode, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('ChatGPT connection method never substitutes another payer or slot', () => {
@@ -26,7 +27,7 @@ test('server selection is authoritative, explicit mismatch never falls back', ()
   assert.equal(effectiveConnection({ ...base, mode: 'explicit', requested_connection_id: 'c1' }), undefined);
   assert.equal(effectiveConnection({ ...base, effective_connection_id: null }), undefined);
   assert.equal(effectiveConnection({ ...base, connections: [personal, { ...gemini, availability: 'temporarily_throttled' }] }), undefined);
-  assert.deepEqual(providerKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini', 'claude']);
+  assert.deepEqual(providerKinds, ['chatgpt', 'claude', 'gemini', 'chatgpt_sponsored']);
 });
 test('Secondary header visibility requires the exact available saved provider, not catalog evidence', () => {
   const secondary = { configured: true, requested_connection_id: 'c2', effective_connection_id: 'c2', unavailable_reason: null };
@@ -60,6 +61,30 @@ test('singleton preselection is data only; invalid and unauthorized manual IDs r
   assert.equal(canConfirmProject({ ...d, manual_allowed: true, discovery_status: 'discovery_denied' }, 'other-project', true), true);
   assert.equal(canConfirmProject({ ...d, manual_allowed: true }, '../secret', true), false);
 });
+test('project discovery distinguishes empty and unavailable from selectable projects', () => {
+  const result = (status, projects, manual = true) => parseProjectDiscovery('pending', 'Account', {
+    confirmation_required: true, discovery_status: status, projects, manual_allowed: manual,
+  });
+  const empty = result('complete', []);
+  assert.equal(empty.discovery_status, 'empty');
+  assert.match(projectDiscoveryIssue(empty), /No accessible Google Cloud projects/);
+  assert.match(projectDiscoveryIssue(empty), /enter an authorized project ID manually/);
+  assert.equal(preselectedProject(empty), '');
+  assert.equal(canConfirmProject(empty, '', false), false);
+  assert.equal(canConfirmProject(empty, 'authorized-project', true), true);
+  const denied = result('unavailable', []);
+  assert.equal(denied.discovery_status, 'discovery_denied');
+  assert.match(projectDiscoveryIssue(denied), /could not be listed/);
+  const noManual = result('complete', [], false);
+  assert.doesNotMatch(projectDiscoveryIssue(noManual), /manually/);
+  assert.equal(canConfirmProject(noManual, 'authorized-project', true), false);
+  const one = result('complete', [{project_id: 'authorized-project', display_name: 'Project'}]);
+  assert.equal(projectDiscoveryIssue(one), null);
+  assert.equal(preselectedProject(one), 'authorized-project');
+  assert.equal(canConfirmProject(one, 'authorized-project', false), true);
+  assert.throws(() => result('unexpected', []), /Invalid Google Cloud project list/);
+  assert.throws(() => result('complete', [{project_id: 15, display_name: 'Project'}]));
+});
 test('catalog and thinking capabilities are connection-specific and preserve transient status', () => {
   const m = { id: 'fixture-model', label: 'Fixture', availability: 'available', efforts: [{ id: 'custom', label: 'Custom' }], relative_cost: '$' };
   const blocked = { ...m, id: 'throttled', availability: 'temporarily_throttled' };
@@ -74,7 +99,8 @@ test('catalog and thinking capabilities are connection-specific and preserve tra
 
 test('explicit selection and browse never derive an effective provider from saved history', () => {
   const base = { revision: '1', explicit_selection: true, mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [personal, gemini] };
-  assert.deepEqual(explicitProviderKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini']);
+  assert.deepEqual(explicitProviderKinds, ['chatgpt', 'gemini', 'chatgpt_sponsored']);
+  assert.equal(providerLabels.chatgpt_sponsored, 'Sponsored');
   assert.equal(effectiveConnection(base), personal);
   assert.equal(effectiveConnection({ ...base, mode: 'browse', model_selection_enabled: false }), undefined);
   assert.equal(effectiveConnection({ ...base, requested_connection_id: null }), undefined);
@@ -114,6 +140,7 @@ test('Minimal is retained by identity, not by provider-specific effort index', (
   const minimal = { id: 'minimal', label: 'Minimal' };
   const high = { id: 'high', label: 'High' };
   assert.equal(compatibleEffort({ efforts: [high, minimal] }, 'minimal'), 'minimal');
+  assert.equal(compatibleEffort({ efforts: [high, minimal] }, 'unsupported'), 'minimal');
   assert.equal(compatibleEffort({ efforts: [minimal, high] }, 'minimal'), 'minimal');
   assert.equal(compatibleEffort({ efforts: [high] }, 'minimal'), 'high');
   assert.equal(compatibleEffort({ efforts: [] }, 'minimal'), null);
@@ -246,18 +273,18 @@ test('mode edits preserve explicit Pro and Standard without inventing a legacy f
   assert.equal(modeLabel(model, 'pro'), 'Pro');
 });
 
-import { nextLowerCostModel } from '../src/model-cycle.ts';
-test('Pro cost cycle skips incompatible lower models and keeps explicit mode', () => {
+import { nextHigherCostModel } from '../src/model-cycle.ts';
+test('Pro cost cycle skips incompatible models and keeps explicit mode', () => {
   const standard = {id: 'standard', label: 'Standard'}, pro = {id: 'pro', label: 'Pro'};
   const common = {availability: 'available', efforts: [{id: 'high', label: 'High'}]};
   const top = {...common, id: 'top', label: 'Top', relative_cost: '$$$', modes: [standard, pro]};
   const middle = {...common, id: 'middle', label: 'Middle', relative_cost: '$$', modes: [standard]};
   const low = {...common, id: 'low', label: 'Low', relative_cost: '$', modes: [standard, pro]};
   const choices = [top, middle, low].filter(model => modeCompatible(model, 'pro'));
-  assert.equal(nextLowerCostModel(choices, top.id), low);
+  assert.equal(nextHigherCostModel(choices, top.id), low);
   assert.equal(modeForSave(low, 'pro'), 'pro');
-  assert.equal(nextLowerCostModel(choices, low.id), top);
-  assert.equal(nextLowerCostModel([top], top.id), null);
+  assert.equal(nextHigherCostModel(choices, low.id), top);
+  assert.equal(nextHigherCostModel([top], top.id), null);
   assert.throws(() => modeForSave(middle, 'pro'), /Saved Pro/);
   assert.equal(modeCompatible({...middle, modes: [pro]}, 'pro'), false);
 });
@@ -421,7 +448,7 @@ test('distinct one-shot preview is exact-decimal capped and submits only the ser
   assert.equal('maximum_reviewed_liability_usd' in consent, false);
   const used = modelTestPreviewValue({...ready, status: 'one_shot_used', execution_available: false}, 'secondary', id);
   assert.equal(modelTestCanExecute(used), false);
-  assert.match(modelTestBlockedMessage(used), /already been used/);
+  assert.match(modelTestBlockedMessage(used), /Model response not verified/);
   assert.throws(() => modelTestPreviewValue({...used, execution_available: true}, 'secondary', id));
   const ordinary = {...base, one_shot: false, maximum_reviewed_liability_usd: '0.01', maximum_test_liability_usd: '0.01'};
   assert.equal(modelTestCanExecute(modelTestPreviewValue(ordinary, 'secondary', id)), true);
@@ -465,7 +492,7 @@ test('approved Personal Sol Medium preview allows one native consent with null u
   for (const patch of [{execution_available: false}, {status: 'approval_required'}, {one_shot: true},
     {maximum_reviewed_liability_usd: '0'}, {maximum_test_liability_usd: '0.01'},
     {output_token_bound: 512}, {total_token_bound: 512}, {call_limit: 2}, {mode: 'pro'},
-    {funding: 'sponsored'}, {transport: 'api_key'}, {region: 'global'},
+    {funding: 'api_key'}, {transport: 'api_key'}, {region: 'global'},
     {operation_id: 'other'}, {slot: 'secondary'}, {secret: 'not allowed'}]) {
     assert.throws(() => nativePersonalPreviewValue({...nativePreview, ...patch}, 'primary', nativeId));
   }
@@ -550,4 +577,167 @@ test('ChatGPT sign-in reports policy and grant failures without exposing provide
   assert.match(personalAuthorizationMessage('expired'), /expired/);
   assert.match(personalAuthorizationMessage('timeout'), /Cancel the pending sign-in/);
   assert.doesNotMatch(personalAuthorizationMessage('synthetic-secret', 'synthetic-secret'), /synthetic-secret/);
+});
+
+test('absent model defaults to cheapest eligible model and lowest advertised thinking', () => {
+  const expensive = { id: 'expensive', label: 'Expensive', availability: 'available', relative_cost: '$$$', efforts: [{id: 'high', label: 'High'}] };
+  const cheap = { ...expensive, id: 'cheap', relative_cost: '$', efforts: [{id: 'high', label: 'High'}, {id: 'medium', label: 'Medium'}, {id: 'minimal', label: 'Minimal'}] };
+  const blocked = { ...cheap, id: 'blocked', availability: 'unavailable' };
+  const catalog = { connection_id: 'c', revision: '1', models: [blocked, expensive, cheap], selected_model_id: null, selected_thinking_id: null };
+  assert.deepEqual(missingModelDefaults(catalog), {model: cheap, thinking: 'minimal'});
+  assert.deepEqual(missingModelDefaults({...catalog, selected_model_id: expensive.id}), {model: expensive, thinking: 'high'});
+  assert.equal(missingModelDefaults({...catalog, selected_model_id: 'blocked'}), null);
+  assert.equal(missingModelDefaults({...catalog, selected_model_id: cheap.id, selected_thinking_id: 'high'}), null);
+});
+
+test('Sponsored native preview and original receipt cannot match a Personal payer', () => {
+  const preview = modelTestPreviewValue({...nativePreview, funding: 'sponsored'}, 'primary', nativeId);
+  const inventory = {revision: 'r1', mode: 'explicit', requested_connection_id: 'c1',
+    effective_connection_id: 'c1', connections: [{...personal, provider: 'chatgpt_sponsored', sponsored: true}]};
+  const catalog = {connection_id: 'c1', revision: 'p1', selected_model_id: 'gpt-6.1-sol',
+    selected_thinking_id: 'medium', selected_mode_id: 'standard',
+    models: [{id: 'gpt-6.1-sol', label: 'Sol', availability: 'available',
+      efforts: [{id: 'medium', label: 'Medium'}]}]};
+  assert.equal(modelTestFunding(inventory, 'primary'), 'sponsored');
+  assert.equal(modelTestCanExecute(preview), true);
+  assert.equal(modelTestPreviewMatches(preview, inventory, 'primary', catalog), true);
+  assert.equal(modelTestPreviewMatches(preview, {...inventory, connections: [personal]}, 'primary', catalog), false);
+  assert.equal(modelTestConsentBody(preview).funding, 'sponsored');
+  const result = {operation_id: nativeId, slot: 'primary', funding: 'sponsored',
+    budget_kind: 'native_subscription_allowance', status: 'model_responded',
+    http_status: 200, physical_receipt_verified: true};
+  assert.deepEqual(modelTestStatusValue(result, 'primary', nativeId, 'sponsored'), result);
+  assert.throws(() => modelTestStatusValue(result, 'primary', nativeId, 'personal'));
+  assert.equal(modelTestOutcome(result).succeeded, true);
+});
+
+test('account adapters select exact provider transport and validate handoff targets', async () => {
+  const trace = [];
+  const local = {attempt_id:'p1', authorization_url:'/api/ai/personal/stage/open/p1'};
+  const google = {attempt_id:'g1', authorization_url:'https://accounts.google.com/o/oauth2/v2/auth?state=test'};
+  const discovery = {pending_id:'g2', account_label:'Google', projects:[], discovery_status:'empty', manual_allowed:false};
+  const account = {pending_id:'p2', account_label:'Personal'};
+  const transport = {
+    beginPersonal: async signal => { trace.push(['personal', signal]); return local; },
+    waitPersonal: async (id, signal, pending) => { trace.push(['wait-personal', id, signal]); pending('p2'); return account; },
+    cancelPersonal: async (id, kind) => { trace.push(['cancel-personal', id, kind]); },
+    commitPersonal: async (...args) => { trace.push(['commit-personal', ...args]); return {}; },
+    beginGemini: async signal => { trace.push(['gemini', signal]); return google; },
+    waitGemini: async (id, signal, pending, resumed) => { trace.push(['wait-gemini', id, signal, resumed]); pending('g2'); return discovery; },
+    cancelGemini: async (id, kind) => { trace.push(['cancel-gemini', id, kind]); },
+    commitGemini: async (...args) => { trace.push(['commit-gemini', ...args]); return {}; },
+  };
+  const signal = new AbortController().signal;
+  const personalAdapter = accountAdapterFor('chatgpt', transport);
+  const projectAdapter = accountAdapterFor('gemini', transport);
+  assert.equal(accountAdapterFor('chatgpt_sponsored', transport), null);
+  assert.equal(accountAdapterFor('claude', transport), null);
+  assert.equal(accountAdapterFor('chatgpt', {...transport, commitPersonal:undefined}), null);
+  assert.equal(personalAdapter.available({personalSupported:true, method:'account', methodReady:true}), true);
+  assert.equal(personalAdapter.available({personalSupported:true, method:'api_key', methodReady:true}), false);
+  assert.equal(personalAdapter.available({personalSupported:false, method:'account', methodReady:true}), false);
+  assert.equal(projectAdapter.available({allowGemini:false}), false);
+  const origin = 'http://127.0.0.1:5173';
+  const scope = path => path + '?sigma_window=test';
+  assert.equal(personalAdapter.handoff(await personalAdapter.begin(signal), origin, scope), local.authorization_url + '?sigma_window=test');
+  for (const authorization_url of ['https://evil.example/api/ai/personal/stage/open/p1', local.authorization_url + '?leak=yes', '/api/ai/personal/stage/open/other']) {
+    assert.equal(personalAdapter.handoff({...local, authorization_url}, origin, scope), null);
+  }
+  assert.equal(projectAdapter.handoff(await projectAdapter.begin(signal), origin, scope), google.authorization_url);
+  assert.equal(projectAdapter.handoff({...google, resumed:true}, origin, scope), null);
+  assert.equal(projectAdapter.handoff({...google, authorization_url:'https://accounts.google.com.evil.example/o/oauth2/v2/auth'}, origin, scope), null);
+  assert.deepEqual(await personalAdapter.wait(local, signal, id => trace.push(['pending', id])), {stage:'account', value:account});
+  assert.deepEqual(await projectAdapter.wait({...google, resumed:true}, signal, id => trace.push(['pending', id])), {stage:'project', value:discovery});
+  assert.deepEqual(trace, [
+    ['personal', signal], ['gemini', signal], ['wait-personal', 'p1', signal], ['pending','p2'],
+    ['wait-gemini', 'g1', signal, true], ['pending','g2'],
+  ]);
+  await cancelStagedAttempt(transport, {provider:'chatgpt', id:'p1', kind:'attempt'});
+  await cancelStagedAttempt(transport, {provider:'gemini', id:'g2', kind:'pending'});
+  await assert.rejects(cancelStagedAttempt({...transport, cancelPersonal:undefined}, {provider:'chatgpt', id:'p2', kind:'pending'}));
+  await assert.rejects(cancelStagedAttempt(transport, {provider:'chatgpt_sponsored', id:'x', kind:'pending'}));
+  assert.deepEqual(trace.slice(-2), [['cancel-personal','p1','attempt'], ['cancel-gemini','g2','pending']]);
+});
+
+test('account adapters prepare only the staged identity and verified project/model pair', async () => {
+  const trace = [];
+  const transport = {
+    beginPersonal: async () => ({}), waitPersonal: async () => ({}), cancelPersonal: async () => {},
+    commitPersonal: async (...args) => { trace.push(['personal', ...args]); return {}; },
+    catalogGemini: async () => [], verifyGemini: async () => true,
+    commitGemini: async (...args) => { trace.push(['gemini', ...args]); return {}; },
+  };
+  const signal = new AbortController().signal;
+  const account = accountAdapterFor('chatgpt', transport);
+  const project = accountAdapterFor('gemini', transport);
+  const draft = {changing:true, personal:{pending_id:'p1'}, discovery:{pending_id:'g1'}, project:'authorized-project',
+    verified:'authorized-project', stagedModels:[{id:'m', efforts:[{id:'low'}]}], stagedModel:'m', stagedThinking:'low'};
+  assert.equal(account.prepare({...draft, changing:false}), null);
+  assert.equal(account.prepare({...draft, personal:null}), null);
+  assert.equal(project.prepare({...draft, verified:'other-project'}), null);
+  assert.equal(project.prepare({...draft, stagedThinking:'high'}), null);
+  assert.equal(project.prepare({...draft, stagedModel:'other-model'}), null);
+  assert.equal(project.prepare({...draft, discovery:null}), null);
+  const personalCommit = account.prepare(draft);
+  const projectCommit = project.prepare(draft);
+  assert.equal(personalCommit.key, 'chatgpt:p1:');
+  assert.equal(projectCommit.key, 'gemini:g1:authorized-project');
+  await personalCommit.apply('r', signal, 'secondary');
+  await projectCommit.apply('r', signal, 'primary');
+  assert.deepEqual(trace, [
+    ['personal','p1','r',signal,'secondary'],
+    ['gemini','g1','authorized-project','r',signal,'primary',{model_id:'m',thinking_id:'low'}],
+  ]);
+});
+
+test('Pro preference is independent of the currently supported physical mode', () => {
+  const standard = {id: 'standard', label: 'Standard'};
+  const pro = {id: 'pro', label: 'Pro'};
+  const model = {id: 'm', availability: 'available', modes: [standard, pro]};
+  assert.equal(preferredMode(model, true), 'pro');
+  assert.equal(preferredMode({...model, modes: [standard]}, true), 'standard');
+  assert.equal(preferredMode({...model, modes: undefined}, true), 'standard');
+  assert.equal(preferredMode(model, false), 'standard');
+  assert.equal(preferredMode({...model, availability: 'unavailable'}, true), 'standard');
+});
+
+import {geminiConnectionCheckValue, geminiConnectionCheckMatches, geminiConnectionCheckOutcome} from '../src/provider-ui-contract.ts';
+test('Gemini metadata fallback is repeatable, exact-scope and never claims a model response', () => {
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  const raw = {operation_id: id, slot: 'secondary', transport: 'gemini', funding: 'google_project',
+    model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', selection_revision: '1', preference_revision: 'p1',
+    project_access: {iam: 'verified', vertex_api: 'unknown', billing: 'unknown'}, generation_verified: false};
+  const check = geminiConnectionCheckValue(raw, 'secondary', id);
+  assert.equal(geminiConnectionCheckMatches(check, setupInventory, 'secondary', setupCatalog), true);
+  assert.equal(geminiConnectionCheckMatches(check, {...setupInventory, revision: '2'}, 'secondary', setupCatalog), false);
+  assert.equal(geminiConnectionCheckMatches(check, setupInventory, 'secondary', {...setupCatalog, selected_thinking_id: 'low'}), false);
+  assert.deepEqual(geminiConnectionCheckOutcome(check), {succeeded: true, message: 'Project access verified. Model response not tested.'});
+  for (const project_access of [
+    {...raw.project_access, iam: 'denied'}, {...raw.project_access, iam: 'unverified'},
+    {...raw.project_access, billing: 'disabled'}, {...raw.project_access, vertex_api: 'disabled'}]) {
+    assert.equal(geminiConnectionCheckOutcome(geminiConnectionCheckValue({...raw, project_access}, 'secondary', id)).succeeded, false);
+  }
+  assert.throws(() => geminiConnectionCheckValue({...raw, generation_verified: true}, 'secondary', id));
+  assert.throws(() => geminiConnectionCheckValue(raw, 'primary', id));
+  assert.throws(() => geminiConnectionCheckValue(raw, 'secondary', 'other'));
+});
+
+test('routine Gemini diagnostic accepts the server-reviewed ordinary envelope, never a one-shot grant', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const preview = {operation_id: id, slot: 'primary', model: 'gemini-3.6-flash',
+    effort: 'low', mode: 'standard', transport: 'gemini', funding: 'google_project',
+    region: 'global', selection_revision: '1', preference_revision: 'p1',
+    budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64),
+    maximum_reviewed_liability_usd: '1.603584', maximum_test_liability_usd: '1.603584',
+    total_token_bound: 1052672, output_token_bound: 4096, execution_available: true,
+    status: 'ready', one_shot: false, routine: true};
+  const ready = modelTestPreviewValue(preview, 'primary', id);
+  assert.equal(modelTestCanExecute(ready), true);
+  const body = modelTestConsentBody(ready);
+  assert.equal(body.routine, true);
+  assert.equal(body.one_shot, false);
+  assert.equal('maximum_reviewed_liability_usd' in body, false);
+  for (const patch of [{one_shot:true}, {routine: undefined}, {maximum_test_liability_usd:'1.58'}]) {
+    assert.throws(() => modelTestPreviewValue({...preview, ...patch}, 'primary', id));
+  }
 });

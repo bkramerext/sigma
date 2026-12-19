@@ -63,10 +63,10 @@ class RecoveryFixture(SettingsFixture):
         if step == "projects":
             return 200, {
                 "projects": []
-                if self.mode == "denied-list"
+                if self.mode in ("denied-list", "empty-list", "no-manual")
                 else [{"project_id": "sigma-research-prod", "display_name": "Research"}],
                 "discovery_status": "unavailable" if self.mode == "denied-list" else "complete",
-                "manual_allowed": True,
+                "manual_allowed": self.mode != "no-manual",
                 "confirmation_required": True,
             }
         if step == "verify":
@@ -142,6 +142,8 @@ def main():
                 "replaced-resume",
                 "conflict",
                 "denied-list",
+                "empty-list",
+                "no-manual",
                 "empty-catalog",
                 "catalog-rejected",
             ):
@@ -194,10 +196,52 @@ def main():
                     assert fixture.calls["projects"] == 0
                 else:
                     expect(dialog.get_by_text("gemini@example.invalid", exact=True)).to_be_visible()
-                    if mode == "denied-list":
-                        dialog.get_by_role("textbox", name="Google Cloud project ID").fill(
-                            "sigma-research-prod"
+                    if mode in ("denied-list", "empty-list", "no-manual"):
+                        alert = dialog.get_by_role("alert")
+                        expect(alert).to_contain_text(
+                            "could not be listed"
+                            if mode == "denied-list"
+                            else "No accessible Google Cloud projects"
                         )
+                        expect(
+                            dialog.get_by_role("combobox", name="Google Cloud project")
+                        ).to_have_count(0)
+                        expect(
+                            dialog.get_by_role("textbox", name="Google Cloud project ID")
+                        ).to_have_count(0)
+                        expect(
+                            dialog.get_by_text("Gemini connection not completed.", exact=True)
+                        ).to_be_visible()
+                        expect(
+                            dialog.get_by_role("button", name="Change account", exact=True)
+                        ).to_be_enabled()
+                        assert (
+                            fixture.calls["verify"]
+                            == fixture.calls["catalog"]
+                            == fixture.calls["commit-selection"]
+                            == 0
+                        )
+                        assert fixture.readback() == before
+                        expect(
+                            dialog.get_by_role("tab", name="Secondary", exact=True)
+                        ).to_be_enabled()
+                        manual = dialog.get_by_role("button", name="Enter project ID manually")
+                        if mode == "no-manual":
+                            expect(manual).to_have_count(0)
+                            # The account chooser recovers a usable project without
+                            # publishing or verifying the failed account.
+                            fixture.mode = "resume"
+                            dialog.get_by_role("button", name="Change account", exact=True).click()
+                            expect(
+                                dialog.get_by_role("combobox", name="Gemini Model", exact=True)
+                            ).to_be_enabled()
+                            assert fixture.calls["cancel"] == 1
+                        else:
+                            expect(manual).to_be_enabled()
+                            manual.click()
+                            dialog.get_by_role("textbox", name="Google Cloud project ID").fill(
+                                "sigma-research-prod"
+                            )
                     if mode == "empty-catalog":
                         expect(dialog.get_by_role("alert")).to_contain_text("No compatible Gemini")
                     else:
@@ -224,9 +268,9 @@ def main():
                             expect(
                                 dialog.get_by_role("combobox", name="Model", exact=True)
                             ).to_have_attribute("data-value", "gemini-3.7-flash")
-                        assert (
-                            fixture.calls["commit-selection"] == 1 and fixture.calls["start"] == 1
-                        )
+                        assert fixture.calls["commit-selection"] == 1 and fixture.calls[
+                            "start"
+                        ] == (2 if mode == "no-manual" else 1)
                         assert fixture.selected["secondary"] == (
                             before.secondary.connection_id if before.secondary else None
                         )

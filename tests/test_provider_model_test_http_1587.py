@@ -3,14 +3,19 @@
 import asyncio
 import hashlib
 import json
+import os
 import time
 import unittest
-from unittest.mock import patch
+from contextlib import asynccontextmanager, nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 import test_provider_sponsored_route_1340 as sponsored_fixture
 from fastapi import FastAPI
+from pydantic_ai.messages import ModelRequest, UserPromptPart
 
 from sigma import (
     ai_store,
@@ -18,14 +23,23 @@ from sigma import (
     cloud_auth,
     cloud_personal,
     cloud_research,
+    cloud_sponsor,
     cloud_workspaces,
     login_sessions,
     openai_connection,
 )
-from sigma.inference_adapter import dispatch_openai
+from sigma.inference_adapter import CredentialLease, InferenceBinding, dispatch_openai
+from sigma.inference_vertex import dispatch_vertex
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_model_test import _explicit_selection
+from sigma.provider_inventory import reviewed_vertex_capability
+from sigma.provider_model_test import (
+    ROUTINE_LIMITS,
+    ROUTINE_PROMPT,
+    DiagnosticResponse,
+    _explicit_selection,
+    _routine_schema,
+)
 from sigma.provider_native_claims import _schema as native_schema
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ProviderRegistration
@@ -126,6 +140,236 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected.reasoning_mode, "standard")
         return selected
 
+    async def test_repeatable_gemini_metadata_check_does_not_reserve_or_execute(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        path = "/api/ai/providers/model-test/check"
+        params = {"slot": "primary", "operation_id": str(uuid4())}
+        # The real route must reject a different provider before Google access.
+        self.assertEqual((await client.post(path, params=params)).status_code, 404)
+        self.assertEqual(
+            (await client.post(path, params={**params, "slot": "invalid"})).status_code, 404
+        )
+        scope = SimpleNamespace(
+            inference_principal="fixture-google-subject",
+            billing_project="fixture-project",
+            location="global",
+            authorization_generation="fixture-generation",
+        )
+        selected = SimpleNamespace(
+            connection_id="fixture-gemini",
+            slot="primary",
+            kind="gemini",
+            family="vertex",
+            transport_mode="gemini",
+            scope=scope,
+            model="gemini-3.6-flash",
+            effort="low",
+            reasoning_mode="standard",
+            selection_revision="r1",
+            preference_revision="p1",
+            catalog_current=lambda: True,
+            dispatch_fence=lambda *_args: nullcontext(),
+        )
+        access = SimpleNamespace(
+            connection_id=selected.connection_id,
+            account_subject=scope.inference_principal,
+            project_id=scope.billing_project,
+            location=scope.location,
+            credential_generation=scope.authorization_generation,
+            access_token="fixture-access-token",
+        )
+        validation = {
+            "iam": "verified",
+            "vertex_api": "enabled",
+            "billing": "unknown",
+        }
+        service = SimpleNamespace(
+            access=AsyncMock(return_value=access),
+            _validate_project=AsyncMock(return_value=validation),
+            dispatch_fence=lambda *_args: nullcontext(),
+        )
+
+        @asynccontextmanager
+        async def service_for_principal(*_args, **_kwargs):
+            yield service
+
+        with (
+            patch("sigma.provider_model_test._logged_explicit_selection", return_value=selected),
+            patch(
+                "sigma.provider_model_test.gemini_connection.service_for_verified_principal",
+                service_for_principal,
+            ),
+            patch("sigma.provider_model_test.role_fence", return_value=nullcontext()),
+            patch("sigma.provider_model_test.reserve_model_test") as reserve,
+            patch("sigma.provider_model_test.execute_model_test") as execute,
+        ):
+            for _ in range(2):
+                params["operation_id"] = str(uuid4())
+                response = await client.post(path, params=params)
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["operation_id"], params["operation_id"])
+                self.assertEqual(result["project_access"], validation)
+                self.assertFalse(result["generation_verified"])
+                self.assertEqual(result["preference_revision"], "p1")
+                self.assertNotIn(access.access_token, response.text)
+            self.assertEqual(service.access.await_count, 2)
+            self.assertEqual(service._validate_project.await_count, 2)
+            access.project_id = "wrong-project"
+            self.assertEqual((await client.post(path, params=params)).status_code, 404)
+            reserve.assert_not_called()
+            execute.assert_not_called()
+
+    async def test_routine_probe_uses_real_structured_vertex_adapter(self):
+        binding = InferenceBinding(
+            owner=self.browser.owner,
+            project="fixture",
+            operation_id=str(uuid4()),
+            attempt_id=str(uuid4()),
+            connection_id="fixture-gemini",
+            family="vertex",
+            kind="gemini",
+            funding="google_project",
+            inference_principal="fixture-subject",
+            billing_project="fixture-project",
+            location="global",
+            authorization_generation="fixture-generation",
+            model="gemini-3.6-flash",
+            effort="low",
+        )
+        sends = []
+
+        async def admit(wire, _lease, _claim):
+            body = json.loads(wire.body)
+            self.assertEqual(
+                body["contents"], [{"role": "user", "parts": [{"text": ROUTINE_PROMPT}]}]
+            )
+            self.assertTrue(_routine_schema(body["generationConfig"]), body)
+            self.assertEqual(wire.output_limit, ROUTINE_LIMITS.output_tokens)
+
+        authority = SimpleNamespace(
+            resolve=AsyncMock(return_value=CredentialLease(binding, {"access_token": "fixture"})),
+            before_dispatch=AsyncMock(side_effect=admit),
+            finish=AsyncMock(),
+        )
+
+        def upstream(request):
+            sends.append(request.url.path)
+            return httpx2.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": '{"answer":"OK"}'}],
+                            },
+                            "finishReason": "STOP",
+                            "index": 0,
+                        }
+                    ],
+                    "modelVersion": binding.model,
+                    "responseId": "fixture-response",
+                    "usageMetadata": {
+                        "promptTokenCount": 12,
+                        "candidatesTokenCount": 6,
+                        "thoughtsTokenCount": 0,
+                        "cachedContentTokenCount": 0,
+                        "totalTokenCount": 18,
+                    },
+                },
+            )
+
+        observations = []
+        answer = await dispatch_vertex(
+            binding,
+            capability=reviewed_vertex_capability(binding),
+            messages=[ModelRequest(parts=[UserPromptPart(ROUTINE_PROMPT)])],
+            schema=DiagnosticResponse,
+            limits=ROUTINE_LIMITS,
+            authority=authority,
+            transport=httpx2.MockTransport(upstream),
+            on_observation=observations.append,
+        )
+        self.assertEqual(answer.answer, "OK")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(authority.before_dispatch.await_count, 1)
+        self.assertEqual(authority.finish.await_count, 1)
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0].receipt.state, "terminal")
+        self.assertEqual(observations[0].terminal_reason, "STOP")
+
+    async def test_explicit_routine_gemini_uses_reviewed_budget_without_grant(self):
+        client, _ = await self.prepare_saved_slots()
+        selected = SimpleNamespace(
+            slot="primary",
+            connection_id="fixture-gemini",
+            kind="gemini",
+            family="vertex",
+            transport_mode="gemini",
+            model="gemini-3.6-flash",
+            effort="low",
+            reasoning_mode="standard",
+            selection_revision="r1",
+            preference_revision="p1",
+            scope=SimpleNamespace(
+                location="global",
+                owner=self.browser.owner,
+                capability_revision="cap",
+                authorization_generation="auth",
+                inference_principal="subject",
+                billing_project="fixture-project",
+            ),
+        )
+        path = "/api/ai/providers/model-test"
+        fields = (
+            "operation_id",
+            "slot",
+            "model",
+            "effort",
+            "mode",
+            "transport",
+            "funding",
+            "region",
+            "selection_revision",
+            "preference_revision",
+            "budget_commitment",
+            "scope_commitment",
+            "one_shot",
+            "routine",
+        )
+        with (
+            patch("sigma.provider_model_test._logged_explicit_selection", return_value=selected),
+            patch("sigma.provider_model_test._one_shot_used", side_effect=AssertionError),
+            patch(
+                "sigma.provider_model_test.execute_model_test",
+                return_value={"status": "fixture"},
+            ) as execute,
+        ):
+            for _ in range(2):
+                params = {"slot": "primary", "operation_id": str(uuid4()), "routine": "true"}
+                response = await client.post(path + "/preview", params=params)
+                self.assertEqual(response.status_code, 200, response.text)
+                preview = response.json()
+                self.assertEqual(preview["status"], "ready")
+                self.assertTrue(preview["execution_available"])
+                self.assertFalse(preview["one_shot"])
+                self.assertTrue(preview["routine"])
+                self.assertEqual(
+                    preview["maximum_reviewed_liability_usd"],
+                    preview["maximum_test_liability_usd"],
+                )
+                body = {key: preview[key] for key in fields} | {"consented": True}
+                # The legacy grant or policy must not be substituted after preview.
+                for changed in ({"one_shot": True}, {"routine": False}):
+                    rejected = await client.post(path + "/execute", json=body | changed)
+                    self.assertEqual(rejected.status_code, 409, rejected.text)
+                response = await client.post(path + "/execute", json=body)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(execute.call_args.args[2].routine)
+            self.assertEqual(execute.await_count, 2)
+
     async def test_exact_saved_personal_and_sponsored_slots(self):
         client, personal_id = await self.prepare_saved_slots()
         prefix = "/api/ai/providers/model-test"
@@ -151,7 +395,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.json()["status"], "invalid_consent")
         self.assertNotIn("fixture-personal-token", missing.text + invalid.text)
 
-    async def preview_native(self, client, slot):
+    async def preview_native(self, client, slot, funding="personal"):
         prefix = "/api/ai/providers/model-test"
         operation = str(uuid4())
         response = await client.post(
@@ -167,7 +411,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             (preview["transport"], preview["funding"], preview["budget_kind"]),
-            ("chatgpt", "personal", "native_subscription_allowance"),
+            ("chatgpt", funding, "native_subscription_allowance"),
         )
         self.assertEqual(preview["status"], "ready")
         self.assertIs(preview["execution_available"], True)
@@ -261,9 +505,105 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         result = response.json()
         self.assertEqual(result["operation_id"], body["operation_id"])
         self.assertEqual(result["slot"], body["slot"])
-        self.assertEqual(result["funding"], "personal")
+        self.assertEqual(result["funding"], body["funding"])
         self.assertEqual(result["budget_kind"], "native_subscription_allowance")
         return result
+
+    async def test_sponsored_plan_exact_slots_once_and_original_accounting(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        sponsor_email = "designated@example.invalid"
+        token = "fixture-sponsor-plan-token"
+        account = {
+            "email": sponsor_email,
+            "access_token": token,
+            "expires_at": time.time() + 3600,
+            "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+        }
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_CLOUD_INFERENCE_PROVIDER": "chatgpt",
+                "SIGMA_CLOUD_SPONSOR_EMAIL": sponsor_email,
+            },
+        ):
+            async with ai_store.sponsor_transaction() as state:
+                state["mode"] = "chatgpt"
+                state["accounts"] = {
+                    "designated": account,
+                    "other": dict(account, email="other@example.invalid", access_token="other"),
+                }
+                state["active"] = "other"
+            sponsor_context = {
+                "status": "connected",
+                "account_id": "designated",
+                "account": account,
+            }
+            cache_key = hashlib.sha256(("chatgpt" + token).encode()).hexdigest()
+            with (
+                patch.object(cloud_sponsor, "sponsor_session", return_value=sponsor_context),
+                patch.dict(
+                    openai_connection._credential_states,
+                    {
+                        cache_key: openai_connection._CredentialState(
+                            result={
+                                "status": "connected",
+                                "checked_at": "fixture",
+                                "ttl_seconds": 300,
+                            },
+                            checked_at=time.monotonic(),
+                            known={"gpt-6.1-sol"},
+                            last_verified_at=time.monotonic(),
+                        )
+                    },
+                ),
+            ):
+                context = await openai_connection.sponsored_auth_context()
+                scope = context_scope(self.browser, "chatgpt_sponsored", context)
+                sends = []
+
+                def respond(request):
+                    sends.append(request)
+                    self.assertEqual(request.headers["Authorization"], "Bearer " + token)
+                    wire = json.loads(request.content)
+                    self.assertEqual(wire["model"], "gpt-6.1-sol")
+                    self.assertEqual(wire["reasoning"], {"effort": "medium"})
+                    self.assertEqual(wire["instructions"], "Reply with exactly OK.")
+                    self.assertNotIn("max_output_tokens", wire)
+                    return self.native_response()
+
+                self.native_transport(respond)
+                prefix = "/api/ai/providers/model-test"
+                for count, slot in enumerate(("secondary", "primary"), 1):
+                    await self.select_saved(client, slot, scope.connection_id)
+                    body = await self.preview_native(client, slot, "sponsored")
+                    wrong = await client.post(
+                        prefix + "/execute", json=body | {"funding": "personal"}
+                    )
+                    self.assertEqual(wrong.status_code, 409, wrong.text)
+                    self.assertEqual(len(sends), count - 1)
+                    executed = await client.post(prefix + "/execute", json=body)
+                    self.assertEqual(executed.status_code, 200, executed.text)
+                    result = executed.json()
+                    self.assertEqual(result["status"], "model_responded")
+                    self.assertEqual(result["funding"], "sponsored")
+                    self.assertTrue(result["physical_receipt_verified"])
+                    await client.post(prefix + "/execute", json=body)
+                    self.assertEqual(await self.original(client, body), result)
+                    self.assertEqual(len(sends), count)
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT funding,state,job_id,call_id,reserved_units "
+                            "FROM native_workspace_claims_v1 WHERE operation_id=?",
+                            (body["operation_id"],),
+                        ).fetchone()
+                        self.assertEqual(tuple(row)[:2], ("sponsored", "usage_estimated"))
+                        self.assertTrue(row["job_id"] and row["call_id"])
+                        self.assertLessEqual(row["reserved_units"], cloud_research._usd_units(0.01))
+                    if slot == "primary":
+                        await self.select_saved(client, "primary", personal_id)
+                        self.assertEqual(await self.original(client, body), result)
+                        self.assertEqual(len(sends), 2)
 
     async def test_registered_native_exact_both_slots_and_diagnostics(self):
         client, personal_id = await self.prepare_saved_slots()
@@ -326,7 +666,8 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
                 prefix + "/preview",
                 params={"slot": "secondary", "operation_id": sponsored_operation},
             )
-            self.assertEqual(denied.status_code, 404)
+            self.assertEqual(denied.status_code, 409)
+            self.assertEqual(denied.json(), {"status": "sponsored_test_unavailable"})
             # Previously settled Personal receipt remains bound to its original
             # slot and payer, regardless of current saved provider.
             self.assertEqual(await self.original(client, last_body), last_result)

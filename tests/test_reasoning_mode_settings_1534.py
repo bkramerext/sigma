@@ -50,6 +50,7 @@ class ReasoningModeSettings(unittest.TestCase):
         transport: str | None = "api_key",
         expected_revision: str | None = None,
         selection_revision: str | None = None,
+        prefer_pro: bool | None = None,
     ):
         return self.store.mutate(
             self.owner,
@@ -75,6 +76,7 @@ class ReasoningModeSettings(unittest.TestCase):
                 else self.store.selection(self.owner).revision
             ),
             mode_id=mode,
+            prefer_pro=prefer_pro,
             transport_mode=transport,
         )
 
@@ -142,6 +144,51 @@ class ReasoningModeSettings(unittest.TestCase):
         self.assertEqual(self.store.preference(self.owner, self.connection).mode_id, "pro")
         self.assertEqual(self.save("explicit-standard", "primary", "standard")["status"], "applied")
 
+    def test_opportunistic_pro_is_saved_independently_of_native_support_and_swaps(self):
+        first = self.save("opt-in", "primary", None, transport="chatgpt", prefer_pro=True)
+        self.assertEqual(first["status"], "applied")
+        saved = self.store.preference(self.owner, self.connection)
+        self.assertTrue(saved.prefer_pro)
+        self.assertEqual(saved.mode_id, "standard")
+        # Old clients cannot silently erase the checked preference.
+        self.assertEqual(
+            self.save("legacy", "primary", None)["error_code"], "preference_unavailable"
+        )
+        self.assertEqual(
+            self.save("opt-out", "secondary", None, prefer_pro=False)["status"], "applied"
+        )
+        second = self.store.preference(self.owner, self.connection, slot="secondary")
+        self.assertFalse(second.prefer_pro)
+        self.assertEqual(
+            self.store.swap(
+                self.owner,
+                "session",
+                "swap-preference",
+                expected_revision=self.store.selection(self.owner).revision,
+                primary_connection_id=self.connection,
+                secondary_connection_id=self.connection,
+                primary_preference_revision=saved.revision,
+                secondary_preference_revision=second.revision,
+                verified_connections=self.connections,
+            )["status"],
+            "applied",
+        )
+        self.store = ProviderSettings(self.path, explicit_only=True)
+        self.assertFalse(self.store.preference(self.owner, self.connection).prefer_pro)
+        self.assertTrue(
+            self.store.preference(self.owner, self.connection, slot="secondary").prefer_pro
+        )
+
+    def test_original_exact_pro_can_be_explicitly_converted_to_policy(self):
+        self.assertEqual(self.save("exact", "primary", "pro")["status"], "applied")
+        self.assertEqual(
+            self.save("policy", "primary", None, transport="chatgpt", prefer_pro=True)["status"],
+            "applied",
+        )
+        saved = self.store.preference(self.owner, self.connection)
+        self.assertEqual(saved.mode_id, "standard")
+        self.assertTrue(saved.prefer_pro)
+
     def test_schema_six_migration_and_historical_receipt(self):
         selection_revision = self.store.selection(self.owner).revision
         legacy = self.save("old", "primary", None, selection_revision=selection_revision)
@@ -151,6 +198,7 @@ class ReasoningModeSettings(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             before = db.execute("SELECT * FROM provider_mutations ORDER BY operation_id").fetchall()
             for table in ("provider_preferences", "provider_secondary_preferences"):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN prefer_pro")
                 db.execute(f"ALTER TABLE {table} DROP COLUMN mode_id")
             db.execute("PRAGMA user_version=6")
         self.store = ProviderSettings(self.path, explicit_only=True)
