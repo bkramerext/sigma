@@ -211,7 +211,8 @@ def main():
             expect(thinking).to_have_count(0)
             expect(test_model).to_have_count(0)
             assert fixture.readback() == start and not fixture.mutations
-            method.get_by_role("radio", name="API key", exact=True).click()
+            method.get_by_text("API key", exact=True).click()
+            expect(method.get_by_role("radio", name="API key", exact=True)).to_be_checked()
             # Password inputs have no implicit textbox role in Chromium.
             field = dialog.locator('input[type="password"][aria-label="API key"]')
             save_key = dialog.get_by_role("button", name="Save key", exact=True)
@@ -258,7 +259,8 @@ def main():
 
             # The explicit account radio choice reuses its verified account
             # without a second confirmation or a new OAuth exchange.
-            method.get_by_role("radio", name="Account sign-in", exact=True).click()
+            method.get_by_text("Account sign-in", exact=True).click()
+            expect(method.get_by_role("radio", name="Account sign-in", exact=True)).to_be_checked()
             expect(
                 dialog.get_by_role("button", name="Change account...", exact=True)
             ).to_be_visible()

@@ -548,8 +548,11 @@ function ProviderRadios({name, label, value, options, disabled, onChange}: {
   disabled: boolean; onChange: (value: string) => void;
 }) {
   return <div className="model-provider-radios" role="radiogroup" aria-label={label}>
-    {options.map(option => <label key={option.value}><input type="radio" name={name}
-      checked={value === option.value} disabled={disabled} onChange={() => onChange(option.value)}/>{option.label}</label>)}
+    {options.map(option => {
+      const id = name + '-' + option.value;
+      return <label key={option.value} htmlFor={id}><input type="radio" id={id} name={name} value={option.value}
+        checked={value === option.value} disabled={disabled} onChange={() => onChange(option.value)}/><span>{option.label}</span></label>;
+    })}
   </div>;
 }
 

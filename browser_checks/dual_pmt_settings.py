@@ -812,6 +812,8 @@ def main():
             page.route("**/*", route_request)
             page.goto(UI + "/tests/dual-pmt-settings.html")
             dialog = page.get_by_role("dialog", name="Model provider")
+            primary = dialog.get_by_role("tab", name="Primary", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
             provider = dialog.get_by_role("combobox", name="Provider", exact=True)
             model = dialog.get_by_role("combobox", name="Model", exact=True)
             thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
