@@ -1766,9 +1766,9 @@ with sync_playwright() as playwright:
         dialog.get_by_text("Connected as staged-chatgpt@example.invalid.", exact=True)
     ).to_be_visible()
     expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_enabled()
-    expect(
-        dialog.get_by_role("button", name="Use selected connection", exact=True)
-    ).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Use selected connection", exact=True)).to_have_count(
+        0
+    )
     expect(
         dialog.get_by_text("Model access is paused until a verified provider is selected.")
     ).to_have_count(0)
