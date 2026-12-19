@@ -1321,7 +1321,7 @@ with sync_playwright() as playwright:
     primary_pill.press("ArrowDown")
     expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-        "Top $ · High · Pro"
+        "Top $$ · High · Pro"
     )
     assert count(mode_path) == original_writes + 2
     primary_pill.click(position={"x": 15, "y": 5})

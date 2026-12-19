@@ -382,6 +382,9 @@
 .project-settings-dialog.model-provider-dialog .model-provider-verification {
   display: grid; justify-items: start; gap: 10px; width: 100%; min-width: 0;
 }
+.project-settings-dialog.model-provider-dialog .model-provider-verification-action {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div:empty { display: none; }
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div { width: 100%; min-width: 0; scroll-margin-block: 4px; }
 .project-settings-dialog.model-provider-dialog .model-provider-step-controls { column-gap: 12px; }

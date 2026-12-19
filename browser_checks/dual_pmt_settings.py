@@ -784,7 +784,13 @@ def main():
             page.wait_for_timeout(1000)
             assert not test_ids and not execute_ids
             select(thinking, "high")
-            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            succeeded = dialog.get_by_text("Succeeded", exact=True)
+            expect(succeeded).to_be_visible()
+            button_box, success_box = test_model.bounding_box(), succeeded.bounding_box()
+            assert button_box and success_box
+            assert success_box["x"] >= button_box["x"] + button_box["width"]
+            centers = [box["y"] + box["height"] / 2 for box in (button_box, success_box)]
+            assert abs(centers[0] - centers[1]) <= 2
             assert len(test_ids) == len(execute_ids) == 1
             summary = dialog.get_by_role("region", name="Connection summary")
             expect(summary).to_contain_text("Primary uses ChatGPT")

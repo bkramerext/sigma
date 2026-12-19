@@ -407,12 +407,14 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
   const [error, setError] = useState('');
   const request = useRef<AbortController | null>(null);
   const outcome = useRef<HTMLDivElement | null>(null);
+  const actionRow = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     setBusy(false); setSuccess(''); setError('');
     return () => { request.current?.abort(); request.current = null; };
   }, [transport, disabled]);
   useLayoutEffect(() => {
-    if (error || success) outcome.current?.scrollIntoView({ block: 'nearest' });
+    if (error) outcome.current?.scrollIntoView({ block: 'nearest' });
+    else if (success) actionRow.current?.scrollIntoView({ block: 'nearest' });
   }, [error, success]);
   async function test(automaticTest = false) {
     if (disabled || request.current || !catalog || !transport.modelTestPreview
@@ -479,12 +481,14 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       : 'Checks the original test result first. If authorized, sends a short real request to the saved model to verify it responds. Provider usage charges may apply; ordinary tests are limited to $0.01. An attempted request is never automatically retried.';
   return <div className="model-provider-verification">
     {gemini && !disabled && <p className="settings-hint">If available, the authorized one-time Gemini test may cost up to $1.58. Ordinary tests remain limited to $0.01.</p>}
-    <button type="button" className="text-view-link" data-tooltip={testHelp} disabled={disabled || busy || !catalog
-      || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
-      onClick={() => void test()}>Test model</button>
-    {busy && <p className="settings-hint" role="status">Testing model…</p>}
-    <div ref={outcome}>
+    <div className="model-provider-verification-action" ref={actionRow}>
+      <button type="button" className="text-view-link" data-tooltip={testHelp} disabled={disabled || busy || !catalog
+        || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
+        onClick={() => void test()}>Test model</button>
+      {busy && <p className="settings-hint" role="status">Testing model…</p>}
       {success && <p className="settings-hint" role="status">{success}</p>}
+    </div>
+    <div ref={outcome}>
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
   </div>;
