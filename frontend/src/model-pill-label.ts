@@ -18,8 +18,8 @@ export function compactModelName(model: Model): string {
 export function shortModelPillModel(model: Model): string {
   const embedded = terminalTier.exec(model.label);
   const tier = relativeTier(model) || embedded?.[1] || embedded?.[2] || '';
-  // The provider already occupies the first line: move Gemini's version after its name.
-  const name = compactModelName(model).replace(/^Gemini\s+(\d+(?:\.\d+)*)\s+(.+)$/i, '$2 $1');
+  // Gemini is already on the provider line; retain the catalog's model-name order.
+  const name = compactModelName(model).replace(/^Gemini\s+(?=\S)/i, '');
   return name + (tier ? ' ' + tier : '');
 }
 export function shortModelPillLine(model: Model, thinking: string, mode?: string): string {
