@@ -150,7 +150,7 @@ def main():
             thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
             secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
             test_model = dialog.get_by_role("button", name="Test model", exact=True)
-            use_connection = dialog.get_by_role("button", name="Use selected connection")
+            use_connection = dialog.get_by_role("button", name="Use API key")
 
             def open_dialog():
                 page.get_by_role("button", name="Open provider fixture").click()
@@ -256,21 +256,29 @@ def main():
             assert len(fixture.mutations) == 1
             accepted = fixture.readback()
 
-            # A different method is a draft, never an implicit payer or PMT edit.
+            # The explicit account radio choice reuses its verified account
+            # without a second confirmation or a new OAuth exchange.
             method.get_by_role("radio", name="Account sign-in", exact=True).click()
-            expect(model).to_have_count(0)
-            expect(thinking).to_have_count(0)
-            expect(test_model).to_have_count(0)
-            assert fixture.selected["secondary"] != PERSONAL
-            assert fixture.readback() == accepted
-            # Return to the exact committed parent; fresh catalog restores
-            # its saved pair without another payer or preference write.
-            expect(model).to_have_count(0)
-            expect(thinking).to_have_count(0)
+            expect(
+                dialog.get_by_role("button", name="Change account...", exact=True)
+            ).to_be_visible()
+            expect(use_connection).to_have_count(0)
+            expect(model).to_be_visible()
+            assert fixture.selected == {"primary": SPONSORED, "secondary": PERSONAL}
+            assert fixture.readback().primary == accepted.primary
+            assert len(fixture.mutations) == 2
+            # Direct API billing still requires a deliberate payer activation.
             method.get_by_role("radio", name="API key", exact=True).click()
+            expect(model).to_have_count(0)
+            expect(use_connection).to_be_enabled()
+            assert fixture.selected["secondary"] == PERSONAL
+            use_connection.click()
             expect(model).to_have_attribute("data-value", "gpt-6-sol")
             expect(thinking).to_have_attribute("data-value", "medium")
-            assert fixture.readback() == accepted
+            assert fixture.selected == {"primary": SPONSORED, "secondary": DIRECT}
+            assert fixture.readback().primary == accepted.primary
+            assert len(fixture.mutations) == 3
+            accepted = fixture.readback()
             close_dialog()
             open_dialog()
             secondary.click()
@@ -309,7 +317,6 @@ def main():
             expect(test_model).to_have_count(0)
             # Exercise actual account capabilities and independent slot state.
             method.get_by_role("radio", name="Account sign-in", exact=True).click()
-            use_connection.click()
             mode = dialog.get_by_role("radiogroup", name="Mode", exact=True)
             expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
             select(thinking, "high")

@@ -394,7 +394,6 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
           onBusyChange={setGeminiBusy} onCommittingChange={setGeminiCommitting}
           onConfirmed={() => setGeminiReadRevision(n => n + 1)}/>} 
       </>}
-      {enabled && kind !== 'gemini' && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {!writable && !conflicted && enabled && kind !== 'gemini' && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
@@ -648,6 +647,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const catalog = catalogs[slot];
   const savedConnectionId = slot === 'primary' ? primaryId : secondaryId;
   const committedDraft = !!savedConnectionId && existing?.connection_id === savedConnectionId;
+  const accountConnected = kind === 'chatgpt' && method === 'account' && committedDraft && existing?.availability === 'available' && master;
   const selectedKeyRevision = slot === 'primary' ? primaryKeyRevision : secondaryKeyRevision;
   const activeCatalog = enabled && methodReady && !changing && !catalogError && currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
     && catalog.keyRevision === selectedKeyRevision ? catalog.catalog : undefined;
@@ -919,6 +919,17 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     setCostPending(null); setError(''); setHandoff('');
     setMethodChosen(true); setMethod(next);
     setAuthorizing(false); setChecking(false);
+    // Selecting Account sign-in explicitly chooses the existing account, if
+    // one is available. Do not make the user confirm the same choice twice.
+    // Merely opening the dialog must never enable a payer or unpause access.
+    if (next === 'account') {
+      const saved = inventoryRef.current;
+      const chosen = connectionForMethod(saved, 'chatgpt', next, slot);
+      const effective = slot === 'primary' ? saved.effective_connection_id : saved.secondary?.effective_connection_id;
+      if (chosen?.availability === 'available' && (chosen.connection_id !== effective || saved.model_selection_enabled === false || saved.mode === 'browse')) {
+        await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true, slot));
+      }
+    }
   }
   async function configureKey(key: string | null, keyRevision: string) {
     if (!directKeySupported || !transport.configureApiKey || !writable || switchBlocked) return false;
@@ -933,7 +944,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     return ok;
   }
   async function useMethodConnection() {
-    if (!directKeySupported || !existing || existing.availability !== 'available' || !writable || switchBlocked) return;
+    // API-key activation remains explicit and separate from shared key storage.
+    if (method !== 'api_key' || !directKeySupported || !existing || existing.availability !== 'available' || !writable || switchBlocked) return;
     if (existing.connection_id === savedConnectionId) return;
     if (await applySelection((rev, signal) => transport.select(existing.connection_id, rev, signal, true, slot))) {
       setCatalogReload(value => value + 1);
@@ -1025,18 +1037,20 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           {directKeySupported && <ProviderRadios name={heading + '-method'} label="Connection method" value={methodChosen ? method : ''}
             options={[{value:'account', label:'Account sign-in'}, {value:'api_key', label:'API key'}]}
             disabled={!writable || locked || authorizing} onChange={value => void chooseMethod(value as ConnectionMethod)}/>}
-          {methodReady && method === 'account' && <div className="model-provider-inline model-provider-branch">
-            {(personal?.account_label || (!changing && existing?.account_label)) && <span className="settings-hint">{personal?.account_label ?? existing?.account_label}</span>}
-            {!authorizing && <button className="text-view-link" type="button" disabled={!personalSupported || locked} onClick={() => void beginAccount()}>Connect...</button>}
-            {authorizing && <span className="settings-hint" role="status">Authorizing account sign-in…</span>}
-            {changing && !personal && <button className="text-view-link" type="button" disabled={!writable || locked} onClick={() => void abandonAuthorization()}>Cancel sign-in</button>}
-            {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open account chooser</a>}
+          {methodReady && method === 'account' && <div className="model-provider-account-stack">
+            {accountConnected && !changing && <span className="settings-hint">{existing?.account_label ? 'Connected as ' + existing.account_label + '.' : 'Connected.'}</span>}
+            {!authorizing && <button className="text-view-link" type="button" disabled={!personalSupported || locked} onClick={() => void beginAccount()}>{accountConnected ? 'Change account...' : 'Connect...'}</button>}
+            {(authorizing || changing && !personal || handoff) && <div className="model-provider-inline model-provider-branch">
+              {authorizing && <span className="settings-hint" role="status">Authorizing account sign-in…</span>}
+              {changing && !personal && <button className="text-view-link" type="button" disabled={!writable || locked} onClick={() => void abandonAuthorization()}>Cancel sign-in</button>}
+              {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open account chooser</a>}
+            </div>}
           </div>}
           {methodReady && method === 'api_key' && (directKeySupported
             ? <DirectApiKeyFields transport={transport} disabled={!writable || switchBlocked} revision={inventory.api_key_revision} configure={configureKey}/>
             : <span className="settings-hint">API-key configuration unavailable.</span>)}
-          {directKeySupported && !authorizing && methodReady && existing?.availability === 'available' && existing.connection_id !== savedConnectionId &&
-            <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => void useMethodConnection()}>Use selected connection</button>}
+          {directKeySupported && method === 'api_key' && !authorizing && methodReady && existing?.availability === 'available' && existing.connection_id !== savedConnectionId &&
+            <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => void useMethodConnection()}>Use API key</button>}
         </div>
       </ProviderStep>}
       {signedIn && enabled && !allowGemini && kind === 'gemini' && <p className="settings-hint">The saved provider is unavailable. Choose a supported provider.</p>}
@@ -1094,7 +1108,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/></ProviderStep>}
       {!error && enabled && methodReady && committedDraft && catalogError && <>{!catalogErrorDismissed && <ProviderErrorToast message={catalogError} dismiss={() => setCatalogErrorDismissed(true)}/>}<button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => invalidateHierarchyCatalog()}>Retry</button></>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
-      {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
     {dual && <div className={`model-provider-swap-footer model-provider-swap-footer-${slot}`}>
