@@ -7,7 +7,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -374,7 +374,6 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button>}
         {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <button type="button" className="text-view-link" disabled={!geminiSetupAvailable || busy || geminiBusy || geminiStatus === 'checking'} onClick={() => geminiSetup.current?.begin()}>{geminiConnections.some(row => row.status === 'confirmed') ? 'Change account' : 'Connect'}</button>}
       </div>
-      {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
       {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {!writable && !conflicted && <p className="settings-hint" role="status">{statusCheck === 'checking' ? 'Checking provider status…' : statusCheck === 'unavailable' ? signedOut ? 'A verified SIGMA session is still required. Sign in with Google.' : 'Provider status is still unavailable. Retry or check your SIGMA configuration.' : signedOut ? 'Provider configuration requires a verified SIGMA session.' : 'Provider status could not be confirmed.'} <button className="text-view-link" type="button" disabled={statusCheck === 'checking'} onClick={() => void checkStatus()}>Check status</button></p>}
       {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <>
@@ -568,6 +567,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const inventoryRef = useRef(currentInventory);
   const mounted = useRef(true);
   const automaticAttempt = useRef('');
+  const defaultAttempts = useRef(new Set<string>());
   const pendingModelTest = useRef<{ slot: PMTSlot; revision: string } | null>(null);
   const [slot, setSlot] = useState<PMTSlot>(initialSlot);
   const dual = !!inventory.secondary && !!transport.swap;
@@ -1012,6 +1012,21 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       setCatalogReload(value => value + 1);
     }
   }
+  // Only the selected, available payer's freshly read catalog can initialize
+  // missing preferences. The same CAS/receipt path as an explicit edit applies.
+  const defaultPair = activeCatalog ? missingModelDefaults(activeCatalog) : null;
+  useEffect(() => {
+    if (!defaultPair || !activeCatalog || !savedConnectionId || !writable || switchBlocked
+      || !enabled || !master || !committedDraft || existing?.availability !== 'available'
+      || error || catalogError || catalog?.selectionRevision !== inventory.revision
+      || committing.current || cancelling.current) return;
+    const key = JSON.stringify([slot, savedConnectionId, selectedKeyRevision,
+      activeCatalog.selected_model_id, activeCatalog.selected_thinking_id, savedMode]);
+    if (defaultAttempts.current.has(key)) return;
+    defaultAttempts.current.add(key);
+    void savePair(defaultPair.model, defaultPair.thinking);
+  }, [defaultPair, activeCatalog, savedConnectionId, writable, switchBlocked, enabled, master,
+    committedDraft, existing, error, catalogError, catalog, inventory.revision, slot, selectedKeyRevision, savedMode]);
   const effortMemoryKey = (id: string) => JSON.stringify([slot, kind, method, savedConnectionId, selectedKeyRevision, id, savedMode]);
   function chooseModel(id: string) {
     const next = modelChoices.find(model => model.id === id);
@@ -1045,10 +1060,26 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     : kind === 'gemini' ? [existing?.account_label, existing?.project_id && 'Google Cloud project ' + existing.project_id].filter(Boolean).join(', ')
     : method === 'api_key' ? ' via API key' : existing?.account_label ? ' as ' + existing.account_label : ' via account sign-in';
   const thinkingLabel = currentModel?.efforts.find(effort => effort.id === activeCatalog?.selected_thinking_id)?.label;
-  const connectionSummary = slotLabel + ' uses ' + providerLabels[kind]
+  const completeSummary = slotLabel + ' uses ' + providerLabels[kind]
     + (kind === 'gemini' && fundingLabel ? ' (' + fundingLabel + ')' : fundingLabel)
     + ' with ' + (currentModel?.label ?? '') + ' at ' + (thinkingLabel ?? '') + ' thinking'
     + (showMode && savedMode ? ' in ' + (modeChoices.find(mode => mode.id === savedMode)?.label ?? savedMode) + ' mode' : '') + '.';
+  const completeConnection = !!activeCatalog && catalogSelectionUsable(activeCatalog);
+  const providerDescription = providerLabels[kind] + (kind === 'gemini' && fundingLabel ? ' (' + fundingLabel + ')' : fundingLabel);
+  const connectionSummary = !signedIn ? 'Sign in to SIGMA to select a model provider.'
+    : !enabled ? slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.'
+      : inventory.mode === 'browse' ? 'Model access is disabled.' : 'Choose a provider.'
+    : changing || authorizing ? authorizing && kind === 'chatgpt' ? 'Authorizing account sign-in…'
+      : kind === 'gemini' && checking ? 'Verifying Google Cloud project access…' : 'Completing ' + providerLabels[kind] + ' connection…'
+    : requested && !savedConnectionId ? 'The saved ' + slotLabel + ' connection is unavailable.'
+    : !committedDraft || !methodReady ? slotLabel + ' is not connected to ' + providerLabels[kind] + '.'
+    : !currentRevision || unresolved ? 'The saved connection needs to be refreshed.'
+    : catalogError ? slotLabel + ' is connected to ' + providerDescription + ', but its model catalog is unavailable.'
+    : completeConnection ? completeSummary
+    : error ? slotLabel + ' model selection could not be updated.'
+    : busy || defaultPair ? 'Selecting the lowest available model and thinking for ' + providerDescription + '.'
+    : !activeCatalog ? 'Checking available models for ' + providerDescription + '.'
+    : slotLabel + ' is connected to ' + providerDescription + ', but no usable model selection is available.';
   return <dialog ref={dialog} className="project-settings-dialog model-provider-dialog" aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); void dismiss(); }}>
     <div className="settings-header model-provider-heading">
@@ -1066,17 +1097,15 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
         disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/></ProviderStep>
       {!enabled && <p className="settings-hint model-provider-caption">{slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.' : inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider.'}</p>}
-      {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
+      {!signedIn && <p className="settings-hint"><a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt' && <ProviderStep label="Connection">
         <div className="model-provider-connection-stack">
           {directKeySupported && <ProviderRadios name={heading + '-method'} label="Connection method" value={methodChosen ? method : ''}
             options={[{value:'account', label:'Account sign-in'}, {value:'api_key', label:'API key'}]}
             disabled={!writable || locked || authorizing} onChange={value => void chooseMethod(value as ConnectionMethod)}/>}
           {methodReady && method === 'account' && <div className="model-provider-account-stack">
-            {accountConnected && !changing && <span className="settings-hint">{existing?.account_label ? 'Connected as ' + existing.account_label + '.' : 'Connected.'}</span>}
             {!authorizing && <button className="text-view-link" type="button" disabled={!personalSupported || locked} onClick={() => void beginAccount()}>{accountConnected ? 'Change account...' : 'Connect...'}</button>}
             {(authorizing || changing && !personal || handoff) && <div className="model-provider-inline model-provider-branch">
-              {authorizing && <span className="settings-hint" role="status">Authorizing account sign-in…</span>}
               {changing && !personal && <button className="text-view-link" type="button" disabled={!writable || locked} onClick={() => void abandonAuthorization()}>Cancel sign-in</button>}
               {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open account chooser</a>}
             </div>}
@@ -1093,7 +1122,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         <ProviderStep label="Account">
           {(discovery?.account_label || (!changing && existing?.account_label)) && <span className="settings-hint">{discovery?.account_label ?? existing?.account_label}</span>}
           <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing?.availability === 'available' ? 'Change account' : existing || reconnectAvailable ? 'Reconnect' : 'Connect'}</button>
-          {authorizing && <span className="settings-hint" role="status">Authorizing…</span>}
           {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google sign-in</a>}
         </ProviderStep>
         {discovery ? <ProviderStep label="Project">
@@ -1109,7 +1137,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         </ProviderStep> : !changing && existing && <ProviderStep label="Project"><span className="settings-hint">Google Cloud project: {existing.project_id}.{existing.availability !== 'available' && ' Connection unavailable.'}</span>
           <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => void disconnectGemini(existing)}>Disconnect Gemini</button></ProviderStep>}
       </>}
-      {dual && requested && !savedConnectionId && master && <p className="settings-hint" role="status">The saved {slot === 'primary' ? 'Primary' : 'Secondary'} connection is unavailable.</p>}
       {changing && kind === 'gemini' && verified === project && stagedModels.length > 0 && <>
         <ProviderStep label="Model"><SigmaSelect ariaLabel="Gemini Model" className="sigma-select-compact" value={stagedModel} options={[{value: '', label: 'Choose a model', disabled: true}, ...stagedModels.map(m => ({value: m.id, label: modelDisplayLabel(m)}))]} disabled={busy || checking || authorizing} onChange={value => {setStagedModel(value); setStagedThinking('');}}/></ProviderStep>
         {stagedModel && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Gemini Thinking" className="sigma-select-compact" value={stagedThinking} options={[{value: '', label: 'Choose Thinking', disabled: true}, ...(stagedModels.find(m => m.id === stagedModel)?.efforts.map(e => ({value: e.id, label: e.label})) ?? [])]} disabled={busy || checking || authorizing || !stagedModel} onChange={setStagedThinking}/></ProviderStep>}
@@ -1131,22 +1158,21 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>
         </div>}
       </>}
-      {enabled && master && !changing && committedDraft && !activeCatalog && !catalogError && <p className="settings-hint" role="status">Checking available models and Thinking for this connection…</p>}
 
 
-      {enabled && master && activeCatalog && !catalogSelectionUsable(activeCatalog) && <p className="settings-hint" role="alert">Connection incomplete: choose an available Model and Thinking. Account or key configuration alone is not a usable model connection.</p>}
       {!error && enabled && methodReady && committedDraft && catalogError && <>{!catalogErrorDismissed && <ProviderErrorToast message={catalogError} dismiss={() => setCatalogErrorDismissed(true)}/>}<button type="button" className="text-view-link" disabled={switchBlocked} onClick={() => invalidateHierarchyCatalog()}>Retry</button></>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
-      {enabled && methodReady && !changing && !busy && !costPending && !error && !catalogError && activeCatalog && catalogSelectionUsable(activeCatalog) && <section className="model-provider-connection-summary" aria-label="Connection summary">
-        <p>{connectionSummary}</p>
-        <ProviderModelTestPanel
+      <section className="model-provider-connection-summary" aria-label="Connection summary">
+        <p role="status">{connectionSummary}</p>
+        {enabled && methodReady && !changing && !busy && !costPending && !error && !catalogError && activeCatalog && completeConnection && <ProviderModelTestPanel
         key={JSON.stringify(['model-test', hierarchyEpoch, slot, inventory.revision, currentInventory.revision, selectedKeyRevision, currentInventory.api_key_revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         automatic={automaticTestReady} claimAutomatic={claimAutomaticTest}
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)
-          || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/></section>}
+          || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>}
+      </section>
     </div>
     {dual && <div className={`model-provider-swap-footer model-provider-swap-footer-${slot}`}>
       <button type="button" className="text-view-link" data-tooltip="Swap the two saved provider/model preferences atomically." disabled={!master || !writable || !swapAllowed || !swapReady}

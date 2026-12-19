@@ -100,6 +100,24 @@ export function eligibleModels(catalog: Catalog): Model[] {
 export function compatibleEffort(model: Model, current: string | null): string | null {
   return model.efforts.find(e => e.id === current)?.id ?? model.efforts[0]?.id ?? null;
 }
+/** Fill absent preferences only; never replace an explicit unavailable choice. */
+export function missingModelDefaults(catalog: Catalog): {model: Model; thinking: string} | null {
+  if (catalog.selected_model_id && catalog.selected_thinking_id) return null;
+  const price = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
+  const choices = eligibleModels(catalog).filter(model => modeCompatible(model, catalog.selected_mode_id));
+  const model = catalog.selected_model_id
+    ? choices.find(candidate => candidate.id === catalog.selected_model_id)
+    : [...choices].sort((a, b) => price(a) - price(b) || a.label.localeCompare(b.label))[0];
+  if (!model) return null;
+  // Provider catalogs need not list reasoning efforts from lowest to highest.
+  const order = ['none', 'instant', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra_high', 'max', 'pro'];
+  const rank = (effort: Effort) => {
+    const index = order.indexOf(effort.id.toLowerCase().replaceAll('-', '_'));
+    return index < 0 ? order.length : index;
+  };
+  const thinking = [...model.efforts].sort((a, b) => rank(a) - rank(b))[0];
+  return thinking ? {model, thinking: thinking.id} : null;
+}
 export function catalogMatches(catalog: Catalog, connection: Connection): boolean {
   return catalog.connection_id === connection.connection_id;
 }

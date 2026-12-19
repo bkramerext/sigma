@@ -348,7 +348,9 @@ def main():
             body = dialog.locator(".model-provider-fields")
             body.evaluate("(el) => {el.scrollTop = 0}")
             toast = rejected_native_test()
-            assert body.evaluate("(el) => el.scrollTop") == 0
+            # The bottom summary may overflow the fixed-height dialog; the
+            # diagnostic must scroll into view without moving the modal header.
+            expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
             action_box = test_model.bounding_box()
             toast_box = toast.bounding_box()
             assert action_box and toast_box

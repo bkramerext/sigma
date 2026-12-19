@@ -1737,7 +1737,9 @@ with sync_playwright() as playwright:
     state["personal_policy_denied"] = False
     dialog.get_by_role("button", name="Change account...", exact=True).click()
     expect(
-        dialog.get_by_text("Connected as staged-chatgpt@example.invalid.", exact=True)
+        dialog.get_by_role("region", name="Connection summary").get_by_text(
+            re.compile("staged-chatgpt@example.invalid")
+        )
     ).to_be_visible()
     expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_enabled()
     assert count("personal/stage/commit-selection") == 1
@@ -1764,7 +1766,9 @@ with sync_playwright() as playwright:
     assert not state["model_selection_enabled"]
     method.get_by_role("radio", name="Account sign-in", exact=True).check()
     expect(
-        dialog.get_by_text("Connected as staged-chatgpt@example.invalid.", exact=True)
+        dialog.get_by_role("region", name="Connection summary").get_by_text(
+            re.compile("staged-chatgpt@example.invalid")
+        )
     ).to_be_visible()
     expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_enabled()
     expect(dialog.get_by_role("button", name="Use selected connection", exact=True)).to_have_count(

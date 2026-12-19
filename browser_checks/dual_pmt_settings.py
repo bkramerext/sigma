@@ -760,9 +760,10 @@ def main():
             )
             fixture = SettingsFixture(configured=True)
             fixture.selected = {"primary": PERSONAL, "secondary": PERSONAL}
-            fixture.models[PERSONAL] = (("gpt-6.1-sol", "Sol"),)
+            fixture.models[PERSONAL] = (("gpt-6.1-sol", "Sol"), ("gpt-6-luna", "Luna"))
             for slot in ("primary", "secondary"):
                 fixture.preferences[slot, PERSONAL] = ("gpt-6.1-sol", "medium", 1)
+            fixture.preferences["secondary", PERSONAL] = (None, None, 1)
             test_ids.clear()
             execute_ids.clear()
             original_results.clear()
@@ -792,6 +793,16 @@ def main():
             visible_pair(fixture.readback().primary)
             page.wait_for_timeout(1000)
             assert len(test_ids) == len(execute_ids) == 1
+            secondary.click()
+            expect(model).to_have_attribute("data-value", "gpt-6-luna")
+            expect(thinking).to_have_attribute("data-value", "low")
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(test_ids) == len(execute_ids) == 2
+            assert fixture.preferences["secondary", PERSONAL][:2] == ("gpt-6-luna", "low")
+            expect(summary).to_contain_text("Secondary uses ChatGPT")
+            expect(summary).to_contain_text("Low thinking")
+            expect(dialog.locator(".model-provider-billing")).to_have_count(0)
+            expect(dialog.get_by_text("Connection incomplete", exact=False)).to_have_count(0)
             close_dialog()
 
             # The reviewed one-shot Gemini authorization is never consumed

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('ChatGPT connection method never substitutes another payer or slot', () => {
@@ -550,4 +550,15 @@ test('ChatGPT sign-in reports policy and grant failures without exposing provide
   assert.match(personalAuthorizationMessage('expired'), /expired/);
   assert.match(personalAuthorizationMessage('timeout'), /Cancel the pending sign-in/);
   assert.doesNotMatch(personalAuthorizationMessage('synthetic-secret', 'synthetic-secret'), /synthetic-secret/);
+});
+
+test('absent model defaults to cheapest eligible model and lowest advertised thinking', () => {
+  const expensive = { id: 'expensive', label: 'Expensive', availability: 'available', relative_cost: '$$$', efforts: [{id: 'high', label: 'High'}] };
+  const cheap = { ...expensive, id: 'cheap', relative_cost: '$', efforts: [{id: 'high', label: 'High'}, {id: 'medium', label: 'Medium'}, {id: 'minimal', label: 'Minimal'}] };
+  const blocked = { ...cheap, id: 'blocked', availability: 'unavailable' };
+  const catalog = { connection_id: 'c', revision: '1', models: [blocked, expensive, cheap], selected_model_id: null, selected_thinking_id: null };
+  assert.deepEqual(missingModelDefaults(catalog), {model: cheap, thinking: 'minimal'});
+  assert.deepEqual(missingModelDefaults({...catalog, selected_model_id: expensive.id}), {model: expensive, thinking: 'high'});
+  assert.equal(missingModelDefaults({...catalog, selected_model_id: 'blocked'}), null);
+  assert.equal(missingModelDefaults({...catalog, selected_model_id: cheap.id, selected_thinking_id: 'high'}), null);
 });
