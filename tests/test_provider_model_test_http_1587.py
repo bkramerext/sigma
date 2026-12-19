@@ -12,8 +12,10 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 import test_provider_sponsored_route_1340 as sponsored_fixture
 from fastapi import FastAPI
+from pydantic_ai.messages import ModelRequest, UserPromptPart
 
 from sigma import (
     ai_store,
@@ -26,10 +28,18 @@ from sigma import (
     login_sessions,
     openai_connection,
 )
-from sigma.inference_adapter import dispatch_openai
+from sigma.inference_adapter import CredentialLease, InferenceBinding, dispatch_openai
+from sigma.inference_vertex import dispatch_vertex
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_model_test import _explicit_selection
+from sigma.provider_inventory import reviewed_vertex_capability
+from sigma.provider_model_test import (
+    ROUTINE_LIMITS,
+    ROUTINE_PROMPT,
+    DiagnosticResponse,
+    _explicit_selection,
+    _routine_schema,
+)
 from sigma.provider_native_claims import _schema as native_schema
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_registration import ProviderRegistration
@@ -210,6 +220,85 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.post(path, params=params)).status_code, 404)
             reserve.assert_not_called()
             execute.assert_not_called()
+
+    async def test_routine_probe_uses_real_structured_vertex_adapter(self):
+        binding = InferenceBinding(
+            owner=self.browser.owner,
+            project="fixture",
+            operation_id=str(uuid4()),
+            attempt_id=str(uuid4()),
+            connection_id="fixture-gemini",
+            family="vertex",
+            kind="gemini",
+            funding="google_project",
+            inference_principal="fixture-subject",
+            billing_project="fixture-project",
+            location="global",
+            authorization_generation="fixture-generation",
+            model="gemini-3.6-flash",
+            effort="low",
+        )
+        sends = []
+
+        async def admit(wire, _lease, _claim):
+            body = json.loads(wire.body)
+            self.assertEqual(
+                body["contents"], [{"role": "user", "parts": [{"text": ROUTINE_PROMPT}]}]
+            )
+            self.assertTrue(_routine_schema(body["generationConfig"]), body)
+            self.assertEqual(wire.output_limit, ROUTINE_LIMITS.output_tokens)
+
+        authority = SimpleNamespace(
+            resolve=AsyncMock(return_value=CredentialLease(binding, {"access_token": "fixture"})),
+            before_dispatch=AsyncMock(side_effect=admit),
+            finish=AsyncMock(),
+        )
+
+        def upstream(request):
+            sends.append(request.url.path)
+            return httpx2.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": '{"answer":"OK"}'}],
+                            },
+                            "finishReason": "STOP",
+                            "index": 0,
+                        }
+                    ],
+                    "modelVersion": binding.model,
+                    "responseId": "fixture-response",
+                    "usageMetadata": {
+                        "promptTokenCount": 12,
+                        "candidatesTokenCount": 6,
+                        "thoughtsTokenCount": 0,
+                        "cachedContentTokenCount": 0,
+                        "totalTokenCount": 18,
+                    },
+                },
+            )
+
+        observations = []
+        answer = await dispatch_vertex(
+            binding,
+            capability=reviewed_vertex_capability(binding),
+            messages=[ModelRequest(parts=[UserPromptPart(ROUTINE_PROMPT)])],
+            schema=DiagnosticResponse,
+            limits=ROUTINE_LIMITS,
+            authority=authority,
+            transport=httpx2.MockTransport(upstream),
+            on_observation=observations.append,
+        )
+        self.assertEqual(answer.answer, "OK")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(authority.before_dispatch.await_count, 1)
+        self.assertEqual(authority.finish.await_count, 1)
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0].receipt.state, "terminal")
+        self.assertEqual(observations[0].terminal_reason, "STOP")
 
     async def test_explicit_routine_gemini_uses_reviewed_budget_without_grant(self):
         client, _ = await self.prepare_saved_slots()

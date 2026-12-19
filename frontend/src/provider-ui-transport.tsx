@@ -316,8 +316,18 @@ return {
     return fence.run(signal, async scoped => {
       const id = journal.modelTestId(slot, selectionRevision, preferenceRevision, diagnosticScope, routine);
       const query = new URLSearchParams({ slot, operation_id: id, ...(routine ? {routine: 'true'} : {}) });
-      const preview = modelTestPreviewValue(await request('providers/model-test/preview?' + query, scoped, 'POST'), slot, id);
-      return journal.bindPreview(preview, scoped, diagnosticScope);
+      const path = 'providers/model-test/preview?' + query;
+      let value: unknown;
+      try { value = await request(path, scoped, 'POST'); }
+      catch (cause) {
+        // Preview does not dispatch or reserve. Retrying it is safe, but the
+        // execute POST below always preserves the exact original attempt.
+        if (!routine || scoped.aborted || !(cause instanceof TypeError || (cause instanceof ProviderRequestError
+          && [502, 503, 504].includes(cause.status ?? 0)))) throw cause;
+        await wait(scoped);
+        value = await request(path, scoped, 'POST');
+      }
+      return journal.bindPreview(modelTestPreviewValue(value, slot, id), scoped, diagnosticScope);
     });
   },
   async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope, automatic = false) {

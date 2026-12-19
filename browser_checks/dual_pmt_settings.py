@@ -106,9 +106,9 @@ def main():
                             )
                             return
                         catalog = fixture.catalog(GEMINI, slot)
-                        routine = (
-                            test_scenario == "routine_success" and query.get("routine") == ["true"]
-                        )
+                        routine = test_scenario.startswith("routine_") and query.get("routine") == [
+                            "true"
+                        ]
                         one_shot = test_scenario.startswith("one_shot") and not routine
                         used = one_shot and one_shot_spent and test_scenario != "one_shot_race"
                         ready = test_scenario not in ("blocked", "metadata_denied") and not used
@@ -257,7 +257,7 @@ def main():
                         assert consent["budget_commitment"] == "a" * 64
                         assert consent["scope_commitment"] == "b" * 64
                         assert consent["one_shot"] is test_scenario.startswith("one_shot")
-                        if test_scenario == "routine_success":
+                        if test_scenario.startswith("routine_"):
                             assert consent["routine"] is True
                         assert "authorization_mode" not in consent
                         assert "maximum_test_liability_usd" not in consent
@@ -271,7 +271,13 @@ def main():
                         http = (
                             200
                             if test_scenario
-                            in ("success", "lost_success", "one_shot_lost", "routine_success")
+                            in (
+                                "success",
+                                "lost_success",
+                                "one_shot_lost",
+                                "routine_success",
+                                "routine_lost_success",
+                            )
                             else 404
                         )
                         result = {
@@ -282,7 +288,7 @@ def main():
                             "execution_available": False,
                         }
                         original_results[operation_id] = result
-                        if test_scenario in ("lost_success", "one_shot_lost"):
+                        if test_scenario in ("lost_success", "one_shot_lost", "routine_lost_success"):
                             route.abort()
                         else:
                             route.fulfill(json=result)
@@ -1067,6 +1073,13 @@ def main():
                 expect(test_model).to_be_enabled()
                 assert len(execute_ids) == count
             assert len(set(execute_ids)) == 2 and one_shot_spent
+            # Reconcile a lost execution response automatically; no second send.
+            test_scenario = "routine_lost_success"
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            expect(test_model).to_be_enabled()
+            assert len(set(execute_ids)) == 3
+            expect(toast).to_have_count(0)
             assert not fixture.errors and not escaped
             close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)

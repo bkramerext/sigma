@@ -485,7 +485,16 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
         signal.throwIfAborted();
         phase = 'execute';
         // Explicit selection authorizes only an ordinary bounded diagnostic.
-        result = await transport.modelTestExecute(preview, signal, diagnosticScope);
+        try {
+          result = await transport.modelTestExecute(preview, signal, diagnosticScope);
+        } catch (cause) {
+          if (preview.transport !== 'gemini' || !preview.routine || signal.aborted) throw cause;
+          // A lost POST response is not a reason to send another generation.
+          // Recover the original receipt in this same interaction when possible.
+          result = await transport.modelTestStatus(slot, signal, inventory.revision,
+            catalog.revision, funding, diagnosticScope, false);
+          if (!result) throw cause;
+        }
       }
       if (!controller.signal.aborted) {
         const next = modelTestOutcome(result);
