@@ -676,6 +676,11 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     const generation = catalogFence.current;
     for (const [target, identifier, keyRevision] of [['primary', primaryId, primaryKeyRevision], ['secondary', secondaryId, secondaryKeyRevision]] as const) {
       if (!identifier || (target === 'secondary' && !dual)) continue;
+      const cached = catalogs[target];
+      // A destination read completed by the write belongs to this exact
+      // snapshot. Do not immediately restart the same read and transition.
+      if (cached?.catalog.connection_id === identifier && cached.keyRevision === keyRevision
+        && cached.selectionRevision === inventory.revision && !catalogErrors[target]) continue;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
       void transport.catalog(identifier, signal, target).then(next => {
         if (next.connection_id !== identifier) throw new Error('Unexpected catalog connection');
@@ -793,9 +798,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       return;
     }
     pendingModelTest.current = null;
-    // Reflect the chosen Provider synchronously before the transient lock
-    // disables its dropdown. This is a draft only: no payer/PMT mutation
-    // is implied until the server confirms the selection.
+    // Publish the new provider draft only after cancellation or the confirmed
+    // selection readback, while retaining the previous complete view.
     const reveal = () => {
       automaticAttempt.current = '';
       completed.current = false;
