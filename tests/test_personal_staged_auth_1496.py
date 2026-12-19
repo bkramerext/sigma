@@ -96,6 +96,60 @@ class PersonalStagedRecovery(unittest.TestCase):
             self.assertNotIn("prepared_personal_selection", ai_store.read(path))
 
 
+class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
+    async def request(self, attempt, query):
+        reader = asyncio.StreamReader()
+        reader.feed_data(
+            (f"GET /auth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n\r\n").encode(
+                "ascii"
+            )
+        )
+        reader.feed_eof()
+        writer = Mock()
+        writer.drain = AsyncMock()
+        await chatgpt_auth.callback(attempt, reader, writer)
+        return writer.write.call_args.args[0]
+
+    async def test_untrusted_callback_does_not_claim_success_or_cancel(self):
+        attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")
+        with patch.object(chatgpt_auth, "http", new=AsyncMock()) as provider:
+            response = await self.request(attempt, "state=wrong&code=private-code")
+        provider.assert_not_awaited()
+        self.assertIn(b"400 Bad Request", response)
+        self.assertIn(b"sign-in did not complete", response)
+        self.assertNotIn(b"private-code", response)
+        self.assertEqual(attempt.status, "connecting")
+        self.assertFalse(attempt.consumed)
+
+    async def test_authenticated_malformed_callback_finishes_without_exchange(self):
+        attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")
+        with patch.object(chatgpt_auth, "http", new=AsyncMock()) as provider:
+            response = await self.request(
+                attempt, f"state={attempt.state}&code=private-code&code=duplicate"
+            )
+        provider.assert_not_awaited()
+        self.assertIn(b"400 Bad Request", response)
+        self.assertNotIn(b"private-code", response)
+        self.assertEqual(attempt.status, "failed")
+        self.assertEqual(attempt.diagnostic_code, "callback_invalid")
+        self.assertTrue(attempt.consumed)
+        self.assertIsNone(attempt.staged_record)
+
+    async def test_authenticated_policy_denial_finishes_without_exchange(self):
+        attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")
+        with patch.object(chatgpt_auth, "http", new=AsyncMock()) as provider:
+            response = await self.request(
+                attempt,
+                f"state={attempt.state}&error=3p_delegated_access_policy_denied",
+            )
+        provider.assert_not_awaited()
+        self.assertIn(b"400 Bad Request", response)
+        self.assertNotIn(b"3p_delegated_access_policy_denied", response)
+        self.assertEqual(attempt.status, "declined")
+        self.assertEqual(attempt.diagnostic_code, "organization_policy_denied")
+        self.assertIsNone(attempt.staged_record)
+
+
 class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_callback_cancel_and_receipt_commit(self):
         fixture = sponsored_fixture.SponsoredRouteTests()
@@ -179,6 +233,8 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     chatgpt_auth, "validate_tokens", side_effect=interleave_after_validation
                 ):
                     await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
+            self.assertIn(b"200 OK", writer.write.call_args.args[0])
+            self.assertIn(b"ChatGPT sign-in verified", writer.write.call_args.args[0])
             status = await client.post(
                 "/api/ai/personal/stage/status", json={"attempt_id": attempt_id}
             )
@@ -255,6 +311,10 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertGreaterEqual(expired.status_code, 400)
                     self.assertIsNone(attempt.staged_record)
+                    cancelled = await client.post(
+                        "/api/ai/personal/stage/cancel", json={"pending_id": pending}
+                    )
+                    self.assertEqual(cancelled.status_code, 200, cancelled.text)
                     self.assertEqual(credential_path.read_bytes(), before)
                     pending = await complete(client)
                     selection = {

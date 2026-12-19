@@ -6,7 +6,7 @@ import { RoleModelPill } from './RoleModelPill';
 import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
-import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure } from './provider-ui-transport';
+import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
@@ -824,7 +824,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       }
       closeChooser(); setHandoff('');
     } catch (cause) {
-      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(isPersonal ? 'ChatGPT account authorization failed. Retry.' : geminiMessage(cause, 'Google authorization or project discovery failed. Select Connect to retry.')); }
+      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(isPersonal ? personalAuthorizationFailure(cause) : geminiMessage(cause, 'Google authorization or project discovery failed. Select Connect to retry.')); }
     } finally { if (!controller.signal.aborted) setAuthorizing(false); }
   }
   useEffect(() => {
@@ -1002,8 +1002,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     <div className="settings-header model-provider-heading">
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div>
       {enabled && methodReady && <div className="settings-hint model-provider-billing" role="status">
-        <div>{kind === 'gemini' ? 'Google Cloud project' : kind === 'chatgpt_sponsored' ? 'Sponsored allowance' : method === 'api_key' ? 'User-funded API key' : 'Personal allowance'}</div>
-        <div>{changing ? 'Authorizing' : activeCatalog && catalogSelectionUsable(activeCatalog) ? 'Model selected' : existing?.availability === 'available' ? 'Connection available' : 'Not connected'}</div>
+        <div>{kind === 'gemini' ? 'Google Cloud project' : kind === 'chatgpt_sponsored' ? 'Sponsored allowance' : method === 'api_key' ? 'User-funded API key' : 'Account allowance'}</div>
+        <div>{changing ? kind === 'chatgpt' && !authorizing ? personal ? 'Completing connection' : 'Authorization incomplete' : 'Authorizing' : activeCatalog && catalogSelectionUsable(activeCatalog) ? 'Model selected' : existing?.availability === 'available' ? 'Connection available' : 'Not connected'}</div>
       </div>}
       <DialogDismissButton label="Close model provider" onClick={() => void dismiss()}/>
     </div>
@@ -1028,6 +1028,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           {(personal?.account_label || (!changing && existing?.account_label)) && <span className="settings-hint">{personal?.account_label ?? existing?.account_label}</span>}
           <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>
           {authorizing && <span className="settings-hint" role="status">Authorizing…</span>}
+          {changing && !personal && <button className="text-view-link" type="button" disabled={!writable || locked} onClick={() => void abandonAuthorization()}>Cancel sign-in</button>}
           {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open account chooser</a>}
         </div>}
         {methodReady && method === 'api_key' && (directKeySupported

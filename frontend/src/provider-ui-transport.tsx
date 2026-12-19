@@ -2,9 +2,13 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus } from './provider-ui-contract';
+import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
+class PersonalAuthorizationError extends Error {}
+export function personalAuthorizationFailure(cause: unknown): string {
+  return cause instanceof PersonalAuthorizationError ? cause.message : personalAuthorizationMessage('failed');
+}
 class ModelTestRequestError extends Error {
   constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection' | 'one_shot_used',
     readonly oneShot = false) { super('Model test unavailable'); }
@@ -321,16 +325,26 @@ return {
     return { attempt_id: value.attempt_id, authorization_url: value.authorization_url };
   },
   async waitPersonal(attemptId, signal, onPending) {
-    for (let i = 0; i < 360; i += 1) {
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      const value = await post('personal/stage/status', { attempt_id: attemptId }, signal);
-      if (!record(value)) throw new ProviderRequestError();
-      if (value.status === 'authorizing') { await wait(signal); continue; }
-      if (value.status !== 'account_selection' || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new ProviderRequestError();
-      onPending(value.pending_id);
-      return { pending_id: value.pending_id, account_label: value.account_label };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(310_000)]);
+    try {
+      for (let i = 0; i < 360; i += 1) {
+        deadline.throwIfAborted();
+        const bounded = AbortSignal.any([deadline, AbortSignal.timeout(15_000)]);
+        const value = await post('personal/stage/status', { attempt_id: attemptId }, bounded);
+        bounded.throwIfAborted();
+        if (!record(value)) throw new ProviderRequestError();
+        if (value.status === 'authorizing') { await wait(deadline); continue; }
+        if (value.status !== 'account_selection') throw new PersonalAuthorizationError(personalAuthorizationMessage(value.status, value.diagnostic_code));
+        if (typeof value.pending_id !== 'string' || !value.pending_id || typeof value.account_label !== 'string') throw new ProviderRequestError();
+        onPending(value.pending_id);
+        return { pending_id: value.pending_id, account_label: value.account_label };
+      }
+    } catch (cause) {
+      if (signal.aborted || cause instanceof PersonalAuthorizationError) throw cause;
+      if (cause instanceof ProviderRequestError && cause.status === 400) throw new PersonalAuthorizationError(personalAuthorizationMessage('expired'));
+      throw new PersonalAuthorizationError(personalAuthorizationMessage('timeout'));
     }
-    throw new ProviderRequestError();
+    throw new PersonalAuthorizationError(personalAuthorizationMessage('timeout'));
   },
   async cancelPersonal(id, kind) {
     const result = await post('personal/stage/cancel', kind === 'pending' ? { pending_id: id } : { attempt_id: id });
