@@ -202,7 +202,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   // Separate diagnostic journal: persist only UUID, opaque commitments and
   // the attempted flag, never credentials or private selection fields.
   type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean;
-    selection?: string; preference?: string; blocked?: boolean; funding?: ModelTestFunding };
+    selection?: string; preference?: string; blocked?: boolean; funding?: ModelTestFunding; routine?: boolean };
   const diagnosticKey = (slot: PMTSlot, scope?: string) => {
     if (scope !== undefined && !/^[a-f0-9]{64}$/.test(scope)) throw new OperationUnresolved();
     return 'sigma.model-test.' + epoch + '.' + slot + (scope === undefined ? '' : '.' + scope);
@@ -220,6 +220,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (value.selection !== undefined && typeof value.selection !== 'string')
       || (value.preference !== undefined && typeof value.preference !== 'string')
       || (value.blocked !== undefined && typeof value.blocked !== 'boolean')
+      || (value.routine !== undefined && typeof value.routine !== 'boolean')
       || (value.funding !== undefined && value.funding !== 'personal' && value.funding !== 'sponsored' && value.funding !== 'google_project')
       || (value.funding !== undefined && !value.scope)
       || (value.attempted && !value.scope)) throw new OperationUnresolved();
@@ -248,16 +249,16 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
     }
     return entries;
   }
-  function modelTestId(slot: PMTSlot, selection: string, preference: string, scope: string): string {
+  function modelTestId(slot: PMTSlot, selection: string, preference: string, scope: string, routine = false): string {
     const saved = diagnostic(slot, scope);
     // A previous possible physical send can only be reconciled by original GET.
     if (saved?.attempted) throw new OperationUnresolved();
     // A new explicit click may replace a conclusively unsubmitted preview.
     // Preserve an unresolved preview ID across timeout/reopen.
-    if (saved && !saved.blocked && (!saved.scope
+    if (saved && (saved.routine ?? false) === routine && !saved.blocked && (!saved.scope
       || (saved.selection === selection && saved.preference === preference))) return saved.id;
     const id = crypto.randomUUID();
-    storeDiagnostic(slot, scope, { id, attempted: false });
+    storeDiagnostic(slot, scope, { id, attempted: false, routine });
     return id;
   }
   function finishDiagnostic(slot: PMTSlot, id: string, scope?: string) {
@@ -311,10 +312,10 @@ return {
       return geminiConnectionCheckValue(value, slot, id);
     });
   },
-  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision, diagnosticScope) {
+  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision, diagnosticScope, routine = false) {
     return fence.run(signal, async scoped => {
-      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision, diagnosticScope);
-      const query = new URLSearchParams({ slot, operation_id: id });
+      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision, diagnosticScope, routine);
+      const query = new URLSearchParams({ slot, operation_id: id, ...(routine ? {routine: 'true'} : {}) });
       const preview = modelTestPreviewValue(await request('providers/model-test/preview?' + query, scoped, 'POST'), slot, id);
       return journal.bindPreview(preview, scoped, diagnosticScope);
     });

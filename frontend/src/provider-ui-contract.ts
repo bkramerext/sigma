@@ -242,7 +242,7 @@ export type GeminiModelTestPreview = {
   budget_commitment: string; scope_commitment: string;
   maximum_reviewed_liability_usd: string; maximum_test_liability_usd: string;
   total_token_bound: number; output_token_bound: number; execution_available: boolean;
-  one_shot?: boolean;
+  one_shot?: boolean; routine?: true;
   status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready' | 'one_shot_used';
   client_execution_attempted?: boolean;
 };
@@ -294,12 +294,13 @@ function usdKey(value: string): string {
   const [whole, fraction = ''] = value.split('.');
   return whole.padStart(32, '0') + fraction.padEnd(32, '0');
 }
-function modelTestBudgetWithin(preview: Pick<GeminiModelTestPreview, 'one_shot' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
+function modelTestBudgetWithin(preview: Pick<GeminiModelTestPreview, 'one_shot' | 'routine' | 'maximum_reviewed_liability_usd' | 'maximum_test_liability_usd'>): boolean {
   const oneShot = preview.one_shot;
   const amount = preview.maximum_reviewed_liability_usd;
   const ceiling = preview.maximum_test_liability_usd;
   if ((oneShot !== undefined && typeof oneShot !== 'boolean')
     || !decimalUsd(amount) || !decimalUsd(ceiling)) return false;
+  if (preview.routine === true) return oneShot === false && usdKey(amount) > usdKey('0') && usdKey(amount) === usdKey(ceiling);
   return usdKey(amount) > usdKey('0') && usdKey(amount) <= usdKey(ceiling)
     && usdKey(ceiling) <= usdKey(oneShot === true ? '1.58' : '0.01');
 }
@@ -307,6 +308,7 @@ export const ONE_SHOT_USED_MESSAGE = 'Model response not verified.';
 export function modelTestBlockedMessage(preview: ModelTestPreview): string {
   if (preview.transport === 'chatgpt') return 'ChatGPT model test unavailable. No model request was sent.';
   if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
+  if (preview.routine) return 'Model test unavailable under the current inference budget.';
   if (preview.status === 'cost_bound_unavailable') return preview.one_shot === true
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
     : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
@@ -317,6 +319,7 @@ export function modelTestPreviewValue(value: unknown, slot: PMTSlot, id: string)
   if (!modelTestRecord(value) || value.operation_id !== id || value.slot !== slot
     || value.transport !== 'gemini' || value.funding !== 'google_project' || value.region !== 'global'
     || value.budget_kind !== undefined
+    || (value.routine !== undefined && (value.routine !== true || value.one_shot !== false))
     || !['standard', 'pro'].includes(String(value.mode))
     || (value.one_shot !== undefined && typeof value.one_shot !== 'boolean')
     || !['cost_bound_unavailable', 'dispatch_disabled', 'ready', 'one_shot_used'].includes(String(value.status))
@@ -342,9 +345,8 @@ export function modelTestPreviewMatches(preview: ModelTestPreview, inventory: In
     && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
     && preview.effort === catalog.selected_thinking_id && preview.mode === (catalog.selected_mode_id ?? 'standard');
 }
-/** Ordinary tests remain capped at $0.01; only an authenticated server-ready
- * one-shot preview may use the distinct $1.58 ceiling. The backend owns
- * the grant and all admission decisions; the client never submits a cap. */
+/** Explicit routine diagnostics use the server-reviewed ordinary inference envelope.
+ * Historical preview limits remain unchanged; the client never submits a cap. */
 export function modelTestCanExecute(preview: ModelTestPreview): boolean {
   if (preview.execution_available !== true || preview.status !== 'ready' || preview.client_execution_attempted) return false;
   if (preview.transport === 'chatgpt') return nativePersonalBudgetValid(preview);
@@ -356,13 +358,13 @@ export function modelTestConsentBody(preview: ModelTestPreview) {
     preference_revision, budget_commitment, scope_commitment } = preview;
   return { operation_id, slot, model, effort, mode, transport, funding, region, selection_revision,
     preference_revision, budget_commitment, scope_commitment,
-    ...(preview.transport === 'chatgpt' ? { budget_kind: preview.budget_kind } : {}),
+    ...(preview.transport === 'chatgpt' ? { budget_kind: preview.budget_kind } : preview.routine ? {routine: true} : {}),
     ...(preview.one_shot === undefined ? {} : { one_shot: preview.one_shot }), consented: true as const };
 }
 export function modelTestStatusValue(value: unknown, slot: PMTSlot, id?: string, funding: ModelTestFunding = 'google_project'): ModelTestStatus {
   if (funding === 'personal' || funding === 'sponsored') return nativePersonalStatusValue(value, slot, id ?? '', funding);
   if (!modelTestRecord(value) || value.slot !== slot || value.funding !== undefined || value.budget_kind !== undefined
-    || !['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held'].includes(String(value.status))
+    || !['dispatch_disabled', 'not_dispatched', 'settled_response_not_verified', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held'].includes(String(value.status))
     || typeof value.physical_receipt_verified !== 'boolean' || typeof value.execution_available !== 'boolean'
     || (value.http_status !== null && (!Number.isInteger(value.http_status) || Number(value.http_status) < 100 || Number(value.http_status) > 599))
     || (value.status === 'model_responded' && (!value.physical_receipt_verified || value.http_status !== 200))) {
@@ -381,6 +383,8 @@ export function modelTestSettled(status: ModelTestStatus): boolean {
       ? status.http_status === null && !status.physical_receipt_verified
       : status.status === 'model_responded' && status.http_status === 200 && status.physical_receipt_verified;
   }
+  if (status.status === 'not_dispatched') return status.http_status === null && !status.physical_receipt_verified;
+  if (status.status === 'settled_response_not_verified') return !status.physical_receipt_verified;
   return status.physical_receipt_verified === true && status.http_status === 200
     && ['model_responded', 'response_not_accepted', 'incomplete'].includes(status.status);
 }
@@ -407,9 +411,10 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
   else if (status.http_status === 404) message = 'The saved Gemini model is not available to the configured Google Cloud project (404).';
   else if (status.http_status === 429) message = 'Gemini rejected the test because of a rate or quota limit (429).';
   else if (status.status === 'unknown_held') message = 'The model test timed out or its outcome is unknown.';
-  else if (status.status === 'dispatch_disabled') message = 'Model test unavailable: no model request was sent.';
+  else if (status.status === 'not_dispatched' || status.status === 'dispatch_disabled') message = 'Model test unavailable: no model request was sent.';
   else if (status.status === 'incomplete') message = 'The model did not finish the test response.';
   else if (status.status === 'response_not_accepted') message = 'The model returned an unexpected test response.';
+  else if (status.status === 'settled_response_not_verified') message = 'The model response could not be validated. Try testing again.';
   else message = 'The original model response could not be verified. Do not retry.';
   if (status.status === 'unknown_held') {
     message += ' Click Test model to check the original result; no new model request will be sent.';

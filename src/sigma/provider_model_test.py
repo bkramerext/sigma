@@ -1,7 +1,7 @@
 """Consent, execution and original status for an exact-slot Vertex model test.
 
-Ordinary tests retain the $0.01 ceiling. The exceptional local owner grant
-is consumed once; ordinary workspace/chat operations cannot acquire it.
+Explicit routine diagnostics use the ordinary reviewed inference envelope.
+Legacy previews and the historical one-shot grant retain their original limits.
 """
 
 from __future__ import annotations
@@ -69,7 +69,19 @@ if TYPE_CHECKING:
     from sigma.provider_settings import ProviderSettings
 
 PROMPT = "Reply with exactly OK."
+ROUTINE_PROMPT = 'Return a JSON object with answer equal to "OK".'
+
+
+class DiagnosticResponse(BaseModel):
+    answer: str
+
+
+def _test_prompt(routine: bool) -> str:
+    return ROUTINE_PROMPT if routine else PROMPT
+
+
 LIMITS = Limits(30, 4096, 65536, 512)
+ROUTINE_LIMITS = Limits(30, 4096, 65536, 4096)
 MAX_TEST_COST = Decimal("0.01")
 ONE_SHOT_MAX_COST = Decimal("1.58")
 _ONE_SHOT_GRANT = "1589-local-gemini-once"
@@ -340,11 +352,14 @@ class ModelTestConsent:
     region: str
     consented: bool
     one_shot: bool = False
+    routine: bool = False
 
 
-def diagnostic_selection(browser: BrowserAuthority, selected: SelectedProvider) -> dict:
+def diagnostic_selection(
+    browser: BrowserAuthority, selected: SelectedProvider, *, routine: bool = False
+) -> dict:
     return {
-        "version": 2,
+        "version": 3 if routine else 2,
         "slot": selected.slot,
         "connection_id": selected.connection_id,
         "model": selected.model,
@@ -368,13 +383,14 @@ class SponsoredModelTestUnavailable(ProjectError):
     """The sponsored diagnostic has no admitted execution path."""
 
 
-def model_test_budget(selected: SelectedProvider) -> ExecutionBudget:
+def model_test_budget(selected: SelectedProvider, *, routine: bool = False) -> ExecutionBudget:
     """Bound the whole reviewed physical envelope, not just the visible answer.
 
     Native subscription transport currently has no approved bound in the
     managed local composition. Do not disguise allowance estimates as caps.
     Vertex reserves full reviewed input capacity, including reasoning output.
     """
+    limits = ROUTINE_LIMITS if routine else LIMITS
     if selected.kind == "chatgpt_sponsored":
         raise SponsoredModelTestUnavailable("Sponsored model verification is not supported.")
     if selected.transport_mode == "chatgpt":
@@ -390,19 +406,19 @@ def model_test_budget(selected: SelectedProvider) -> ExecutionBudget:
         if (
             model is None
             or selected.effort not in model.efforts
-            or LIMITS.output_tokens > model.output_tokens
+            or limits.output_tokens > model.output_tokens
         ):
             raise ProjectError("Model test has no reviewed Vertex bounds.")
         incoming, tariff = model.input_tokens, model.tariff
     else:
         raise ProjectError("Model test transport is unavailable.")
-    liability = _units(maximum_liability(tariff, incoming, LIMITS.output_tokens))
+    liability = _units(maximum_liability(tariff, incoming, limits.output_tokens))
     return ExecutionBudget(
         1,
-        incoming + LIMITS.output_tokens,
+        incoming + limits.output_tokens,
         Decimal(liability) / cloud_research.USD_UNITS,
         "metered",
-        LIMITS,
+        limits,
     )
 
 
@@ -426,6 +442,7 @@ def scope_commitment(
     operation_id: str,
     *,
     one_shot: bool = False,
+    routine: bool = False,
 ) -> str:
     """Opaque commitment only; never return the private scope fields."""
     try:
@@ -438,9 +455,9 @@ def scope_commitment(
         {
             "workspace": verified_workspace(browser).workspace_id,
             "operation_id": operation_id,
-            "selection": diagnostic_selection(browser, selected),
+            "selection": diagnostic_selection(browser, selected, routine=routine),
             "budget": budget_commitment(budget),
-            "prompt": PROMPT,
+            "prompt": _test_prompt(routine),
             **({"one_shot": _ONE_SHOT_GRANT} if one_shot else {}),
         }
     )
@@ -505,13 +522,14 @@ async def _diagnostic_selection_and_budget(
     stage: str,
     *,
     selected: SelectedProvider | None = None,
+    routine: bool = False,
 ) -> tuple[SelectedProvider, ExecutionBudget]:
     if selected is None:
         selected = await _logged_explicit_selection(
             registration, browser, slot, operation_id, stage
         )
     try:
-        budget = model_test_budget(selected)
+        budget = model_test_budget(selected, routine=routine)
     except ProjectError as exc:
         if selected.transport_mode == "chatgpt":
             reason = "native_subscription_output_bound_unavailable"
@@ -571,7 +589,12 @@ _ALLOWANCE_PREVIEW_DRIVERS: dict[
 
 
 async def model_test_preview(
-    registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    slot: PMTSlot,
+    operation_id: str,
+    *,
+    routine: bool = False,
 ) -> dict:
     """Show the actual conservative envelope, never imply a successful call."""
     selected = await _logged_explicit_selection(
@@ -583,19 +606,26 @@ async def model_test_preview(
     if registration.managed_local_candidate and driver is not None:
         return await driver(registration, browser, slot, operation_id, selected)
     selected, budget = await _diagnostic_selection_and_budget(
-        registration, browser, slot, operation_id, "preview", selected=selected
+        registration, browser, slot, operation_id, "preview", selected=selected, routine=routine
     )
     eligible = (
-        registration._bounded_vertex_admission
+        not routine
+        and registration._bounded_vertex_admission
         and _one_shot_principal(cloud_auth.resolve_session(browser.proof))
         and budget.cost_limit is not None
         and MAX_TEST_COST < budget.cost_limit <= ONE_SHOT_MAX_COST
     )
     used = eligible and _one_shot_used()
     one_shot = eligible and not used
+    routine_ready = (
+        routine
+        and registration._bounded_vertex_admission
+        and budget.cost_limit is not None
+        and budget.cost_limit > 0
+    )
     status = (
         "ready"
-        if one_shot
+        if one_shot or routine_ready
         else "one_shot_used"
         if used
         else "cost_bound_unavailable"
@@ -616,14 +646,17 @@ async def model_test_preview(
         "preference_revision": selected.preference_revision,
         "budget_commitment": budget_commitment(budget),
         "scope_commitment": scope_commitment(
-            browser, selected, budget, operation_id, one_shot=one_shot
+            browser, selected, budget, operation_id, one_shot=one_shot, routine=routine
         ),
         "maximum_reviewed_liability_usd": str(budget.cost_limit),
-        "maximum_test_liability_usd": str(ONE_SHOT_MAX_COST if eligible else MAX_TEST_COST),
+        "maximum_test_liability_usd": str(
+            budget.cost_limit if routine else ONE_SHOT_MAX_COST if eligible else MAX_TEST_COST
+        ),
+        **({"routine": True} if routine else {}),
         "one_shot": one_shot,
         "total_token_bound": budget.token_limit,
         "output_token_bound": budget.limits.output_tokens,
-        "execution_available": one_shot,
+        "execution_available": one_shot or routine_ready,
         "status": status,
         "message": "No model call was made.",
     }
@@ -677,7 +710,7 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     or operation.operation_id != operation_id
                     or selection["slot"] != operation.resource_id
                     or selection["funding"] != "google_project"
-                    or selection["version"] not in (1, 2)
+                    or selection["version"] not in (1, 2, 3)
                     or row["call_limit"] != 1
                     or job is None
                     or tuple(job)[:6]
@@ -699,13 +732,15 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
                     ).fetchone()
                 ):
                     raise unavailable
-                result = _original_status(db, tables, row, operation, marker)
+                result = _original_status(
+                    db, tables, row, operation, marker, job_terminal=job["status"] == "terminal"
+                )
                 http = result["http_status"]
                 physical_send = (
                     "confirmed"
                     if http is not None or result["physical_receipt_verified"]
                     else "none"
-                    if result["status"] == "dispatch_disabled"
+                    if result["status"] in ("dispatch_disabled", "not_dispatched")
                     else "unknown"
                 )
                 _test_event(
@@ -730,7 +765,7 @@ def model_test_status(browser: BrowserAuthority, operation_id: str) -> dict:
         raise unavailable from exc
 
 
-def _original_status(db, tables, row, operation, marker):
+def _original_status(db, tables, row, operation, marker, *, job_terminal=False):
     """Project the uniquely joined original receipt without schema writes or refresh."""
     unavailable = ProjectError("Original model test unavailable or access denied.")
     result = {
@@ -753,8 +788,13 @@ def _original_status(db, tables, row, operation, marker):
         if "provider_attempts_v1" in tables
         else []
     )
-    ceiling = MAX_TEST_COST
-    if row["cost_limit_units"] > _units(MAX_TEST_COST):
+    routine = marker["model_test"]["version"] == 3
+    # The routine budget was derived from the reviewed physical envelope at
+    # admission, not from a browser-supplied ceiling. Preserve historical grants.
+    ceiling = (
+        Decimal(row["cost_limit_units"]) / cloud_research.USD_UNITS if routine else MAX_TEST_COST
+    )
+    if not routine and row["cost_limit_units"] > _units(MAX_TEST_COST):
         # A historical dormant reservation was allowed above the ordinary
         # execution cap, but cannot claim or report physical evidence.
         if not calls and not attempts and row["result"] is None:
@@ -771,6 +811,8 @@ def _original_status(db, tables, row, operation, marker):
         )
         ceiling = ONE_SHOT_MAX_COST
     if not calls and not attempts and row["result"] is None:
+        if routine and job_terminal:
+            return {**result, "status": "not_dispatched"}
         return result
     if (
         len(calls) != 1
@@ -819,7 +861,7 @@ def _original_status(db, tables, row, operation, marker):
     selection = marker["model_test"]
     if (
         evidence is None
-        or selection["version"] != 2
+        or selection["version"] not in (2, 3)
         or evidence["session_generation"] != selection["session_generation"]
         or cap is None
         or tuple(cap)
@@ -881,8 +923,8 @@ def _original_status(db, tables, row, operation, marker):
         != _units(maximum_liability(tariff, attempt["input_bound"], attempt["output_bound"]))
         or row["cost_scope"] != "metered"
         or row["call_limit"] != 1
-        or attempt["output_bound"] != LIMITS.output_tokens
-        or attempt["wire_bytes"] > LIMITS.max_request_bytes
+        or attempt["output_bound"] != (ROUTINE_LIMITS if routine else LIMITS).output_tokens
+        or attempt["wire_bytes"] > (ROUTINE_LIMITS if routine else LIMITS).max_request_bytes
         or attempt["input_bound"] + attempt["output_bound"] != row["token_limit"]
         or not 0 < attempt["held_units"] <= row["cost_limit_units"] <= _units(ceiling)
     ):
@@ -914,7 +956,11 @@ def _original_status(db, tables, row, operation, marker):
         _settlement(db, row, operation, row["owner"])
         if row["result"] is None:
             # A billing receipt alone does not attest to accepted output.
-            return {**result, "status": "response_not_verified", "http_status": http}
+            return {
+                **result,
+                "status": "settled_response_not_verified" if routine else "response_not_verified",
+                "http_status": http,
+            }
         saved = json.loads(row["result"])
         if (
             not isinstance(saved, dict)
@@ -979,6 +1025,7 @@ def _operation(
     operation_id: str,
     *,
     one_shot: bool = False,
+    routine: bool = False,
 ) -> WorkspaceOperation:
     return WorkspaceOperation(
         verified_workspace(browser).workspace_id,
@@ -987,9 +1034,9 @@ def _operation(
         selected.slot,
         semantic_digest(
             {
-                "selection": diagnostic_selection(browser, selected),
+                "selection": diagnostic_selection(browser, selected, routine=routine),
                 "budget": budget_commitment(budget),
-                "prompt": PROMPT,
+                "prompt": _test_prompt(routine),
                 "consented": True,
                 **({"one_shot": _ONE_SHOT_GRANT} if one_shot else {}),
             }
@@ -1005,9 +1052,11 @@ def validate_reservation(
     store: ProviderSettings | None,
     *,
     one_shot: bool = False,
+    routine: bool = False,
 ) -> None:
     if (
-        store is None
+        (routine and one_shot)
+        or store is None
         or not store.explicit_only
         or selected.scope.owner != browser.owner
         or selected.catalog_current is None
@@ -1016,9 +1065,11 @@ def validate_reservation(
         or selected.task is not None
         or selected.preference_pair != (selected.model, selected.effort)
         or selected.slot != operation.resource_id
-        or budget != model_test_budget(selected)
+        or budget != model_test_budget(selected, routine=routine)
         or operation
-        != _operation(browser, selected, budget, operation.operation_id, one_shot=one_shot)
+        != _operation(
+            browser, selected, budget, operation.operation_id, one_shot=one_shot, routine=routine
+        )
     ):
         raise ProjectError("Model test authority changed.")
 
@@ -1075,11 +1126,16 @@ async def reserve_model_test(
         )
     ):
         raise ProjectError("Diagnostic model selection changed.")
-    budget = model_test_budget(selected)
+    budget = model_test_budget(selected, routine=consent.routine)
     if consent.budget_commitment != budget_commitment(
         budget
     ) or consent.scope_commitment != scope_commitment(
-        browser, selected, budget, consent.operation_id, one_shot=consent.one_shot
+        browser,
+        selected,
+        budget,
+        consent.operation_id,
+        one_shot=consent.one_shot,
+        routine=consent.routine,
     ):
         raise ProjectError("Diagnostic model scope or budget changed.")
     # Preserve the original vault scope under the actual writer fence during
@@ -1110,11 +1166,19 @@ async def reserve_model_test(
 
         return start_workspace(
             browser,
-            _operation(browser, selected, budget, consent.operation_id, one_shot=consent.one_shot),
+            _operation(
+                browser,
+                selected,
+                budget,
+                consent.operation_id,
+                one_shot=consent.one_shot,
+                routine=consent.routine,
+            ),
             selected,
             budget,
             model_test_store=store,
             model_test_one_shot=consent.one_shot,
+            model_test_routine=consent.routine,
             resource_fence=credential_scope_fence,
         )
 
@@ -1129,10 +1193,37 @@ class DiagnosticClaim:
     consent: ModelTestConsent
 
 
-def _require_test_cost(budget: ExecutionBudget, *, one_shot: bool = False) -> None:
-    ceiling = ONE_SHOT_MAX_COST if one_shot else MAX_TEST_COST
+def _test_ceiling(budget: ExecutionBudget, *, one_shot: bool, routine: bool) -> Decimal:
+    if routine:
+        if one_shot or budget.cost_limit is None or not budget.cost_limit.is_finite():
+            raise ProjectError("Invalid routine diagnostic budget.")
+        return budget.cost_limit
+    return ONE_SHOT_MAX_COST if one_shot else MAX_TEST_COST
+
+
+def _require_test_cost(
+    budget: ExecutionBudget, *, one_shot: bool = False, routine: bool = False
+) -> None:
+    ceiling = _test_ceiling(budget, one_shot=one_shot, routine=routine)
     if budget.cost_limit is None or not 0 < budget.cost_limit <= ceiling:
         raise ProjectError("Reviewed model test cost exceeds the execution ceiling.")
+
+
+def _routine_schema(config: dict) -> bool:
+    schemas = [config[key] for key in ("responseSchema", "responseJsonSchema") if key in config]
+    if config.get("responseMimeType") != "application/json" or len(schemas) != 1:
+        return False
+    schema = schemas[0]
+    if not isinstance(schema, dict) or str(schema.get("type")).lower() != "object":
+        return False
+    properties = schema.get("properties")
+    return (
+        isinstance(properties, dict)
+        and set(properties) == {"answer"}
+        and isinstance(properties["answer"], dict)
+        and str(properties["answer"].get("type")).lower() == "string"
+        and schema.get("required") == ["answer"]
+    )
 
 
 def validate_diagnostic_claim(
@@ -1152,8 +1243,8 @@ def validate_diagnostic_claim(
         claim.budget,
         claim.consent,
     )
-    _require_test_cost(budget, one_shot=consent.one_shot)
-    ceiling = ONE_SHOT_MAX_COST if consent.one_shot else MAX_TEST_COST
+    _require_test_cost(budget, one_shot=consent.one_shot, routine=consent.routine)
+    ceiling = _test_ceiling(budget, one_shot=consent.one_shot, routine=consent.routine)
     if consent.one_shot:
         assert budget.cost_limit is not None
         _require_original_grant(
@@ -1166,7 +1257,7 @@ def validate_diagnostic_claim(
             job.marker,
             _units(budget.cost_limit),
         )
-    selection = diagnostic_selection(browser, selected)
+    selection = diagnostic_selection(browser, selected, routine=consent.routine)
     marker = json.loads(job.marker)
     op = job.operation
     expected_scope = semantic_digest(
@@ -1175,7 +1266,7 @@ def validate_diagnostic_claim(
             "operation_id": op.operation_id,
             "selection": selection,
             "budget": budget_commitment(budget),
-            "prompt": PROMPT,
+            "prompt": _test_prompt(consent.routine),
             **({"one_shot": _ONE_SHOT_GRANT} if consent.one_shot else {}),
         }
     )
@@ -1183,7 +1274,7 @@ def validate_diagnostic_claim(
         {
             "selection": selection,
             "budget": budget_commitment(budget),
-            "prompt": PROMPT,
+            "prompt": _test_prompt(consent.routine),
             "consented": True,
             **({"one_shot": _ONE_SHOT_GRANT} if consent.one_shot else {}),
         }
@@ -1206,7 +1297,7 @@ def validate_diagnostic_claim(
         or selected.require_secondary_absent
         or selected.task is not None
         or selected.preference_pair != (selected.model, selected.effort)
-        or budget != model_test_budget(selected)
+        or budget != model_test_budget(selected, routine=consent.routine)
         or job.budget != budget.auxiliary_budget()
         or policy.cost_limit != budget.cost_limit
         or policy.cost_scope != "metered"
@@ -1280,7 +1371,8 @@ def validate_diagnostic_claim(
     config = body["generationConfig"]
     if (
         set(body) != {"contents", "generationConfig"}
-        or body["contents"] != [{"role": "user", "parts": [{"text": PROMPT}]}]
+        or body["contents"]
+        != [{"role": "user", "parts": [{"text": _test_prompt(consent.routine)}]}]
         or set(config)
         - {
             "maxOutputTokens",
@@ -1289,7 +1381,9 @@ def validate_diagnostic_claim(
             "responseModalities",
             "responseMimeType",
         }
-        or config.get("responseMimeType") not in (None, "text/plain")
+        - ({"responseSchema", "responseJsonSchema"} if consent.routine else set())
+        or (not consent.routine and config.get("responseMimeType") not in (None, "text/plain"))
+        or (consent.routine and not _routine_schema(config))
         or wire.body_bytes > budget.limits.max_request_bytes
         or wire.output_limit != budget.limits.output_tokens
         or bounds.tariff is None
@@ -1308,7 +1402,7 @@ async def execute_model_test(
     *,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> dict:
-    """Exact-slot execution with a server-owned, durable one-shot authorization.
+    """Exact-slot execution with durable admission and original receipt proof.
 
     The optional transport is a server-only injection for network-free tests.
     The ordinary registered workspace route remains unavailable to diagnostics.
@@ -1320,10 +1414,15 @@ async def execute_model_test(
     from sigma.provider_resolver import AttemptRequest, binding_for, reviewed_policy
 
     selected, budget = await _diagnostic_selection_and_budget(
-        registration, browser, consent.slot, consent.operation_id, "admission"
+        registration,
+        browser,
+        consent.slot,
+        consent.operation_id,
+        "admission",
+        routine=consent.routine,
     )
     try:
-        _require_test_cost(budget, one_shot=consent.one_shot)
+        _require_test_cost(budget, one_shot=consent.one_shot, routine=consent.routine)
     except ProjectError as exc:
         _test_event(
             "admission",
@@ -1437,14 +1536,19 @@ async def execute_model_test(
             answer = await dispatch_vertex(
                 binding,
                 capability=reviewed_vertex_capability(binding),
-                messages=[ModelRequest(parts=[UserPromptPart(PROMPT)])],
-                schema=None,
+                messages=[ModelRequest(parts=[UserPromptPart(_test_prompt(consent.routine))])],
+                schema=DiagnosticResponse if consent.routine else None,
                 limits=budget.limits,
                 authority=authority,
                 transport=transport,
                 on_observation=observe,
             )
-            status = "model_responded" if answer == "OK" else "response_not_accepted"
+            accepted = (
+                isinstance(answer, DiagnosticResponse) and answer.answer == "OK"
+                if consent.routine
+                else answer == "OK"
+            )
+            status = "model_responded" if accepted else "response_not_accepted"
         except IncompleteInference:
             status = "incomplete"
         if len(observations) != 1 or observations[0].receipt.http_status != 200:
@@ -1515,6 +1619,7 @@ class ModelTestExecuteBody(BaseModel):
     scope_commitment: str = Field(pattern=r"^[0-9a-f]{64}$")
     consented: bool
     one_shot: bool = False
+    routine: bool = False
 
 
 class NativeModelTestExecuteBody(BaseModel):
@@ -1542,10 +1647,10 @@ class NativeModelTestExecuteBody(BaseModel):
 async def _execute_consent(
     registration: ProviderRegistration, browser: BrowserAuthority, body: ModelTestExecuteBody
 ) -> tuple[ModelTestConsent, ExecutionBudget]:
-    if body.consented is not True:
+    if body.consented is not True or (body.routine and body.one_shot):
         raise ProjectError("Explicit model test consent required.")
     selected, budget = await _diagnostic_selection_and_budget(
-        registration, browser, body.slot, body.operation_id, "consent"
+        registration, browser, body.slot, body.operation_id, "consent", routine=body.routine
     )
     expected = {
         "operation_id": body.operation_id,
@@ -1560,10 +1665,16 @@ async def _execute_consent(
         "preference_revision": selected.preference_revision,
         "budget_commitment": budget_commitment(budget),
         "scope_commitment": scope_commitment(
-            browser, selected, budget, body.operation_id, one_shot=body.one_shot
+            browser,
+            selected,
+            budget,
+            body.operation_id,
+            one_shot=body.one_shot,
+            routine=body.routine,
         ),
         "consented": True,
         "one_shot": body.one_shot,
+        "routine": body.routine,
     }
     if body.model_dump() != expected:
         _test_event("consent", "consent_changed", body.operation_id, selected=selected)
@@ -1661,7 +1772,7 @@ async def diagnose_model_test(
 
 
 def model_test_router(registration: ProviderRegistration) -> APIRouter:
-    """Authenticated preview, explicit one-shot execution and original status."""
+    """Authenticated preview, explicit execution and original status."""
     router = APIRouter(prefix="/api/ai/providers/model-test")
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -1674,13 +1785,13 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
         return browser
 
     @router.post("/preview")
-    async def preview(request: Request, slot: str, operation_id: str):
+    async def preview(request: Request, slot: str, operation_id: str, routine: bool = False):
         try:
             browser = browser_for(request)
             if slot not in ("primary", "secondary"):
                 raise ProjectError("Invalid model test slot.")
             result = await model_test_preview(
-                registration, browser, cast("PMTSlot", slot), operation_id
+                registration, browser, cast("PMTSlot", slot), operation_id, routine=routine
             )
         except HTTPException as exc:
             _test_event(
@@ -1806,7 +1917,7 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                 route_http_status=409,
             )
             return JSONResponse({"status": "consent_unavailable"}, status_code=409, headers=headers)
-        ceiling = ONE_SHOT_MAX_COST if consent.one_shot else MAX_TEST_COST
+        ceiling = _test_ceiling(budget, one_shot=consent.one_shot, routine=consent.routine)
         if consent.one_shot and not _one_shot_principal(cloud_auth.resolve_session(browser.proof)):
             _test_event(
                 "admission",

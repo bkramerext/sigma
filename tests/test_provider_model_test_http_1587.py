@@ -211,6 +211,76 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             reserve.assert_not_called()
             execute.assert_not_called()
 
+    async def test_explicit_routine_gemini_uses_reviewed_budget_without_grant(self):
+        client, _ = await self.prepare_saved_slots()
+        selected = SimpleNamespace(
+            slot="primary",
+            connection_id="fixture-gemini",
+            kind="gemini",
+            family="vertex",
+            transport_mode="gemini",
+            model="gemini-3.6-flash",
+            effort="low",
+            reasoning_mode="standard",
+            selection_revision="r1",
+            preference_revision="p1",
+            scope=SimpleNamespace(
+                location="global",
+                owner=self.browser.owner,
+                capability_revision="cap",
+                authorization_generation="auth",
+                inference_principal="subject",
+                billing_project="fixture-project",
+            ),
+        )
+        path = "/api/ai/providers/model-test"
+        fields = (
+            "operation_id",
+            "slot",
+            "model",
+            "effort",
+            "mode",
+            "transport",
+            "funding",
+            "region",
+            "selection_revision",
+            "preference_revision",
+            "budget_commitment",
+            "scope_commitment",
+            "one_shot",
+            "routine",
+        )
+        with (
+            patch("sigma.provider_model_test._logged_explicit_selection", return_value=selected),
+            patch("sigma.provider_model_test._one_shot_used", side_effect=AssertionError),
+            patch(
+                "sigma.provider_model_test.execute_model_test",
+                return_value={"status": "fixture"},
+            ) as execute,
+        ):
+            for _ in range(2):
+                params = {"slot": "primary", "operation_id": str(uuid4()), "routine": "true"}
+                response = await client.post(path + "/preview", params=params)
+                self.assertEqual(response.status_code, 200, response.text)
+                preview = response.json()
+                self.assertEqual(preview["status"], "ready")
+                self.assertTrue(preview["execution_available"])
+                self.assertFalse(preview["one_shot"])
+                self.assertTrue(preview["routine"])
+                self.assertEqual(
+                    preview["maximum_reviewed_liability_usd"],
+                    preview["maximum_test_liability_usd"],
+                )
+                body = {key: preview[key] for key in fields} | {"consented": True}
+                # The legacy grant or policy must not be substituted after preview.
+                for changed in ({"one_shot": True}, {"routine": False}):
+                    rejected = await client.post(path + "/execute", json=body | changed)
+                    self.assertEqual(rejected.status_code, 409, rejected.text)
+                response = await client.post(path + "/execute", json=body)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(execute.call_args.args[2].routine)
+            self.assertEqual(execute.await_count, 2)
+
     async def test_exact_saved_personal_and_sponsored_slots(self):
         client, personal_id = await self.prepare_saved_slots()
         prefix = "/api/ai/providers/model-test"

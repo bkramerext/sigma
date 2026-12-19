@@ -721,3 +721,23 @@ test('Gemini metadata fallback is repeatable, exact-scope and never claims a mod
   assert.throws(() => geminiConnectionCheckValue(raw, 'primary', id));
   assert.throws(() => geminiConnectionCheckValue(raw, 'secondary', 'other'));
 });
+
+test('routine Gemini diagnostic accepts the server-reviewed ordinary envelope, never a one-shot grant', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const preview = {operation_id: id, slot: 'primary', model: 'gemini-3.6-flash',
+    effort: 'low', mode: 'standard', transport: 'gemini', funding: 'google_project',
+    region: 'global', selection_revision: '1', preference_revision: 'p1',
+    budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64),
+    maximum_reviewed_liability_usd: '1.603584', maximum_test_liability_usd: '1.603584',
+    total_token_bound: 1052672, output_token_bound: 4096, execution_available: true,
+    status: 'ready', one_shot: false, routine: true};
+  const ready = modelTestPreviewValue(preview, 'primary', id);
+  assert.equal(modelTestCanExecute(ready), true);
+  const body = modelTestConsentBody(ready);
+  assert.equal(body.routine, true);
+  assert.equal(body.one_shot, false);
+  assert.equal('maximum_reviewed_liability_usd' in body, false);
+  for (const patch of [{one_shot:true}, {routine: undefined}, {maximum_test_liability_usd:'1.58'}]) {
+    assert.throws(() => modelTestPreviewValue({...preview, ...patch}, 'primary', id));
+  }
+});

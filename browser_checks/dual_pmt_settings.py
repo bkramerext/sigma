@@ -106,16 +106,25 @@ def main():
                             )
                             return
                         catalog = fixture.catalog(GEMINI, slot)
-                        one_shot = test_scenario.startswith("one_shot")
+                        routine = (
+                            test_scenario == "routine_success" and query.get("routine") == ["true"]
+                        )
+                        one_shot = test_scenario.startswith("one_shot") and not routine
                         used = one_shot and one_shot_spent and test_scenario != "one_shot_race"
                         ready = test_scenario not in ("blocked", "metadata_denied") and not used
-                        amount = "1.58" if one_shot else ("0.005" if ready else "1.576704")
+                        amount = (
+                            "1.603584"
+                            if routine
+                            else "1.58"
+                            if one_shot
+                            else ("0.005" if ready else "1.576704")
+                        )
                         status = (
                             "one_shot_used"
                             if used
                             else ("ready" if ready else "cost_bound_unavailable")
                         )
-                        ceiling = "1.58" if one_shot and not used else "0.01"
+                        ceiling = amount if routine else "1.58" if one_shot and not used else "0.01"
                         route.fulfill(
                             json={
                                 "operation_id": operation_id,
@@ -131,10 +140,11 @@ def main():
                                 "budget_commitment": "a" * 64,
                                 "scope_commitment": "b" * 64,
                                 "one_shot": one_shot and not used,
+                                **({"routine": True} if routine else {}),
                                 "maximum_reviewed_liability_usd": amount,
                                 "maximum_test_liability_usd": ceiling,
-                                "total_token_bound": 1049088,
-                                "output_token_bound": 512,
+                                "total_token_bound": 1052672 if routine else 1049088,
+                                "output_token_bound": 4096 if routine else 512,
                                 "execution_available": ready,
                                 "status": status,
                             }
@@ -247,6 +257,8 @@ def main():
                         assert consent["budget_commitment"] == "a" * 64
                         assert consent["scope_commitment"] == "b" * 64
                         assert consent["one_shot"] is test_scenario.startswith("one_shot")
+                        if test_scenario == "routine_success":
+                            assert consent["routine"] is True
                         assert "authorization_mode" not in consent
                         assert "maximum_test_liability_usd" not in consent
                         if test_scenario.startswith("one_shot"):
@@ -258,7 +270,8 @@ def main():
                         execute_ids.append(operation_id)
                         http = (
                             200
-                            if test_scenario in ("success", "lost_success", "one_shot_lost")
+                            if test_scenario
+                            in ("success", "lost_success", "one_shot_lost", "routine_success")
                             else 404
                         )
                         result = {
@@ -1043,6 +1056,17 @@ def main():
             ).to_be_visible()
             expect(toast).to_have_count(0)
             assert not execute_ids and not one_shot_spent
+
+            # The exceptional grant can be exhausted: explicit routine tests
+            # still make a fresh admitted request, and never consume the grant.
+            one_shot_spent = True
+            test_scenario = "routine_success"
+            for count in (1, 2):
+                test_model.click()
+                expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+                expect(test_model).to_be_enabled()
+                assert len(execute_ids) == count
+            assert len(set(execute_ids)) == 2 and one_shot_spent
             assert not fixture.errors and not escaped
             close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)

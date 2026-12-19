@@ -18,7 +18,7 @@ import type { createGeminiSetupRequest } from './provider-session-fence';
 export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
   geminiConnectionCheck?: (slot: PMTSlot, signal: AbortSignal) => Promise<GeminiConnectionCheck>;
-  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, diagnosticScope: string) => Promise<ModelTestPreview>;
+  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, diagnosticScope: string, routine?: boolean) => Promise<ModelTestPreview>;
   modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal, diagnosticScope: string) => Promise<ModelTestStatus>;
   modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, funding: ModelTestFunding | null, diagnosticScope: string, automatic?: boolean) => Promise<ModelTestStatus | null>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
@@ -439,6 +439,9 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
         setupConnectionId(inventory, slot), funding, catalog.selected_model_id,
         catalog.selected_thinking_id, catalog.selected_mode_id ?? 'standard',
         funding === null ? inventory.api_key_revision : null,
+        // The structured routine is a distinct diagnostic from historical
+        // one-shot/text probes; their accounting holds stay intact.
+        ...(!automaticTest && funding === 'google_project' ? ['routine-v1'] : []),
       ]));
       const digest = await crypto.subtle.digest('SHA-256', scopeBytes);
       const diagnosticScope = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -448,7 +451,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       try {
         result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest);
       } catch (cause) {
-        if (funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
+        if (!automaticTest || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
         phase = 'check';
         await checkConnection();
         return;
@@ -458,9 +461,9 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
         phase = 'preview';
         let preview;
         try {
-          preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope);
+          preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope, !automaticTest && funding === 'google_project');
         } catch (cause) {
-          if (funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
+          if (!automaticTest || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
           phase = 'check';
           await checkConnection();
           return;
@@ -469,13 +472,13 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
           if (!controller.signal.aborted) setError('Saved model settings changed. Reopen the dialog and test the current model.');
           return;
         }
-        if (preview.transport === 'gemini' && (!modelTestCanExecute(preview) || preview.one_shot === true)
+        if (preview.transport === 'gemini' && preview.routine !== true && (!modelTestCanExecute(preview) || preview.one_shot === true)
           && transport.geminiConnectionCheck) {
           phase = 'check';
           await checkConnection();
           return;
         }
-        if (!modelTestCanExecute(preview) || preview.one_shot === true) {
+        if (!modelTestCanExecute(preview) || preview.one_shot === true || (automaticTest && preview.transport === 'gemini' && preview.routine === true)) {
           if (!automaticTest && !controller.signal.aborted) setError(modelTestBlockedMessage(preview));
           return;
         }
@@ -511,7 +514,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
   const gemini = inventory.connections.some(connection => connection.connection_id === setupConnectionId(inventory, slot)
     && connection.provider === 'gemini');
   const testHelp = gemini
-    ? 'Checks the selected Google Cloud project and model. If a small generation test is available, checks the response; otherwise verifies project access without generating. An unconfirmed generation is never automatically resent.'
+    ? 'Checks whether the selected model can generate structured responses through SIGMA’s inference pipeline. Uses ordinary project billing and budget controls.'
     : modelTestFunding(inventory, slot) === 'sponsored'
       ? 'Checks the original test result first. For Sponsored ChatGPT plan access, one short request uses the designated Sponsored account’s ordinary subscription allowance. No API key or billing fallback is used.'
       : modelTestFunding(inventory, slot) === 'personal'
