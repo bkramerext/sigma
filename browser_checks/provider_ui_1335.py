@@ -1296,24 +1296,47 @@ with sync_playwright() as playwright:
     mode_preferences[sponsored["connection_id"]] = "standard"
     state["revision"] += 1
     page.reload()
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $ · High")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · High")
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
     standard_width = primary_pill.bounding_box()["width"]
     standard_writes = count(mode_path)
-    for model_label in ("Low $", "Middle $", "Top $"):
+    primary_pill.evaluate(
+        """pill => {
+            window.__sigmaPillRotations = [];
+            const observer = new MutationObserver(records => {
+                for (const record of records) {
+                    if (record.target.hasAttribute("data-previous")) {
+                        window.__sigmaPillRotations.push(record.target.dataset.part);
+                    }
+                }
+            });
+            observer.observe(pill, {
+                subtree: true, attributes: true, attributeFilter: ["data-previous"]
+            });
+            window.__sigmaPillRotationObserver = observer;
+        }"""
+    )
+    for model_label in ("Low $", "Middle $", "Top $$"):
         primary_pill.get_by_role("button", name="Cycle Primary model").click()
         expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
             model_label + " · High"
         )
         expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
         assert abs(primary_pill.bounding_box()["width"] - standard_width) <= 1
+    page.wait_for_function("window.__sigmaPillRotations.length >= 3")
+    assert page.evaluate("window.__sigmaPillRotations") == ["model"] * 3
     for thinking_label in ("Medium", "High"):
-        primary_pill.get_by_role("button", name="Cycle Primary thinking").press("Enter")
+        thinking_cycle = primary_pill.get_by_role("button", name="Cycle Primary thinking")
+        expect(thinking_cycle).to_be_enabled()
+        thinking_cycle.press("Enter")
         expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-            "Top $ · " + thinking_label
+            "Top $$ · " + thinking_label
         )
         assert preferences[sponsored["connection_id"]][0] == "top"
     assert count(mode_path) == standard_writes + 5
+    page.wait_for_function("window.__sigmaPillRotations.length >= 5")
+    assert page.evaluate("window.__sigmaPillRotations") == ["model"] * 3 + ["thinking"] * 2
+    page.evaluate("window.__sigmaPillRotationObserver.disconnect()")
     primary_pill.locator(".provider-role-pill-top").click()
     mode_picker = dialog.get_by_role("radiogroup", name="Mode", exact=True)
     expect(mode_picker.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
@@ -1330,12 +1353,16 @@ with sync_playwright() as playwright:
     )
     original_width = primary_pill.bounding_box()["width"]
     original_writes = count(mode_path)
-    primary_pill.get_by_role("button", name="Cycle Primary model").press("Enter")
+    model_cycle = primary_pill.get_by_role("button", name="Cycle Primary model")
+    expect(model_cycle).to_be_enabled()
+    model_cycle.press("Enter")
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
     assert count(mode_path) == original_writes + 1
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     assert abs(primary_pill.bounding_box()["width"] - original_width) <= 1
-    primary_pill.get_by_role("button", name="Cycle Primary model").press("Enter")
+    model_cycle = primary_pill.get_by_role("button", name="Cycle Primary model")
+    expect(model_cycle).to_be_enabled()
+    model_cycle.press("Enter")
     expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · High · Pro"
@@ -1364,7 +1391,7 @@ with sync_playwright() as playwright:
     for thinking_label in ("Medium", "High"):
         secondary_pill.get_by_role("button", name="Cycle Secondary thinking").click()
         expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-            "Top $ · " + thinking_label + " · Pro"
+            "Top $$ · " + thinking_label + " · Pro"
         )
         secondary_write = [body for name, body in calls if name == mode_path][-1]
         assert secondary_write["slot"] == "secondary" and secondary_write["mode_id"] == "pro"

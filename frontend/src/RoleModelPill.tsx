@@ -25,6 +25,8 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogKeyRevision, setCatalogKeyRevision] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [rotation, setRotation] = useState<{part: 'model' | 'thinking'; from: string; to: string; serial: number} | null>(null);
+  const rotationSerial = useRef(0);
   const [error, setError] = useState('');
   const surface = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -52,6 +54,8 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const nextThinking = usable && model ? nextHigherThinking(model.efforts, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
   const mode = current?.selected_mode_id;
+  const modelText = usable ? shortModelPillModel(model!) : '';
+  const thinkingText = usable ? effort!.label + (mode === 'pro' ? ' · Pro' : '') : '';
   const line = available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
   const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro') : [];
@@ -84,6 +88,8 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
     const thinking = requestedThinking ?? compatibleEffort(choice, current.selected_thinking_id);
     if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
     setBusy(true); setError('');
+    const part = requestedThinking === undefined ? 'model' : 'thinking';
+    const from = part === 'model' ? modelText : thinkingText;
     try {
       await runMutation(async signal => {
         await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, modeForSave(choice, current.selected_mode_id));
@@ -92,42 +98,59 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
       // Always re-read the saved catalog after the server confirms the change.
       const controller = new AbortController();
       const updated = await transport.catalog(effectiveId, controller.signal, slot);
-      if (updated.connection_id === effectiveId) setCatalog(updated);
+      if (updated.connection_id === effectiveId) {
+        const savedModel = updated.models.find(item => item.id === updated.selected_model_id);
+        const savedEffort = savedModel?.efforts.find(item => item.id === updated.selected_thinking_id);
+        const to = part === 'model' && savedModel ? shortModelPillModel(savedModel)
+          : part === 'thinking' && savedEffort ? savedEffort.label + (updated.selected_mode_id === 'pro' ? ' · Pro' : '') : '';
+        if (to && to !== from) setRotation({part, from, to, serial: ++rotationSerial.current});
+        setCatalog(updated);
+      }
     } catch {
       setError('Model change could not be confirmed. Open settings to retry.');
       setCatalog(null);
     } finally { setBusy(false); }
   }
   const blocked = disabled || stale || busy;
+  function rotatingLabel(part: 'model' | 'thinking', value: string) {
+    const active = rotation?.part === part && rotation.to === value ? rotation : null;
+    return <span className="provider-role-pill-label" data-previous={active?.from}
+      data-part={part} onAnimationEnd={() => {
+        if (active) setRotation(previous => previous?.serial === active.serial ? null : previous);
+      }}><span key={active?.serial ?? 'static'}>{value}</span></span>;
+  }
   return <div className="provider-role-pill">
     <div ref={surface} className="provider-role-pill-surface" role="group" aria-label={tooltip}
       aria-disabled={blocked}>
-      <button type="button" ref={onTrigger} className="provider-role-pill-top"
-        aria-haspopup="dialog" aria-label={'Open ' + role + ' model provider'}
-        data-tooltip={tooltip + ' Open model provider.'} disabled={blocked}
-        onClick={event => onOpen(slot, event.currentTarget)}>
+      <span className="provider-role-pill-top">
+        <button type="button" ref={onTrigger} className="provider-role-pill-hit provider-role-pill-settings"
+          aria-haspopup="dialog" aria-label={'Open ' + role + ' model provider'}
+          data-tooltip={tooltip + ' Open model provider.'} disabled={blocked}
+          onClick={event => onOpen(slot, event.currentTarget)}/>
         <span className={`connection-dot connection-${usable ? 'connected' : 'disconnected'}`} aria-hidden="true"/>
         <span>{provider}</span>
-      </button>
+      </span>
       <span className="provider-role-pill-bottom" aria-live="polite">
         {usable ? <>
-          <button type="button" className="provider-role-pill-model" aria-label={'Cycle ' + role + ' model'}
-            data-tooltip={'Next model (increasing cost): ' + (next?.label ?? 'No other model')}
-            disabled={blocked || !next || !nextEffort}
-            onClick={() => { if (next && nextEffort) void save(next); }}>
-            {shortModelPillModel(model!)}
-          </button>
-          <span aria-hidden="true"> · </span>
-          <button type="button" className="provider-role-pill-thinking" aria-label={'Cycle ' + role + ' thinking'}
-            data-tooltip={'Next Thinking level: ' + (nextThinking?.label ?? 'No other level')}
-            disabled={blocked || !nextThinking}
-            onClick={() => { if (model && nextThinking) void save(model, nextThinking.id); }}>
-            {effort!.label}{mode === 'pro' ? ' · Pro' : ''}
-          </button>
+          {rotatingLabel('model', modelText)}{' · '}{rotatingLabel('thinking', thinkingText)}
+          {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
+          <span className="provider-role-pill-cycle-targets">
+            <button type="button" className="provider-role-pill-hit provider-role-pill-model"
+              aria-label={'Cycle ' + role + ' model'} data-width-label={modelText}
+              data-tooltip={'Next model (increasing cost): ' + (next?.label ?? 'No other model')}
+              disabled={blocked || !next || !nextEffort}
+              onClick={() => { if (next && nextEffort) void save(next); }}/>
+            <button type="button" className="provider-role-pill-hit provider-role-pill-thinking"
+              aria-label={'Cycle ' + role + ' thinking'}
+              data-tooltip={'Next Thinking level: ' + (nextThinking?.label ?? 'No other level')}
+              disabled={blocked || !nextThinking}
+              onClick={() => { if (model && nextThinking) void save(model, nextThinking.id); }}/>
+          </span>
         </> : line}
       </span>
       <span className="provider-role-pill-width-reserve" aria-hidden="true">
-        {widthCandidates.map((candidate, index) => <span key={index}>{candidate}</span>)}
+        {widthCandidates.map((candidate, index) =>
+          <span key={index}>{candidate}{next ? ' ↻' : ''}</span>)}
       </span>
     </div>
     {error && <span className="provider-role-pill-error" role="alert">{error}</span>}

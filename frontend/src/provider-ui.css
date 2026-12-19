@@ -92,24 +92,17 @@
   padding: 5px 12px; margin: 0; border: 1px solid #a9654875; border-radius: 999px;
   background: #07111ef2; color: var(--sigma-copper-foreground);
   font: 500 11px/1.35 Inter, ui-sans-serif, system-ui, sans-serif;
-  text-decoration: none; white-space: nowrap;
+  cursor: pointer; list-style: none; text-decoration: none; white-space: nowrap;
 }
-.provider-role-pill-surface:focus-within {
+.provider-role-pill-surface:hover:not([aria-disabled="true"]),
+.provider-role-pill-surface:has(:focus-visible) {
   background: #172536fa; color: #fff2e9; border-color: #cd9270; text-decoration: none;
 }
-.provider-role-pill-surface button {
-  appearance: none; background: transparent; border: 0; border-radius: 3px;
-  color: inherit; font: inherit; padding: 0; margin: 0; min-width: 0;
-  text-align: left; white-space: nowrap; cursor: pointer;
-}
-.provider-role-pill-surface button:hover:not(:disabled) { color: #fff2e9; text-decoration: underline; }
-.provider-role-pill-surface button:focus-visible { outline: 2px solid #edbc77; outline-offset: 2px; }
-.provider-role-pill-surface button:disabled { opacity: 1; cursor: default; }
-.provider-role-pill-model { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.provider-role-pill-thinking { flex: 0 0 auto; }
+.provider-role-pill-surface:has(:focus-visible) { outline: 2px solid #edbc77; outline-offset: 2px; }
 .provider-role-pill-surface[aria-disabled="true"] { cursor: default; opacity: .7; }
 .provider-role-pill-top { display: inline-flex; align-items: center; justify-content: center; gap: var(--role-pill-dot-gap); }
-.provider-role-pill-bottom { display: flex; align-items: center; max-width: 100%; white-space: pre; }
+.provider-role-pill-bottom { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.provider-role-pill-cycle { color: #e5a785; }
 .provider-role-pill-confirm { position: absolute; right: 0; top: calc(100% + 5px); z-index: 1300;
   width: min(315px, calc(100vw - 20px)); padding: 12px; }
 .provider-role-pill-error { position: absolute; top: calc(100% + 5px); right: 0; z-index: 5;
@@ -144,7 +137,8 @@
   flex: 0 0 var(--role-pill-dot-size);
   width: var(--role-pill-dot-size);
 }
-/* A faint divider separates settings above from the two independent cycle buttons. */
+/* A faint divider separates the provider/settings hit area above from
+   Model/Thinking rotation below. Keep its full width fixed across cycles. */
 .provider-role-pill-bottom {
   grid-row: 2;
   box-sizing: border-box;
@@ -169,6 +163,40 @@
   padding-inline-start: var(--role-pill-text-inset);
 }
 .provider-role-pill-width-reserve > span { grid-area: 1 / 1; }
+/* Keep the original visible two-line pill. Invisible native-button hit
+   targets follow the packed labels without adding layout boxes or spacing. */
+.provider-role-pill-top, .provider-role-pill-bottom { position: relative; }
+.provider-role-pill-surface button.provider-role-pill-hit {
+  all: unset; box-sizing: border-box; display: block; font: inherit;
+  min-width: 0; min-height: 0; border: 0; border-radius: 3px; margin: 0;
+  background: transparent; box-shadow: none; cursor: pointer;
+}
+.provider-role-pill-surface button.provider-role-pill-hit:disabled { cursor: default; }
+.provider-role-pill-surface button.provider-role-pill-hit:focus-visible {
+  outline: 2px solid #edbc77; outline-offset: -2px;
+}
+.provider-role-pill-surface button.provider-role-pill-settings { position: absolute; inset: 0; z-index: 1; }
+.provider-role-pill-cycle-targets { position: absolute; inset: 0; z-index: 1; display: flex; }
+.provider-role-pill-surface button.provider-role-pill-model { flex: 0 1 auto; padding-inline-start: var(--role-pill-text-inset); }
+.provider-role-pill-model::before { content: attr(data-width-label); visibility: hidden; }
+.provider-role-pill-surface button.provider-role-pill-thinking { flex: 1 1 auto; min-width: 2.5em; }
+/* Reuse the existing circular label animation, clipped to the selected
+   value alone. Resting labels retain precisely the original inline layout. */
+.provider-role-pill-label[data-previous] {
+  display: inline-block; position: relative; overflow: hidden; vertical-align: bottom;
+}
+.provider-role-pill-label[data-previous]::before {
+  content: attr(data-previous); position: absolute; inset: 0;
+  animation: sigma-label-out-left 210ms ease-in-out both;
+}
+.provider-role-pill-label[data-previous] > span {
+  display: inline-block; animation: sigma-label-in-right 210ms ease-in-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .provider-role-pill-label[data-previous]::before { display: none; animation: none; }
+  .provider-role-pill-label[data-previous] > span { animation-duration: 1ms; }
+}
+
 .provider-role-pill-group.api-connection {
   max-width: min(690px, calc(100vw - 20px));
 }
