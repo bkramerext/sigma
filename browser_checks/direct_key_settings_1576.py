@@ -86,7 +86,11 @@ class DirectKeySettings(SettingsFixture):
         }
 
     def key_status(self):
-        return {"configured": self._available(DIRECT), "revision": self.key_revision}
+        return {
+            "configured": self._available(DIRECT),
+            "revision": self.key_revision,
+            "key_length": len(SECRET) if self._available(DIRECT) else 0,
+        }
 
     def rotate(self):
         self.key_revision = f"{int(self.key_revision, 16) + 1:032x}"
@@ -266,6 +270,7 @@ def main():
             save_key.click()
             expect(use_connection).to_be_enabled()
             expect(field).to_have_value("")
+            expect(field).to_have_attribute("placeholder", "•" * len(SECRET))
             assert fixture.readback() == start and not fixture.mutations
             assert fixture.key_writes == 1
             expect(model).to_have_count(0)
@@ -367,8 +372,9 @@ def main():
             expect(test_model).to_have_count(0)
             # Exercise actual account capabilities and independent slot state.
             method.get_by_role("radio", name="Account sign-in", exact=True).click()
-            mode = dialog.get_by_role("checkbox", name="Enable Pro mode when available", exact=True)
+            mode = dialog.get_by_role("checkbox", name="Enable when available", exact=True)
             expect(mode).not_to_be_checked()
+            expect(dialog.locator('[data-provider-step="Pro mode"]')).to_be_visible()
             select(thinking, "high")
             expect(thinking).to_have_attribute("data-value", "high")
             mode.click()

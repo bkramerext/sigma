@@ -11,7 +11,7 @@ export type PMTSwap = {
 export const explicitProviderKinds = ['chatgpt', 'gemini', 'chatgpt_sponsored'] as const;
 export type ProviderKind = typeof explicitProviderKinds[number];
 export type ConnectionMethod = 'account' | 'api_key';
-export type ApiKeyStatus = { configured: boolean; revision: string };
+export type ApiKeyStatus = { configured: boolean; revision: string; key_length?: number };
 export type Connection = {
   connection_id: string; provider: ProviderKind; account_label?: string; project_id?: string; sponsored?: boolean;
   connection_method?: ConnectionMethod;
@@ -268,7 +268,7 @@ function modelTestBudgetWithin(preview: Pick<GeminiModelTestPreview, 'one_shot' 
   return usdKey(amount) > usdKey('0') && usdKey(amount) <= usdKey(ceiling)
     && usdKey(ceiling) <= usdKey(oneShot === true ? '1.58' : '0.01');
 }
-export const ONE_SHOT_USED_MESSAGE = 'The one-time Gemini test authorization has already been used. No new model request was sent.';
+export const ONE_SHOT_USED_MESSAGE = 'The ordinary test limit is $0.01. The separate one-time Gemini authorization is no longer available. A new authorization is required; no model request was sent.';
 export function modelTestBlockedMessage(preview: ModelTestPreview): string {
   if (preview.transport === 'chatgpt') return 'ChatGPT model test unavailable. No model request was sent.';
   if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;

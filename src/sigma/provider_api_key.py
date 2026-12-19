@@ -124,7 +124,11 @@ async def key_status(browser: BrowserAuthority) -> dict:
         with role_fence(browser) as live:
             _require_configuration_allowed(live)
             token, revision = _record(state)
-            return {"configured": token is not None, "revision": revision}
+            return {
+                "configured": token is not None,
+                "revision": revision,
+                "key_length": len(token or ""),
+            }
 
 
 async def configure_key(
@@ -163,7 +167,11 @@ async def configure_key(
                 # yielded original unchanged so transaction_at does not perform
                 # a second write after the role/selection locks are released.
                 ai_store.write(path / "credentials.json", replacement)
-                result = {"configured": key is not None, "revision": generation}
+                result = {
+                    "configured": key is not None,
+                    "revision": generation,
+                    "key_length": len(key or ""),
+                }
         except ProjectError as exc:
             denial = exc
     if denial is not None:

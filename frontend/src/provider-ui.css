@@ -185,7 +185,7 @@
 }
 .provider-role-pill-surface button.provider-role-pill-hit:disabled { cursor: default; }
 .provider-role-pill-surface button.provider-role-pill-hit:focus-visible {
-  outline: 2px solid #edbc77; outline-offset: -2px;
+  outline: none;
 }
 .provider-role-pill-surface button.provider-role-pill-settings { position: absolute; inset: 0; z-index: 1; }
 .provider-role-pill-cycle-targets { position: absolute; inset: 0; z-index: 1; display: flex; }
@@ -471,4 +471,18 @@
   width: 100%;
   box-sizing: border-box;
   overflow-wrap: anywhere;
+}
+
+/* Keep the outgoing snapshot visually steady while its write is reconciled. */
+.project-settings-dialog.model-provider-dialog[data-updating="true"] :is(.sigma-select-trigger, .text-view-link, input, .settings-tabs button):disabled {
+  opacity: 1;
+}
+.project-settings-dialog.model-provider-dialog[data-updating="true"] .text-view-link:disabled {
+  color: var(--sigma-copper-foreground);
+}
+.project-settings-dialog.model-provider-dialog .model-provider-project-stack {
+  display: grid; justify-items: start; gap: 10px; min-width: 0; max-width: 100%;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-key-fields input::placeholder {
+  color: currentColor; opacity: 1;
 }

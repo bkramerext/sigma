@@ -672,17 +672,17 @@ def main():
             expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
             assert len(execute_ids) == 4
             test_model.click()
-            expect(toast).to_contain_text("authorization has already been used")
+            expect(toast).to_contain_text("authorization is no longer available")
             assert len(execute_ids) == 4 and test_ids[-1] != original
             ready_slot(primary, start.primary)
             test_model.click()
-            expect(toast).to_contain_text("authorization has already been used")
+            expect(toast).to_contain_text("authorization is no longer available")
             assert len(execute_ids) == 4
             # A stale ready preview may race with another window's consumption.
             # The server's 409 must be truthful, not another physical dispatch.
             test_scenario = "one_shot_race"
             test_model.click()
-            expect(toast).to_contain_text("authorization has already been used")
+            expect(toast).to_contain_text("authorization is no longer available")
             expect(test_model).to_be_enabled()
             assert len(execute_ids) == 4
             assert sum(path.endswith("/model-test/execute") for _, path, _ in api_requests) == 5
@@ -829,9 +829,9 @@ def main():
             )
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
-            # A pre-upgrade attempted record has no PMT fingerprint. Revision
-            # changes alone cannot authorize another physical send. Exercise
-            # both an unavailable original and an authoritative unknown hold.
+            # A pre-upgrade attempted record has no PMT fingerprint.
+            # A deliberate new test gets a separate UUID; preserve the
+            # previous unknown hold without replaying the old operation.
             page.close()
             page = browser.new_page(
                 service_workers="block", viewport={"width": 1200, "height": 900}
@@ -874,9 +874,10 @@ def main():
             open_dialog()
             visible_pair(fixture.readback().primary)
             test_model.click()
-            expect(toast).to_contain_text("original model test outcome is unknown or unavailable")
-            assert not test_ids and not execute_ids
-            assert api_requests[-1][1].endswith("/status/" + legacy_id)
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(test_ids) == len(execute_ids) == 1
+            assert execute_ids[-1] != legacy_id
+            assert any(path.endswith("/status/" + legacy_id) for _, path, _ in api_requests)
             assert (
                 page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", legacy_key)
                 == legacy
@@ -895,9 +896,9 @@ def main():
             open_dialog()
             visible_pair(fixture.readback().primary)
             test_model.click()
-            expect(toast).to_contain_text("original test belongs to different saved model settings")
-            assert not test_ids and not execute_ids
-            assert api_requests[-1][1].endswith("/status/" + legacy_id)
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(test_ids) == len(execute_ids) == 2
+            assert len(set(execute_ids)) == 2 and legacy_id not in execute_ids
             assert (
                 page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", legacy_key)
                 == legacy
@@ -905,8 +906,8 @@ def main():
             original_results[legacy_id]["status"] = "not_dispatched"
             test_model.click()
             expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
-            assert len(test_ids) == len(execute_ids) == 1
-            assert execute_ids[0] != legacy_id
+            assert len(test_ids) == len(execute_ids) == 3
+            assert legacy_id not in execute_ids
             assert page.evaluate("key => sessionStorage.getItem(key)", legacy_key) is None
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
@@ -998,7 +999,9 @@ def main():
             open_dialog()
             visible_pair(fixture.readback().primary)
             select(thinking, "high")
-            expect(toast).to_contain_text("One-time Gemini authorization requires a manual test.")
+            page.wait_for_timeout(1500)
+            expect(toast).to_have_count(0)
+            expect(test_model).to_be_enabled()
             assert len(test_ids) == 1 and not execute_ids and not one_shot_spent
             test_model.click()
             expect(toast).to_contain_text("outcome is unknown")

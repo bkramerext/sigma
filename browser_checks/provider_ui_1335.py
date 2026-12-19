@@ -1372,7 +1372,7 @@ with sync_playwright() as playwright:
     assert page.evaluate("window.__sigmaPillRotations") == ["model"] * 3 + ["thinking"] * 2
     page.evaluate("window.__sigmaPillRotationObserver.disconnect()")
     primary_pill.locator(".provider-role-pill-top").click()
-    mode_picker = dialog.get_by_role("checkbox", name="Enable Pro mode when available", exact=True)
+    mode_picker = dialog.get_by_role("checkbox", name="Enable when available", exact=True)
     expect(mode_picker).not_to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
@@ -1714,10 +1714,14 @@ with sync_playwright() as playwright:
     dialog.screenshot(path="/tmp/provider-ui-local-gemini-expanded.png")
     project_method = dialog.get_by_role("radiogroup", name="Project method")
     expect(project_method.get_by_role("radio", name="Select project")).to_be_checked()
-    project_method.get_by_role("radio", name="Enter ID").check()
+    project_method.get_by_role("radio", name="Enter manually").check()
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_count(0)
-    expect(project_method.get_by_role("radio", name="Enter ID")).to_be_checked()
+    expect(project_method.get_by_role("radio", name="Enter manually")).to_be_checked()
     field = dialog.get_by_role("textbox", name="Google Cloud project ID")
+    radio_box, field_box = project_method.bounding_box(), field.bounding_box()
+    assert radio_box and field_box
+    assert field_box["y"] >= radio_box["y"] + radio_box["height"]
+    assert abs(field_box["x"] - radio_box["x"]) <= 1
     field.fill("denied-project")
     expect(dialog.get_by_role("alert")).to_contain_text("Project verification failed")
     assert count("gemini/commit-selection") == 0

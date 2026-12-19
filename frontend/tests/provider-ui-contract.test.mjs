@@ -448,7 +448,7 @@ test('distinct one-shot preview is exact-decimal capped and submits only the ser
   assert.equal('maximum_reviewed_liability_usd' in consent, false);
   const used = modelTestPreviewValue({...ready, status: 'one_shot_used', execution_available: false}, 'secondary', id);
   assert.equal(modelTestCanExecute(used), false);
-  assert.match(modelTestBlockedMessage(used), /already been used/);
+  assert.match(modelTestBlockedMessage(used), /authorization is no longer available/);
   assert.throws(() => modelTestPreviewValue({...used, execution_available: true}, 'secondary', id));
   const ordinary = {...base, one_shot: false, maximum_reviewed_liability_usd: '0.01', maximum_test_liability_usd: '0.01'};
   assert.equal(modelTestCanExecute(modelTestPreviewValue(ordinary, 'secondary', id)), true);

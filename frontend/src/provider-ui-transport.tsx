@@ -21,7 +21,7 @@ export function modelTestRequestFailure(cause: unknown): string | undefined {
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
     : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
   if (cause.kind === 'consent_unavailable') return 'Saved model settings changed or the test is unavailable. No new model request was sent.';
-  return 'The original test belongs to different saved model settings. Its uncertain result is still being preserved; no duplicate request was sent for this configuration.';
+  return 'An older test has an unresolved result and did not record its exact model settings. No new request was sent. The previous attempt must be reconciled before testing again.';
 }
 export class GeminiConfirmationUncertain extends Error {}
 /** Only a matching durable terminal receipt can settle an attempted write. */
@@ -78,7 +78,10 @@ function inventoryValue(value: unknown): Inventory {
 function apiKeyStatusValue(value: unknown): ApiKeyStatus {
   if (!record(value) || typeof value.configured !== 'boolean' || typeof value.revision !== 'string'
     || !/^(0|[a-f0-9]{32})$/.test(value.revision)) throw new ProviderRequestError();
-  return {configured: value.configured, revision: value.revision};
+  const length = value.key_length;
+  if (length !== undefined && (typeof length !== 'number' || !Number.isInteger(length)
+    || length < 0 || length > 1024 || value.configured !== (length > 0))) throw new ProviderRequestError();
+  return {configured: value.configured, revision: value.revision, ...(typeof length === 'number' ? {key_length: length} : {})};
 }
 function catalogValue(value: unknown, id: string): Catalog {
   if (!record(value) || value.connection_id !== id || typeof value.revision !== 'string'
@@ -299,14 +302,27 @@ return {
       return journal.bindPreview(preview, scoped, diagnosticScope);
     });
   },
-  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope) {
+  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope, automatic = false) {
     return fence.run(signal, async scoped => {
       for (const { saved, storageScope } of journal.diagnosticsForStatus(slot, diagnosticScope, selectionRevision, preferenceRevision, currentFunding)) {
         // Legacy journals predate the funding discriminator and could only be Gemini.
         const funding = saved.funding ?? 'google_project';
-        const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
+        let result;
+        try {
+          result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
+        } catch (cause) {
+          // A legacy entry cannot be linked to this configuration. A new
+          // explicit click may start its own scoped operation; never replay
+          // the older UUID or release its uncertain ledger hold.
+          if (storageScope === undefined && !automatic && !scoped.aborted && cause instanceof ProviderRequestError && cause.status === 404) continue;
+          throw cause;
+        }
         scoped.throwIfAborted();
-        const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision && funding === currentFunding;
+        // A scoped journal already identifies the exact payer, model,
+        // effort, effective mode and key generation. Preference revisions
+        // alone (e.g. a Pro preference with unchanged effective mode) are
+        // not a different diagnostic configuration.
+        const matches = storageScope === diagnosticScope && funding === currentFunding;
         if (modelTestSettled(result)) {
           // Release only proven settlement. If revisions changed, the old
           // result cannot verify this selection. Check any remaining original
@@ -315,7 +331,10 @@ return {
           if (matches) return result;
           continue;
         }
-        if (!matches) throw new ModelTestRequestError('previous_selection');
+        if (!matches) {
+          if (!automatic && storageScope === undefined) continue;
+          throw new ModelTestRequestError('previous_selection');
+        }
         return result;
       }
       return null;
