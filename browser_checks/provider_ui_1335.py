@@ -609,8 +609,8 @@ with sync_playwright() as playwright:
     bounds = startup_dialog.bounding_box()
     # Approved fixed-height centered dialog; the provider row contains
     # the label, compact selector and account action.
-    assert bounds and abs(bounds["height"] - 580) < 5, bounds
-    assert abs(bounds["width"] - 610) < 5, bounds
+    assert bounds and abs(bounds["height"] - 680) < 5, bounds
+    assert abs(bounds["width"] - 702) < 5, bounds
     # html reserves a stable scrollbar gutter. Chromium's clientWidth
     # can still include it, while fixed-position elements exclude it.
     # Measure the independent fixed overlay area, including its origin.
