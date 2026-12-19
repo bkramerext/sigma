@@ -752,6 +752,81 @@ def main():
             assert_unchanged(changed, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
+            # A newly committed selection triggers one ordinary test. Opening
+            # or reopening a dialog is read-only and never requests inference.
+            page.close()
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+            fixture = SettingsFixture(configured=True)
+            fixture.selected = {"primary": PERSONAL, "secondary": PERSONAL}
+            fixture.models[PERSONAL] = (("gpt-6.1-sol", "Sol"),)
+            for slot in ("primary", "secondary"):
+                fixture.preferences[slot, PERSONAL] = ("gpt-6.1-sol", "medium", 1)
+            test_ids.clear()
+            execute_ids.clear()
+            original_results.clear()
+            test_scenario = "native_success"
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            primary = dialog.get_by_role("tab", name="Primary", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            toast = dialog.locator(".model-provider-error-toast")
+            open_dialog()
+            visible_pair(fixture.readback().primary)
+            page.wait_for_timeout(1000)
+            assert not test_ids and not execute_ids
+            select(thinking, "high")
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(test_ids) == len(execute_ids) == 1
+            summary = dialog.get_by_role("region", name="Connection summary")
+            expect(summary).to_contain_text("Primary uses ChatGPT")
+            expect(summary).to_contain_text("High thinking")
+            close_dialog()
+            open_dialog()
+            visible_pair(fixture.readback().primary)
+            page.wait_for_timeout(1000)
+            assert len(test_ids) == len(execute_ids) == 1
+            close_dialog()
+
+            # The reviewed one-shot Gemini authorization is never consumed
+            # automatically, even when the preview says execution is ready.
+            page.close()
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+            fixture = SettingsFixture(configured=True)
+            fixture.models[GEMINI] += (("gemini-3.6-flash", "Gemini 3.6 Flash"),)
+            fixture.selected["primary"] = GEMINI
+            fixture.preferences["primary", GEMINI] = ("gemini-3.6-flash", "medium", 1)
+            test_ids.clear()
+            execute_ids.clear()
+            original_results.clear()
+            one_shot_spent = False
+            test_scenario = "one_shot_lost"
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            toast = dialog.locator(".model-provider-error-toast")
+            open_dialog()
+            visible_pair(fixture.readback().primary)
+            select(thinking, "high")
+            expect(toast).to_contain_text("One-time Gemini authorization requires a manual test.")
+            assert len(test_ids) == 1 and not execute_ids and not one_shot_spent
+            test_model.click()
+            expect(toast).to_contain_text("outcome is unknown")
+            assert len(execute_ids) == 1 and one_shot_spent
+            assert not fixture.errors and not escaped
+            close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)
         finally:
             browser.close()

@@ -208,6 +208,9 @@ def provider_api(route):
             route.fulfill(status=503, json={"detail": "fixture unavailable"})
             return
         result = inventory()
+    elif path == "providers/model-test/preview":
+        route.fulfill(status=404, json={"detail": "Model test preview unavailable."})
+        return
     elif path == "providers/select":
         operation_id = body["operation_id"]
         assert operation_id not in receipts
@@ -1457,14 +1460,12 @@ with sync_playwright() as playwright:
         "None",
     ]
     options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
-    billing = dialog.locator(".model-provider-billing")
-    expect(billing).to_contain_text("Sponsored allowance")
-    expect(billing).to_contain_text("Model selected")
-    allowance = dialog.get_by_text("Allowance unavailable", exact=True)
-    expect(allowance).to_be_visible()
-    expect(allowance).to_have_attribute(
-        "data-tooltip", "SIGMA-funded inference; subject to the available sponsored allowance."
-    )
+    expect(dialog.locator(".model-provider-billing")).to_have_count(0)
+    expect(dialog.get_by_text("Allowance unavailable", exact=True)).to_have_count(0)
+    expect(dialog.get_by_text("Unlimited", exact=True)).to_have_count(0)
+    summary = dialog.get_by_role("region", name="Connection summary")
+    expect(summary).to_contain_text("Primary uses ChatGPT Sponsored")
+    expect(summary).to_contain_text("thinking")
     expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
     expect(provider).to_be_enabled()
     assert state["selected"] == sponsored["connection_id"]
@@ -1727,7 +1728,7 @@ with sync_playwright() as playwright:
     state["personal_waiting"] = False
     expect(dialog.get_by_text(re.compile("organization does not allow"))).to_be_visible()
     expect(dialog.get_by_text("synthetic-provider-text-not-for-display")).to_have_count(0)
-    expect(dialog.get_by_text("Authorization incomplete", exact=True)).to_be_visible()
+    expect(dialog.locator(".model-provider-billing")).to_have_count(0)
     assert count("personal/stage/commit-selection") == 0
     assert state["selected"] == personal["connection_id"]
     with page.expect_response(re.compile(r"/api/ai/personal/stage/cancel$")):

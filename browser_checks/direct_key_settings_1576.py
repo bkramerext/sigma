@@ -351,10 +351,14 @@ def main():
             toast_box = toast.bounding_box()
             assert action_box and toast_box
             assert toast_box["y"] - action_box["y"] - action_box["height"] >= 8
-            assert len(fixture.test_previews) == 1
+            previews = len(fixture.test_previews)
+            assert previews >= 1
             toast.get_by_role("button", name="Dismiss request error").click()
             rows = dialog.locator("[data-provider-step]")
-            assert rows.count() >= 5
+            assert rows.count() >= 4
+            summary = dialog.get_by_role("region", name="Connection summary")
+            expect(summary).to_contain_text("Secondary uses ChatGPT")
+            assert summary.evaluate("(r) => getComputedStyle(r).borderTopWidth") == "1px"
             assert rows.evaluate_all(
                 "(rows) => rows.every((r, i) => !i || r.offsetTop > rows[i-1].offsetTop)"
             )
@@ -376,7 +380,7 @@ def main():
             assert_swap_edge("Swap with Primary")
             assert body.evaluate("(el) => el.scrollHeight > el.clientHeight")
             toast = rejected_native_test()
-            assert len(fixture.test_previews) == 2
+            assert len(fixture.test_previews) > previews
             expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
             expect(dialog.get_by_role("tab", name="Primary")).to_be_in_viewport()
             assert_swap_edge("Swap with Primary")
