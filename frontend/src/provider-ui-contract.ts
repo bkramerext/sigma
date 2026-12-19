@@ -246,6 +246,41 @@ export type GeminiModelTestPreview = {
   status: 'cost_bound_unavailable' | 'dispatch_disabled' | 'ready' | 'one_shot_used';
   client_execution_attempted?: boolean;
 };
+export type GeminiConnectionCheck = {
+  operation_id: string; slot: PMTSlot; transport: 'gemini'; funding: 'google_project';
+  model: string; effort: string; mode: ReasoningMode;
+  selection_revision: string; preference_revision: string;
+  project_access: {iam: 'verified' | 'denied' | 'unverified'; vertex_api: 'enabled' | 'disabled' | 'unknown'; billing: 'enabled' | 'disabled' | 'unknown'};
+  generation_verified: false;
+};
+export function geminiConnectionCheckValue(value: unknown, slot: PMTSlot, id: string): GeminiConnectionCheck {
+  if (!modelTestRecord(value) || value.operation_id !== id || value.slot !== slot
+    || value.transport !== 'gemini' || value.funding !== 'google_project' || value.generation_verified !== false
+    || !['model', 'effort', 'selection_revision', 'preference_revision'].every(k => typeof value[k] === 'string' && !!value[k])
+    || !['standard', 'pro'].includes(String(value.mode)) || !modelTestRecord(value.project_access)
+    || !['verified', 'denied', 'unverified'].includes(String(value.project_access.iam))
+    || !['enabled', 'disabled', 'unknown'].includes(String(value.project_access.vertex_api))
+    || !['enabled', 'disabled', 'unknown'].includes(String(value.project_access.billing))) {
+    throw new Error('Connection check unavailable.');
+  }
+  return value as unknown as GeminiConnectionCheck;
+}
+export function geminiConnectionCheckMatches(check: GeminiConnectionCheck, inventory: Inventory, slot: PMTSlot, catalog: Catalog): boolean {
+  const id = setupConnectionId(inventory, slot);
+  return !!id && id === (slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id)
+    && inventory.connections.some(c => c.connection_id === id && c.provider === 'gemini' && c.availability === 'available')
+    && check.slot === slot && check.selection_revision === inventory.revision && catalog.connection_id === id
+    && check.preference_revision === catalog.revision && check.model === catalog.selected_model_id
+    && check.effort === catalog.selected_thinking_id && check.mode === (catalog.selected_mode_id ?? 'standard');
+}
+export function geminiConnectionCheckOutcome(check: GeminiConnectionCheck): { succeeded: boolean; message: string } {
+  const access = check.project_access;
+  if (access.vertex_api === 'disabled') return {succeeded: false, message: 'Vertex AI is disabled for this Google Cloud project.'};
+  if (access.billing === 'disabled') return {succeeded: false, message: 'Billing is disabled for this Google Cloud project.'};
+  if (access.iam === 'denied') return {succeeded: false, message: 'Google denied access to this project.'};
+  if (access.iam !== 'verified') return {succeeded: false, message: 'Google project access could not be verified.'};
+  return {succeeded: true, message: 'Project access verified. Model response not tested.'};
+}
 export type GeminiModelTestStatus = {
   slot: PMTSlot; status: string; http_status: number | null;
   physical_receipt_verified: boolean; execution_available: boolean;
@@ -268,7 +303,7 @@ function modelTestBudgetWithin(preview: Pick<GeminiModelTestPreview, 'one_shot' 
   return usdKey(amount) > usdKey('0') && usdKey(amount) <= usdKey(ceiling)
     && usdKey(ceiling) <= usdKey(oneShot === true ? '1.58' : '0.01');
 }
-export const ONE_SHOT_USED_MESSAGE = 'The ordinary test limit is $0.01. The separate one-time Gemini authorization is no longer available. A new authorization is required; no model request was sent.';
+export const ONE_SHOT_USED_MESSAGE = 'Model response not verified.';
 export function modelTestBlockedMessage(preview: ModelTestPreview): string {
   if (preview.transport === 'chatgpt') return 'ChatGPT model test unavailable. No model request was sent.';
   if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;

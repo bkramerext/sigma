@@ -6,7 +6,9 @@ import json
 import os
 import time
 import unittest
-from unittest.mock import patch
+from contextlib import asynccontextmanager, nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -127,6 +129,87 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((selected.model, selected.effort), ("gpt-6.1-sol", "medium"))
         self.assertEqual(selected.reasoning_mode, "standard")
         return selected
+
+    async def test_repeatable_gemini_metadata_check_does_not_reserve_or_execute(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        path = "/api/ai/providers/model-test/check"
+        params = {"slot": "primary", "operation_id": str(uuid4())}
+        # The real route must reject a different provider before Google access.
+        self.assertEqual((await client.post(path, params=params)).status_code, 404)
+        self.assertEqual(
+            (await client.post(path, params={**params, "slot": "invalid"})).status_code, 404
+        )
+        scope = SimpleNamespace(
+            inference_principal="fixture-google-subject",
+            billing_project="fixture-project",
+            location="global",
+            authorization_generation="fixture-generation",
+        )
+        selected = SimpleNamespace(
+            connection_id="fixture-gemini",
+            slot="primary",
+            kind="gemini",
+            family="vertex",
+            transport_mode="gemini",
+            scope=scope,
+            model="gemini-3.6-flash",
+            effort="low",
+            reasoning_mode="standard",
+            selection_revision="r1",
+            preference_revision="p1",
+            catalog_current=lambda: True,
+            dispatch_fence=lambda *_args: nullcontext(),
+        )
+        access = SimpleNamespace(
+            connection_id=selected.connection_id,
+            account_subject=scope.inference_principal,
+            project_id=scope.billing_project,
+            location=scope.location,
+            credential_generation=scope.authorization_generation,
+            access_token="fixture-access-token",
+        )
+        validation = {
+            "iam": "verified",
+            "vertex_api": "enabled",
+            "billing": "unknown",
+        }
+        service = SimpleNamespace(
+            access=AsyncMock(return_value=access),
+            _validate_project=AsyncMock(return_value=validation),
+            dispatch_fence=lambda *_args: nullcontext(),
+        )
+
+        @asynccontextmanager
+        async def service_for_principal(*_args, **_kwargs):
+            yield service
+
+        with (
+            patch("sigma.provider_model_test._logged_explicit_selection", return_value=selected),
+            patch(
+                "sigma.provider_model_test.gemini_connection.service_for_verified_principal",
+                service_for_principal,
+            ),
+            patch("sigma.provider_model_test.role_fence", return_value=nullcontext()),
+            patch("sigma.provider_model_test.reserve_model_test") as reserve,
+            patch("sigma.provider_model_test.execute_model_test") as execute,
+        ):
+            for _ in range(2):
+                params["operation_id"] = str(uuid4())
+                response = await client.post(path, params=params)
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["operation_id"], params["operation_id"])
+                self.assertEqual(result["project_access"], validation)
+                self.assertFalse(result["generation_verified"])
+                self.assertEqual(result["preference_revision"], "p1")
+                self.assertNotIn(access.access_token, response.text)
+            self.assertEqual(service.access.await_count, 2)
+            self.assertEqual(service._validate_project.await_count, 2)
+            access.project_id = "wrong-project"
+            self.assertEqual((await client.post(path, params=params)).status_code, 404)
+            reserve.assert_not_called()
+            execute.assert_not_called()
 
     async def test_exact_saved_personal_and_sponsored_slots(self):
         client, personal_id = await self.prepare_saved_slots()

@@ -108,7 +108,7 @@ def main():
                         catalog = fixture.catalog(GEMINI, slot)
                         one_shot = test_scenario.startswith("one_shot")
                         used = one_shot and one_shot_spent and test_scenario != "one_shot_race"
-                        ready = test_scenario != "blocked" and not used
+                        ready = test_scenario not in ("blocked", "metadata_denied") and not used
                         amount = "1.58" if one_shot else ("0.005" if ready else "1.576704")
                         status = (
                             "one_shot_used"
@@ -137,6 +137,33 @@ def main():
                                 "output_token_bound": 512,
                                 "execution_available": ready,
                                 "status": status,
+                            }
+                        )
+                    elif url.path == "/api/ai/providers/model-test/check":
+                        assert route.request.method == "POST"
+                        query = parse_qs(url.query)
+                        slot = query["slot"][0]
+                        assert fixture.selected[slot] == GEMINI
+                        catalog = fixture.catalog(GEMINI, slot)
+                        route.fulfill(
+                            json={
+                                "operation_id": query["operation_id"][0],
+                                "slot": slot,
+                                "transport": "gemini",
+                                "funding": "google_project",
+                                "model": catalog["selected_model_id"],
+                                "effort": catalog["selected_thinking_id"],
+                                "mode": "standard",
+                                "selection_revision": str(fixture.revision),
+                                "preference_revision": catalog["revision"],
+                                "project_access": {
+                                    "iam": "denied"
+                                    if test_scenario == "metadata_denied"
+                                    else "verified",
+                                    "vertex_api": "unknown",
+                                    "billing": "unknown",
+                                },
+                                "generation_verified": False,
                             }
                         )
                     elif url.path == "/api/ai/providers/model-test/execute":
@@ -524,7 +551,16 @@ def main():
             expect(test_model).to_be_in_viewport(ratio=1)
             test_ids.clear()
             test_model.click()
-            expect(toast).to_contain_text("cannot safely run within the $0.01 cost limit")
+            expect(
+                dialog.get_by_text(
+                    "Project access verified. Model response not tested.", exact=True
+                )
+            ).to_be_visible()
+            expect(toast).to_have_count(0)
+            assert not execute_ids
+            test_scenario = "metadata_denied"
+            test_model.click()
+            expect(toast).to_contain_text("Google denied access to this project")
             dismiss_error = toast.get_by_role("button", name="Dismiss request error")
             expect(dismiss_error.locator("svg")).to_have_count(1)
             expect(dismiss_error).to_have_css("position", "absolute")
@@ -658,34 +694,25 @@ def main():
             toast = dialog.locator(".model-provider-error-toast")
             open_dialog()
             ready_slot(secondary, start.secondary)
-            expect(
-                dialog.get_by_text("one-time Gemini test may cost up to $1.58", exact=False)
-            ).to_be_visible()
+            verified_access = dialog.get_by_text(
+                "Project access verified. Model response not tested.", exact=True
+            )
             test_model.click()
-            expect(toast).to_contain_text("outcome is unknown")
-            assert one_shot_spent and len(execute_ids) == 4
-            original = execute_ids[-1]
-            close_dialog()
-            open_dialog()
-            ready_slot(secondary, start.secondary)
+            expect(verified_access).to_be_visible()
+            expect(toast).to_have_count(0)
+            assert not one_shot_spent and len(execute_ids) == 3
+            # The ordinary UI never consumes the exceptional grant. Simulate a
+            # different operation having consumed it and repeat in both slots.
+            one_shot_spent = True
             test_model.click()
-            expect(dialog.get_by_text("Succeeded (original test)", exact=True)).to_be_visible()
-            assert len(execute_ids) == 4
-            test_model.click()
-            expect(toast).to_contain_text("authorization is no longer available")
-            assert len(execute_ids) == 4 and test_ids[-1] != original
+            expect(verified_access).to_be_visible()
+            expect(toast).to_have_count(0)
             ready_slot(primary, start.primary)
             test_model.click()
-            expect(toast).to_contain_text("authorization is no longer available")
-            assert len(execute_ids) == 4
-            # A stale ready preview may race with another window's consumption.
-            # The server's 409 must be truthful, not another physical dispatch.
-            test_scenario = "one_shot_race"
-            test_model.click()
-            expect(toast).to_contain_text("authorization is no longer available")
+            expect(verified_access).to_be_visible()
             expect(test_model).to_be_enabled()
-            assert len(execute_ids) == 4
-            assert sum(path.endswith("/model-test/execute") for _, path, _ in api_requests) == 5
+            assert len(execute_ids) == 3
+            assert sum(path.endswith("/model-test/execute") for _, path, _ in api_requests) == 3
             close_dialog()
             assert_unchanged(start, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
@@ -1003,9 +1030,19 @@ def main():
             expect(toast).to_have_count(0)
             expect(test_model).to_be_enabled()
             assert len(test_ids) == 1 and not execute_ids and not one_shot_spent
+            expect(
+                dialog.get_by_text(
+                    "Project access verified. Model response not tested.", exact=True
+                )
+            ).to_be_visible()
             test_model.click()
-            expect(toast).to_contain_text("outcome is unknown")
-            assert len(execute_ids) == 1 and one_shot_spent
+            expect(
+                dialog.get_by_text(
+                    "Project access verified. Model response not tested.", exact=True
+                )
+            ).to_be_visible()
+            expect(toast).to_have_count(0)
+            assert not execute_ids and not one_shot_spent
             assert not fixture.errors and not escaped
             close_dialog()
             print("Dual-PMT settings browser acceptance passed", flush=True)

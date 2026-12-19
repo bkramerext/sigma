@@ -218,7 +218,7 @@ def provider_api(route):
             route.fulfill(status=503, json={"detail": "fixture unavailable"})
             return
         result = inventory()
-    elif path == "providers/model-test/preview":
+    elif path in ("providers/model-test/preview", "providers/model-test/check"):
         route.fulfill(status=404, json={"detail": "Model test preview unavailable."})
         return
     elif path == "providers/select":

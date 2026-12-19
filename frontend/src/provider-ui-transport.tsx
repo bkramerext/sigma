@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, preferredMode, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
+import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, preferredMode, modelTestPreviewValue, geminiConnectionCheckValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class PersonalAuthorizationError extends Error {}
@@ -294,6 +294,23 @@ return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
+  async geminiConnectionCheck(slot, signal) {
+    return fence.run(signal, async scoped => {
+      const id = crypto.randomUUID();
+      const query = new URLSearchParams({ slot, operation_id: id });
+      const path = 'providers/model-test/check?' + query;
+      // Metadata is read-only: retry a transient network failure once.
+      let value: unknown;
+      try { value = await request(path, scoped, 'POST'); }
+      catch (cause) {
+        if (scoped.aborted || !(cause instanceof TypeError || (cause instanceof ProviderRequestError
+          && [502, 503, 504].includes(cause.status ?? 0)))) throw cause;
+        await wait(scoped);
+        value = await request(path, scoped, 'POST');
+      }
+      return geminiConnectionCheckValue(value, slot, id);
+    });
+  },
   async modelTestPreview(slot, signal, selectionRevision, preferenceRevision, diagnosticScope) {
     return fence.run(signal, async scoped => {
       const id = journal.modelTestId(slot, selectionRevision, preferenceRevision, diagnosticScope);

@@ -1579,13 +1579,17 @@ async def _execute_consent(
     )
 
 
-async def diagnose_model_test(
-    registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
-) -> dict:
-    """Verify exact saved scope and live IAM metadata, never generate or reserve."""
-    selected, budget = await _diagnostic_selection_and_budget(
-        registration, browser, slot, operation_id, "metadata"
-    )
+async def _diagnose_gemini_access(
+    registration: ProviderRegistration, browser: BrowserAuthority, selected: SelectedProvider
+) -> dict[str, str]:
+    """Refresh the saved Google grant and verify live project permission without inference."""
+    if (
+        selected.kind != "gemini"
+        or selected.family != "vertex"
+        or selected.transport_mode != "gemini"
+        or selected.scope.location != "global"
+    ):
+        raise ProjectError("Gemini connection unavailable.")
     principal = cloud_auth.resolve_session(browser.proof)
     if principal is None:
         raise ProjectError("Verified diagnostic identity unavailable.")
@@ -1622,6 +1626,17 @@ async def diagnose_model_test(
         ):
             if selected.catalog_current is None or not selected.catalog_current():
                 raise ProjectError("Diagnostic model catalog changed.")
+    return {key: validation[key] for key in ("iam", "vertex_api", "billing")}
+
+
+async def diagnose_model_test(
+    registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
+) -> dict:
+    """Verify exact saved scope and live IAM metadata, never generate or reserve."""
+    selected, budget = await _diagnostic_selection_and_budget(
+        registration, browser, slot, operation_id, "metadata"
+    )
+    validation = await _diagnose_gemini_access(registration, browser, selected)
     return {
         "status": (
             "cost_bound_unavailable"
@@ -1635,7 +1650,7 @@ async def diagnose_model_test(
         "effort": selected.effort,
         "region": selected.scope.location,
         "funding": "google_project",
-        "project_access": {key: validation[key] for key in ("iam", "vertex_api", "billing")},
+        "project_access": validation,
         "generation_verified": False,
         "physical_receipt_verified": False,
         "execution_available": False,
@@ -1700,6 +1715,42 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
             )
             raise HTTPException(404, "Model test preview unavailable.") from None
         return JSONResponse(result, headers=headers)
+
+    @router.post("/check")
+    async def check(request: Request, slot: str, operation_id: str):
+        """Repeatable live metadata check, independent of the generation journal or grant."""
+        try:
+            browser = browser_for(request)
+            if (
+                slot not in ("primary", "secondary")
+                or str(UUID(operation_id)) != operation_id
+                or UUID(operation_id).version != 4
+            ):
+                raise ProjectError("Invalid connection check.")
+            selected = await _logged_explicit_selection(
+                registration, browser, cast("PMTSlot", slot), operation_id, "metadata"
+            )
+            access = await _diagnose_gemini_access(registration, browser, selected)
+        except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
+            _test_event("metadata", "check_unavailable", operation_id, slot, error=exc)
+            raise HTTPException(404, "Saved Gemini connection unavailable.") from None
+        _test_event("metadata", "check_complete", operation_id, selected=selected)
+        return JSONResponse(
+            {
+                "operation_id": operation_id,
+                "slot": slot,
+                "transport": "gemini",
+                "funding": "google_project",
+                "model": selected.model,
+                "effort": selected.effort,
+                "mode": selected.reasoning_mode,
+                "selection_revision": selected.selection_revision,
+                "preference_revision": selected.preference_revision,
+                "project_access": access,
+                "generation_verified": False,
+            },
+            headers=headers,
+        )
 
     @router.post("/execute")
     async def execute(request: Request):

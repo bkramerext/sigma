@@ -8,7 +8,7 @@ import { windowAuthUrl } from './window-auth';
 import { accountAdapterFor, cancelStagedAttempt, safeGoogleChooserUrl, type StagedAttempt } from './provider-account-adapters';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, preferredMode, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, preferredMode, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, geminiConnectionCheckMatches, geminiConnectionCheckOutcome, type GeminiConnectionCheck, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -17,6 +17,7 @@ import type { createGeminiSetupRequest } from './provider-session-fence';
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
+  geminiConnectionCheck?: (slot: PMTSlot, signal: AbortSignal) => Promise<GeminiConnectionCheck>;
   modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, diagnosticScope: string) => Promise<ModelTestPreview>;
   modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal, diagnosticScope: string) => Promise<ModelTestStatus>;
   modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, funding: ModelTestFunding | null, diagnosticScope: string, automatic?: boolean) => Promise<ModelTestStatus | null>;
@@ -418,7 +419,18 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
     request.current = controller; setBusy(true); onTesting(true); setSuccess(''); setError('');
-    let phase: 'status' | 'preview' | 'execute' = 'status';
+    let phase: 'status' | 'preview' | 'execute' | 'check' = 'status';
+    async function checkConnection() {
+      const check = await transport.geminiConnectionCheck!(slot, signal);
+      if (controller.signal.aborted) return;
+      if (!geminiConnectionCheckMatches(check, inventory, slot, catalog!)) {
+        setError('Saved connection changed. Test the current configuration.');
+        return;
+      }
+      const next = geminiConnectionCheckOutcome(check);
+      if (next.succeeded) setSuccess(next.message);
+      else setError(next.message);
+    }
     try {
       // A diagnostic belongs to the exact payer and PMT, not just its role.
       // Hash the noncredential configuration before using it as a journal key.
@@ -432,25 +444,44 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       const diagnosticScope = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       signal.throwIfAborted();
       // A prior possible physical send for this configuration is reconciled, never repeated.
-      let result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest);
+      let result;
+      try {
+        result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest);
+      } catch (cause) {
+        if (funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
+        phase = 'check';
+        await checkConnection();
+        return;
+      }
       const recovered = result !== null;
       if (!result) {
         phase = 'preview';
-        const preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope);
+        let preview;
+        try {
+          preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope);
+        } catch (cause) {
+          if (funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
+          phase = 'check';
+          await checkConnection();
+          return;
+        }
         if (!modelTestPreviewMatches(preview, inventory, slot, catalog)) {
           if (!controller.signal.aborted) setError('Saved model settings changed. Reopen the dialog and test the current model.');
           return;
         }
-        if (!modelTestCanExecute(preview)) {
-          if (!automaticTest && !controller.signal.aborted) setError(modelTestBlockedMessage(preview));
+        if (preview.transport === 'gemini' && (!modelTestCanExecute(preview) || preview.one_shot === true)
+          && transport.geminiConnectionCheck) {
+          phase = 'check';
+          await checkConnection();
           return;
         }
-        if (automaticTest && preview.one_shot === true) {
+        if (!modelTestCanExecute(preview) || preview.one_shot === true) {
+          if (!automaticTest && !controller.signal.aborted) setError(modelTestBlockedMessage(preview));
           return;
         }
         signal.throwIfAborted();
         phase = 'execute';
-        // Explicit selection authorizes an ordinary diagnostic; the one-time grant requires a click.
+        // Explicit selection authorizes only an ordinary bounded diagnostic.
         result = await transport.modelTestExecute(preview, signal, diagnosticScope);
       }
       if (!controller.signal.aborted) {
@@ -460,7 +491,8 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       }
     } catch (cause) {
       if (!controller.signal.aborted && (!automaticTest || phase === 'execute')) {
-        setError(modelTestRequestFailure(cause) ?? (phase === 'preview'
+        setError(modelTestRequestFailure(cause) ?? (phase === 'check'
+          ? 'Google project access could not be verified.' : phase === 'preview'
           ? 'Model test unavailable for this saved provider. No model request was sent.'
           : phase === 'execute'
             ? 'The model test timed out or its outcome is unknown. Click Test model to check the original result; no request will be resent.'
@@ -479,14 +511,13 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
   const gemini = inventory.connections.some(connection => connection.connection_id === setupConnectionId(inventory, slot)
     && connection.provider === 'gemini');
   const testHelp = gemini
-    ? 'Checks the original test result first without sending another request. If authorized, sends a short real request to the saved Gemini model (Reply with exactly OK.) to verify it responds. The selected Google Cloud project pays for usage; the one-time reviewed cost limit is $1.58, and ordinary tests are limited to $0.01. An attempted request is never automatically retried.'
+    ? 'Checks the selected Google Cloud project and model. If a small generation test is available, checks the response; otherwise verifies project access without generating. An unconfirmed generation is never automatically resent.'
     : modelTestFunding(inventory, slot) === 'sponsored'
       ? 'Checks the original test result first. For Sponsored ChatGPT plan access, one short request uses the designated Sponsored account’s ordinary subscription allowance. No API key or billing fallback is used.'
       : modelTestFunding(inventory, slot) === 'personal'
       ? 'Checks the original test result first. If authorized, sends one short real request using the saved Personal account’s ordinary subscription allowance. No verified hard output or dollar limit is established. An attempted request is never automatically retried.'
       : 'Checks the original test result first. If authorized, sends a short real request to the saved model to verify it responds. Provider usage charges may apply; ordinary tests are limited to $0.01. An attempted request is never automatically retried.';
   return <div className="model-provider-verification">
-    {gemini && <p className="settings-hint">If available, the authorized one-time Gemini test may cost up to $1.58. Ordinary tests remain limited to $0.01.</p>}
     <div className="model-provider-verification-action" ref={actionRow}>
       <button type="button" className="text-view-link" data-tooltip={testHelp} disabled={disabled || busy || !catalog
         || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}

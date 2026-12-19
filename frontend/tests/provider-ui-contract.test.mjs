@@ -448,7 +448,7 @@ test('distinct one-shot preview is exact-decimal capped and submits only the ser
   assert.equal('maximum_reviewed_liability_usd' in consent, false);
   const used = modelTestPreviewValue({...ready, status: 'one_shot_used', execution_available: false}, 'secondary', id);
   assert.equal(modelTestCanExecute(used), false);
-  assert.match(modelTestBlockedMessage(used), /authorization is no longer available/);
+  assert.match(modelTestBlockedMessage(used), /Model response not verified/);
   assert.throws(() => modelTestPreviewValue({...used, execution_available: true}, 'secondary', id));
   const ordinary = {...base, one_shot: false, maximum_reviewed_liability_usd: '0.01', maximum_test_liability_usd: '0.01'};
   assert.equal(modelTestCanExecute(modelTestPreviewValue(ordinary, 'secondary', id)), true);
@@ -699,4 +699,25 @@ test('Pro preference is independent of the currently supported physical mode', (
   assert.equal(preferredMode({...model, modes: undefined}, true), 'standard');
   assert.equal(preferredMode(model, false), 'standard');
   assert.equal(preferredMode({...model, availability: 'unavailable'}, true), 'standard');
+});
+
+import {geminiConnectionCheckValue, geminiConnectionCheckMatches, geminiConnectionCheckOutcome} from '../src/provider-ui-contract.ts';
+test('Gemini metadata fallback is repeatable, exact-scope and never claims a model response', () => {
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  const raw = {operation_id: id, slot: 'secondary', transport: 'gemini', funding: 'google_project',
+    model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', selection_revision: '1', preference_revision: 'p1',
+    project_access: {iam: 'verified', vertex_api: 'unknown', billing: 'unknown'}, generation_verified: false};
+  const check = geminiConnectionCheckValue(raw, 'secondary', id);
+  assert.equal(geminiConnectionCheckMatches(check, setupInventory, 'secondary', setupCatalog), true);
+  assert.equal(geminiConnectionCheckMatches(check, {...setupInventory, revision: '2'}, 'secondary', setupCatalog), false);
+  assert.equal(geminiConnectionCheckMatches(check, setupInventory, 'secondary', {...setupCatalog, selected_thinking_id: 'low'}), false);
+  assert.deepEqual(geminiConnectionCheckOutcome(check), {succeeded: true, message: 'Project access verified. Model response not tested.'});
+  for (const project_access of [
+    {...raw.project_access, iam: 'denied'}, {...raw.project_access, iam: 'unverified'},
+    {...raw.project_access, billing: 'disabled'}, {...raw.project_access, vertex_api: 'disabled'}]) {
+    assert.equal(geminiConnectionCheckOutcome(geminiConnectionCheckValue({...raw, project_access}, 'secondary', id)).succeeded, false);
+  }
+  assert.throws(() => geminiConnectionCheckValue({...raw, generation_verified: true}, 'secondary', id));
+  assert.throws(() => geminiConnectionCheckValue(raw, 'primary', id));
+  assert.throws(() => geminiConnectionCheckValue(raw, 'secondary', 'other'));
 });
