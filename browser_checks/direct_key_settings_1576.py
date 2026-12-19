@@ -387,6 +387,21 @@ def main():
             expect(dialog.get_by_role("button", name="Close model provider")).to_be_in_viewport()
             expect(dialog.get_by_role("tab", name="Primary")).to_be_in_viewport()
             assert_swap_edge("Swap with Primary")
+            toast.hover()
+            page.mouse.wheel(0, -1200)
+            page.wait_for_function(
+                "document.querySelector('.model-provider-fields').scrollTop <= 1"
+            )
+            expect(provider).to_be_in_viewport(ratio=1)
+            assert dialog.evaluate("el => el.scrollTop") == 0
+            body.hover()
+            page.mouse.wheel(0, 1200)
+            page.wait_for_function(
+                """() => {
+                    const el = document.querySelector('.model-provider-fields');
+                    return el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+                }"""
+            )
             toast.get_by_role("button", name="Dismiss request error").click()
             body.evaluate("(el) => {el.scrollTop = 0}")
             expect(provider).to_be_in_viewport(ratio=1)

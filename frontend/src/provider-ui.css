@@ -11,13 +11,12 @@
 
 /* Reuse Settings modal typography, geometry and metadata. Scope overrides to
    the approved inline provider action and content-sized controls only. */
-.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(610px, calc(100vw - 32px)); height: min(580px, calc(100dvh - 32px)); box-sizing: border-box; padding: 0; max-height: calc(100dvh - 32px); overflow: hidden; }
+.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(702px, calc(100vw - 32px)); height: min(680px, calc(100dvh - 32px)); box-sizing: border-box; padding: 0; max-height: calc(100dvh - 32px); overflow: clip; }
 .project-settings-dialog.model-provider-dialog .model-provider-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 12px; }
 .project-settings-dialog.model-provider-dialog .model-provider-title { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: nowrap; gap: 12px; min-width: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-title h2 { flex: 0 0 auto; width: auto; margin: 0; white-space: nowrap; }
 .project-settings-dialog.model-provider-dialog .model-provider-fields, .project-settings-dialog.model-provider-dialog .model-provider-project { display: grid; gap: 12px; justify-items: start; }
 .project-settings-dialog.model-provider-dialog .model-provider-fields p { margin: 0; }
-.project-settings-dialog.model-provider-dialog .model-provider-fields p.model-provider-caption { padding-left: 26px; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline.project-preference-checkbox { flex-wrap: nowrap; margin: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline input:is([type="checkbox"], [type="radio"]) { display: inline-block; flex: 0 0 17px; width: 17px; height: 17px; margin: 0; padding: 0; accent-color: #bd8355; }
@@ -34,8 +33,10 @@
   .project-settings-dialog.model-provider-dialog .model-provider-fields { padding-inline: 14px; }
 }
 
-/* Account metadata and action share the same typographic baseline. */
-.project-settings-dialog.model-provider-dialog .model-provider-account { align-items: baseline; }
+/* Align text actions with adjacent metadata, not the centers of their boxes.
+   Keep radio, input and select rows centered. */
+.project-settings-dialog.model-provider-dialog .model-provider-account,
+.project-settings-dialog.model-provider-dialog :is(.model-provider-step-controls, .model-provider-inline):has(> .settings-hint):has(> .text-view-link) { align-items: baseline; }
 
 /* Stable worst-case envelope for authorization, project discovery and feedback. */
 .project-settings-dialog.model-provider-dialog[open] { display: flex; flex-direction: column; }
@@ -46,11 +47,17 @@
   box-sizing: border-box; flex: 1 1 0; min-height: 0; min-width: 0;
   grid-template-columns: minmax(0, 1fr); align-content: start;
   overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain;
+  overflow-anchor: none; touch-action: pan-y;
   scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #80503e #091521;
   overflow-wrap: anywhere;
 }
 .project-settings-dialog.model-provider-dialog > .model-provider-fields > * { min-width: 0; max-width: 100%; }
-.project-settings-dialog.model-provider-dialog .model-provider-error-toast { box-sizing: border-box; width: 100%; max-width: 100%; flex: 0 0 auto; }
+/* The fields body is the sole scrollport, including long inline errors.
+   The standard toast uses a scrollport only when it is a floating toast. */
+.project-settings-dialog.model-provider-dialog .model-provider-error-toast {
+  box-sizing: border-box; width: 100%; max-width: 100%; flex: 0 0 auto;
+  max-height: none; overflow: visible;
+}
 .project-settings-dialog.model-provider-dialog .model-provider-error-toast .request-toast-dismiss { text-decoration: none; }
 
 /* Match User Settings tabs: the selected underline is not a hover effect. */
@@ -364,8 +371,8 @@
   gap: 0; justify-items: stretch;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-step {
-  display: grid; grid-template-columns: 84px minmax(0, 1fr);
-  align-items: start; column-gap: 12px; padding-block: 10px;
+  display: grid; grid-template-columns: 66px minmax(0, 1fr);
+  align-items: start; column-gap: 6px; padding-block: 10px;
   border-bottom: 1px solid rgba(221, 175, 128, .16);
   box-sizing: border-box; min-width: 0;
 }
@@ -408,7 +415,7 @@
 }
 @media (max-width: 460px) {
   .project-settings-dialog.model-provider-dialog .model-provider-step {
-    grid-template-columns: 72px minmax(0, 1fr); column-gap: 8px; padding-block: 8px;
+    grid-template-columns: 66px minmax(0, 1fr); column-gap: 6px; padding-block: 8px;
   }
   .project-settings-dialog.model-provider-dialog .model-provider-radios { gap: 7px; flex-wrap: wrap; }
   .project-settings-dialog.model-provider-dialog .model-provider-step-controls > .model-provider-branch,
@@ -420,7 +427,7 @@
   display: grid; justify-items: start; gap: 10px; width: 100%; min-width: 0;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-verification-action {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div:empty { display: none; }
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div { width: 100%; min-width: 0; scroll-margin-block: 4px; }

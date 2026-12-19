@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import SigmaSelect from './SigmaSelect';
 import { RoleModelPill } from './RoleModelPill';
 import DialogDismissButton from './DialogDismissButton';
+import ProviderErrorToast, { revealProviderOutcome } from './ProviderErrorToast';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
@@ -190,12 +191,6 @@ export function parseLocalSelection(value: unknown): LocalSelection {
   return {enabled: value.enabled, revision: value.revision};
 }
 
-function ProviderErrorToast({ message, dismiss }: { message: string; dismiss: () => void }) {
-  return <div className="request-toast model-provider-error-toast" data-kind="error" role="alert">
-    <div className="request-toast-content"><strong>Request Failed</strong><p>{message}</p></div>
-    <button className="request-toast-dismiss" type="button" aria-label="Dismiss request error" onClick={dismiss}>×</button>
-  </div>;
-}
 export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyKind, legacyStatus, personalReady, sponsoredReady, legacyConnect, legacyConfirm, localMaster, initialSelection, onSelectionChange, handoff, sponsorAllowance, refresh, onClose, allowGemini = true, geminiTransport }: {
   signedOut: boolean; setupMissing: string[]; registrationReady: boolean; geminiTransport?: ProviderUiTransport;
   legacyKind?: 'chatgpt' | 'chatgpt_sponsored'; legacyStatus: string; personalReady: boolean; sponsoredReady: boolean;
@@ -413,8 +408,8 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
     return () => { request.current?.abort(); request.current = null; };
   }, [transport, disabled]);
   useLayoutEffect(() => {
-    if (error) outcome.current?.scrollIntoView({ block: 'nearest' });
-    else if (success) actionRow.current?.scrollIntoView({ block: 'nearest' });
+    if (error) revealProviderOutcome(outcome.current);
+    else if (success) revealProviderOutcome(actionRow.current);
   }, [error, success]);
   async function test(automaticTest = false) {
     if (disabled || request.current || !catalog || !transport.modelTestPreview
@@ -1135,7 +1130,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       <ProviderStep label="Provider"><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
         disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/></ProviderStep>
-      {!enabled && <p className="settings-hint model-provider-caption">{slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.' : inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider.'}</p>}
       {!signedIn && <p className="settings-hint"><a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt' && <ProviderStep label="Connection">
         <div className="model-provider-connection-stack">

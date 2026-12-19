@@ -343,6 +343,11 @@ def main():
             assert_secondary_controls(dialog, master, swap_secondary)
             expect(swap_secondary).to_be_disabled()
             expect(provider).to_have_attribute("data-value", "none")
+            expect(
+                dialog.get_by_text(
+                    "Secondary is unconfigured; these roles use Primary.", exact=True
+                )
+            ).to_have_count(1)
             assert fixture.inventory()["secondary"]["configured"] is False
             assert fixture.role_connection("secondary") == SPONSORED
             assert not fixture.mutations
@@ -503,9 +508,31 @@ def main():
             )
             open_dialog()
             ready_slot(secondary, start.secondary)
+            expect(dialog).to_have_css("width", "702px")
+            expect(dialog).to_have_css("height", "680px")
+            expect(dialog.locator('[data-provider-step="Provider"]')).to_have_css(
+                "column-gap", "6px"
+            )
+            for label in ("Account", "Project"):
+                controls = dialog.locator(
+                    f'[data-provider-step="{label}"] .model-provider-step-controls'
+                )
+                expect(controls).to_have_css("align-items", "baseline")
+            expect(test_model).to_be_in_viewport(ratio=1)
             test_ids.clear()
             test_model.click()
             expect(toast).to_contain_text("cannot safely run within the $0.01 cost limit")
+            dismiss_error = toast.get_by_role("button", name="Dismiss request error")
+            expect(dismiss_error.locator("svg")).to_have_count(1)
+            expect(dismiss_error).to_have_css("position", "absolute")
+            expect(dismiss_error).to_have_css("width", "28px")
+            expect(dismiss_error).to_have_css("height", "28px")
+            toast_box = toast.bounding_box()
+            dismiss_box = dismiss_error.bounding_box()
+            assert toast_box and dismiss_box
+            assert abs(dismiss_box["y"] - toast_box["y"] - 10) <= 1
+            right_edge = toast_box["x"] + toast_box["width"]
+            assert abs(right_edge - dismiss_box["x"] - dismiss_box["width"] - 10) <= 1
             expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
             expect(dialog.get_by_role("button", name="Check setup", exact=True)).to_have_count(0)
             assert not execute_ids
@@ -572,6 +599,24 @@ def main():
                             const e = document.querySelector('.model-provider-fields');
                             return e.scrollTop > 0 &&
                                 e.scrollTop + e.clientHeight >= e.scrollHeight - 2;
+                        }"""
+                    )
+                if geometry["content"] > geometry["height"]:
+                    # Wheel back up from the inline toast itself, not by
+                    # assigning scrollTop or focusing a control above it.
+                    toast.hover()
+                    page.mouse.wheel(0, -1200)
+                    page.wait_for_function(
+                        "document.querySelector('.model-provider-fields').scrollTop <= 1"
+                    )
+                    expect(provider).to_be_in_viewport(ratio=1)
+                    assert dialog.evaluate("element => element.scrollTop") == 0
+                    body.hover()
+                    page.mouse.wheel(0, 1200)
+                    page.wait_for_function(
+                        """() => {
+                            const e = document.querySelector('.model-provider-fields');
+                            return e.scrollTop + e.clientHeight >= e.scrollHeight - 2;
                         }"""
                     )
                 bounds = body.bounding_box()

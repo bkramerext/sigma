@@ -1,6 +1,7 @@
 import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import SigmaSelect from './SigmaSelect';
+import ProviderErrorToast from './ProviderErrorToast';
 import { isDefinitiveProviderRejection } from './provider-ui-transport';
 import type { ProviderUiTransport } from './ProviderUi';
 import type { GeminiSetupPath } from './provider-session-fence';
@@ -194,9 +195,6 @@ export default forwardRef<GeminiSetupActions, {
           <button type="button" className="text-view-link" disabled={busy || uncertain || !project} onClick={() => void confirm()}>Confirm project</button>
         </div>
       </>}
-      {error && <div className="request-toast model-provider-error-toast" data-kind="error" role="alert">
-        <div className="request-toast-content"><strong>Request Failed</strong><p>{error}</p></div>
-        <button type="button" className="request-toast-dismiss" aria-label="Dismiss request error" onClick={() => setError('')}>×</button>
-      </div>}
+      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
   </>;
 });

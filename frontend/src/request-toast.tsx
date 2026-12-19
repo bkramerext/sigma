@@ -108,6 +108,15 @@ export function installRequestErrorToasts() {
   };
 }
 
+/** Shared dismiss control for global and inline request toasts. */
+export function RequestToastDismissButton({ label = 'Dismiss request error', onDismiss }: {
+  label?: string; onDismiss: () => void;
+}) {
+  return <button type="button" className="request-toast-dismiss" aria-label={label} data-tooltip={label} onClick={onDismiss}>
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg>
+  </button>;
+}
+
 export function RequestErrorToasts() {
   const failures = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot, toastStore.getSnapshot);
   const warnings = useSyncExternalStore(warningStore.subscribe, warningStore.getSnapshot, warningStore.getSnapshot);
@@ -128,7 +137,7 @@ export function RequestErrorToasts() {
       <div className="request-toast-item-inner">
         <div className="request-toast" data-kind={warning ? 'warning' : 'error'} data-phase={failure.phase} role="alert">
           <div className="request-toast-content"><strong>{warning ? 'Scientific exhaustion' : providerInterruptionCopy(failure.message)?.title ?? 'Request Failed'}</strong><p>{!warning && providerInterruptionCopy(failure.message) ? `${providerInterruptionCopy(failure.message)?.description} ${providerInterruptionCopy(failure.message)?.next}` : failure.message}</p></div>
-          <button type="button" className="request-toast-dismiss" aria-label={warning ? 'Dismiss scientific exhaustion warning' : 'Dismiss request error'} data-tooltip={warning ? 'Dismiss scientific exhaustion warning' : 'Dismiss request error'} onClick={() => (warning ? warningStore : toastStore).dismiss(failure.id)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>
+          <RequestToastDismissButton label={warning ? 'Dismiss scientific exhaustion warning' : 'Dismiss request error'} onDismiss={() => (warning ? warningStore : toastStore).dismiss(failure.id)}/>
         </div>
       </div>
     </div>)}
@@ -147,8 +156,6 @@ export function ContextualErrorToast({ title, message, context, dismissLabel = '
         <RenderedMarkdown body={actionableRequestMessage(message)}/>
       </Suspense></div>
     </div>
-    <button type="button" className="request-toast-dismiss" aria-label={dismissLabel} data-tooltip={dismissLabel} onClick={onDismiss}>
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg>
-    </button>
+    <RequestToastDismissButton label={dismissLabel} onDismiss={onDismiss}/>
   </div>;
 }
