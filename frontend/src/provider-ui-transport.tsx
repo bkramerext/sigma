@@ -15,7 +15,7 @@ class ModelTestRequestError extends Error {
 }
 export function modelTestRequestFailure(cause: unknown): string | undefined {
   if (!(cause instanceof ModelTestRequestError)) return undefined;
-  if (cause.kind === 'sponsored_test_unavailable') return 'SIGMA does not yet support testing sponsored models. No model request was sent.';
+  if (cause.kind === 'sponsored_test_unavailable') return 'This Sponsored API-key connection does not have a reviewed bounded model test. No model request was sent.';
   if (cause.kind === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
   if (cause.kind === 'cost_bound_unavailable') return cause.oneShot
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
@@ -210,7 +210,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (value.selection !== undefined && typeof value.selection !== 'string')
       || (value.preference !== undefined && typeof value.preference !== 'string')
       || (value.blocked !== undefined && typeof value.blocked !== 'boolean')
-      || (value.funding !== undefined && value.funding !== 'personal' && value.funding !== 'google_project')
+      || (value.funding !== undefined && value.funding !== 'personal' && value.funding !== 'sponsored' && value.funding !== 'google_project')
       || (value.funding !== undefined && !value.scope)
       || (value.attempted && !value.scope)) throw new OperationUnresolved();
     return value as unknown as Diagnostic;

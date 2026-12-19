@@ -466,7 +466,7 @@ test('approved Personal Sol Medium preview allows one native consent with null u
   for (const patch of [{execution_available: false}, {status: 'approval_required'}, {one_shot: true},
     {maximum_reviewed_liability_usd: '0'}, {maximum_test_liability_usd: '0.01'},
     {output_token_bound: 512}, {total_token_bound: 512}, {call_limit: 2}, {mode: 'pro'},
-    {funding: 'sponsored'}, {transport: 'api_key'}, {region: 'global'},
+    {funding: 'api_key'}, {transport: 'api_key'}, {region: 'global'},
     {operation_id: 'other'}, {slot: 'secondary'}, {secret: 'not allowed'}]) {
     assert.throws(() => nativePersonalPreviewValue({...nativePreview, ...patch}, 'primary', nativeId));
   }
@@ -562,4 +562,25 @@ test('absent model defaults to cheapest eligible model and lowest advertised thi
   assert.deepEqual(missingModelDefaults({...catalog, selected_model_id: expensive.id}), {model: expensive, thinking: 'high'});
   assert.equal(missingModelDefaults({...catalog, selected_model_id: 'blocked'}), null);
   assert.equal(missingModelDefaults({...catalog, selected_model_id: cheap.id, selected_thinking_id: 'high'}), null);
+});
+
+test('Sponsored native preview and original receipt cannot match a Personal payer', () => {
+  const preview = modelTestPreviewValue({...nativePreview, funding: 'sponsored'}, 'primary', nativeId);
+  const inventory = {revision: 'r1', mode: 'explicit', requested_connection_id: 'c1',
+    effective_connection_id: 'c1', connections: [{...personal, provider: 'chatgpt_sponsored', sponsored: true}]};
+  const catalog = {connection_id: 'c1', revision: 'p1', selected_model_id: 'gpt-6.1-sol',
+    selected_thinking_id: 'medium', selected_mode_id: 'standard',
+    models: [{id: 'gpt-6.1-sol', label: 'Sol', availability: 'available',
+      efforts: [{id: 'medium', label: 'Medium'}]}]};
+  assert.equal(modelTestFunding(inventory, 'primary'), 'sponsored');
+  assert.equal(modelTestCanExecute(preview), true);
+  assert.equal(modelTestPreviewMatches(preview, inventory, 'primary', catalog), true);
+  assert.equal(modelTestPreviewMatches(preview, {...inventory, connections: [personal]}, 'primary', catalog), false);
+  assert.equal(modelTestConsentBody(preview).funding, 'sponsored');
+  const result = {operation_id: nativeId, slot: 'primary', funding: 'sponsored',
+    budget_kind: 'native_subscription_allowance', status: 'model_responded',
+    http_status: 200, physical_receipt_verified: true};
+  assert.deepEqual(modelTestStatusValue(result, 'primary', nativeId, 'sponsored'), result);
+  assert.throws(() => modelTestStatusValue(result, 'primary', nativeId, 'personal'));
+  assert.equal(modelTestOutcome(result).succeeded, true);
 });

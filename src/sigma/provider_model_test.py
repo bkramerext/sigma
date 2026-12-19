@@ -533,7 +533,7 @@ async def model_test_preview(
     )
     if (
         registration.managed_local_candidate
-        and selected.kind == "chatgpt"
+        and selected.kind in ("chatgpt", "chatgpt_sponsored")
         and selected.transport_mode == "chatgpt"
     ):
         from sigma.provider_native_model_test import native_personal_preview
@@ -1505,7 +1505,7 @@ class NativeModelTestExecuteBody(BaseModel):
     effort: str = Field(min_length=1, max_length=64)
     mode: Literal["standard"]
     transport: Literal["chatgpt"]
-    funding: Literal["personal"]
+    funding: Literal["personal", "sponsored"]
     budget_kind: Literal["native_subscription_allowance"]
     region: None
     selection_revision: str = Field(min_length=1, max_length=256)

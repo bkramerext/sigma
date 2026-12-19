@@ -240,7 +240,7 @@ function modelTestBudgetWithin(preview: Pick<GeminiModelTestPreview, 'one_shot' 
 }
 export const ONE_SHOT_USED_MESSAGE = 'The one-time Gemini test authorization has already been used. No new model request was sent.';
 export function modelTestBlockedMessage(preview: ModelTestPreview): string {
-  if (preview.transport === 'chatgpt') return 'Personal model test unavailable. No model request was sent.';
+  if (preview.transport === 'chatgpt') return 'ChatGPT model test unavailable. No model request was sent.';
   if (preview.status === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
   if (preview.status === 'cost_bound_unavailable') return preview.one_shot === true
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
@@ -295,7 +295,7 @@ export function modelTestConsentBody(preview: ModelTestPreview) {
     ...(preview.one_shot === undefined ? {} : { one_shot: preview.one_shot }), consented: true as const };
 }
 export function modelTestStatusValue(value: unknown, slot: PMTSlot, id?: string, funding: ModelTestFunding = 'google_project'): ModelTestStatus {
-  if (funding === 'personal') return nativePersonalStatusValue(value, slot, id ?? '');
+  if (funding === 'personal' || funding === 'sponsored') return nativePersonalStatusValue(value, slot, id ?? '', funding);
   if (!modelTestRecord(value) || value.slot !== slot || value.funding !== undefined || value.budget_kind !== undefined
     || !['dispatch_disabled', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held'].includes(String(value.status))
     || typeof value.physical_receipt_verified !== 'boolean' || typeof value.execution_available !== 'boolean'
@@ -326,11 +326,14 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
     return { succeeded: true, message: 'Succeeded' };
   }
   if ('budget_kind' in status) {
+    const payer = status.funding === 'sponsored' ? 'Sponsored' : 'Personal';
     const message = status.provider_error_code === 'subscription_sharing_usage_limit_exceeded'
-      ? 'ChatGPT reported that your plan or app usage limit has been reached. Check your ChatGPT usage settings at https://chatgpt.com/settings/usage. The original test was rejected; no new model request will be sent.'
+      ? status.funding === 'sponsored'
+        ? 'ChatGPT reported that the Sponsored account plan or app usage limit has been reached. The original test was rejected; no new model request will be sent.'
+        : 'ChatGPT reported that your plan or app usage limit has been reached. Check your ChatGPT usage settings at https://chatgpt.com/settings/usage. The original test was rejected; no new model request will be sent.'
       : status.status === 'not_dispatched' ? 'No model request was sent.'
-      : status.status === 'response_not_verified' ? 'The original Personal model response could not be verified.'
-      : 'The Personal model test outcome is unknown. Click Test model to check the original result; no new model request will be sent.';
+      : status.status === 'response_not_verified' ? 'The original ' + payer + ' model response could not be verified.'
+      : 'The ' + payer + ' model test outcome is unknown. Click Test model to check the original result; no new model request will be sent.';
     return { succeeded: false, message };
   }
   let message: string;
@@ -353,7 +356,7 @@ export function modelTestOutcome(status: ModelTestStatus): { succeeded: boolean;
  * unverified, not zero, and does not represent an upstream cap. */
 export type NativePersonalTestPreview = {
   operation_id: string; slot: PMTSlot; model: string; effort: string; mode: 'standard';
-  transport: 'chatgpt'; funding: 'personal'; budget_kind: 'native_subscription_allowance';
+  transport: 'chatgpt'; funding: 'personal' | 'sponsored'; budget_kind: 'native_subscription_allowance';
   region: null; selection_revision: string; preference_revision: string;
   budget_commitment: string; scope_commitment: string;
   maximum_reviewed_liability_usd: null; maximum_test_liability_usd: null;
@@ -371,7 +374,7 @@ const nativePreviewFields = new Set([
 export function nativePersonalPreviewValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestPreview {
   if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
     || Object.keys(value).some(k => !nativePreviewFields.has(k))
-    || value.transport !== 'chatgpt' || value.funding !== 'personal'
+    || value.transport !== 'chatgpt' || (value.funding !== 'personal' && value.funding !== 'sponsored')
     || value.budget_kind !== 'native_subscription_allowance' || value.mode !== 'standard'
     || value.region !== null || value.one_shot !== false || value.call_limit !== 1
     || !((value.execution_available === true && value.status === 'ready')
@@ -387,21 +390,22 @@ export function nativePersonalPreviewMatches(preview: NativePersonalTestPreview,
   const id = setupConnectionId(inventory, slot);
   const effective = slot === 'secondary' ? inventory.secondary?.effective_connection_id : inventory.effective_connection_id;
   return !!id && id === effective && inventory.connections.some(c =>
-    c.connection_id === id && c.provider === 'chatgpt' && !c.sponsored
-    && connectionMethod(c) === 'account' && c.availability === 'available')
+    c.connection_id === id && c.availability === 'available'
+    && (preview.funding === 'personal' ? c.provider === 'chatgpt' && !c.sponsored && connectionMethod(c) === 'account'
+      : preview.funding === 'sponsored' && c.provider === 'chatgpt_sponsored'))
     && preview.slot === slot && preview.selection_revision === inventory.revision
     && !!catalog && catalog.connection_id === id && catalogSelectionUsable(catalog)
     && preview.preference_revision === catalog.revision && preview.model === catalog.selected_model_id
     && preview.effort === catalog.selected_thinking_id && (catalog.selected_mode_id ?? 'standard') === 'standard';
 }
 function nativePersonalBudgetValid(preview: NativePersonalTestPreview): boolean {
-  return preview.transport === 'chatgpt' && preview.funding === 'personal'
+  return preview.transport === 'chatgpt' && (preview.funding === 'personal' || preview.funding === 'sponsored')
     && preview.budget_kind === 'native_subscription_allowance' && preview.mode === 'standard'
     && preview.region === null && preview.call_limit === 1 && preview.one_shot === false
     && preview.maximum_reviewed_liability_usd === null && preview.maximum_test_liability_usd === null
     && preview.total_token_bound === null && preview.output_token_bound === null;
 }
-export type ModelTestFunding = 'personal' | 'google_project';
+export type ModelTestFunding = 'personal' | 'sponsored' | 'google_project';
 export type ModelTestPreview = GeminiModelTestPreview | NativePersonalTestPreview;
 export type ModelTestStatus = GeminiModelTestStatus | NativePersonalTestStatus;
 /** Only the selected/effective saved provider can match a diagnostic receipt. */
@@ -411,21 +415,22 @@ export function modelTestFunding(inventory: Inventory, slot: PMTSlot): ModelTest
   if (!id || id !== effective) return null;
   const connection = inventory.connections.find(c => c.connection_id === id && c.availability === 'available');
   if (connection?.provider === 'gemini') return 'google_project';
+  if (connection?.provider === 'chatgpt_sponsored') return 'sponsored';
   return connection?.provider === 'chatgpt' && !connection.sponsored && connectionMethod(connection) === 'account' ? 'personal' : null;
 }
 export type NativePersonalTestStatus = {
-  operation_id: string; slot: PMTSlot; funding: 'personal'; budget_kind: 'native_subscription_allowance';
+  operation_id: string; slot: PMTSlot; funding: 'personal' | 'sponsored'; budget_kind: 'native_subscription_allowance';
   status: 'unknown' | 'not_dispatched' | 'response_not_verified' | 'model_responded';
   http_status: null | 200; physical_receipt_verified: boolean;
   provider_error_code?: 'subscription_sharing_usage_limit_exceeded';
 };
-export function nativePersonalStatusValue(value: unknown, slot: PMTSlot, id: string): NativePersonalTestStatus {
+export function nativePersonalStatusValue(value: unknown, slot: PMTSlot, id: string, funding: 'personal' | 'sponsored' = 'personal'): NativePersonalTestStatus {
   if (!modelTestRecord(value) || !id || value.operation_id !== id || value.slot !== slot
     || Object.keys(value).length !== (value.provider_error_code === undefined ? 7 : 8)
     || Object.keys(value).some(k => !['operation_id', 'slot', 'funding', 'budget_kind', 'status', 'http_status', 'physical_receipt_verified', 'provider_error_code'].includes(k))
     || (value.provider_error_code !== undefined && (value.status !== 'unknown'
       || value.provider_error_code !== 'subscription_sharing_usage_limit_exceeded'))
-    || value.funding !== 'personal'
+    || value.funding !== funding
     || value.budget_kind !== 'native_subscription_allowance'
     || !['unknown', 'not_dispatched', 'response_not_verified', 'model_responded'].includes(String(value.status))
     || (value.status === 'model_responded'

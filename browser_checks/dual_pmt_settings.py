@@ -98,9 +98,7 @@ def main():
                             )
                             return
                         if fixture.selected[slot] == SPONSORED:
-                            route.fulfill(
-                                status=409, json={"status": "sponsored_test_unavailable"}
-                            )
+                            route.fulfill(status=409, json={"status": "sponsored_test_unavailable"})
                             return
                         if fixture.selected[slot] != GEMINI:
                             route.fulfill(
@@ -304,9 +302,7 @@ def main():
 
             # Migration: opening the existing single-model state is read-only.
             start = fixture.readback()
-            with page.expect_request(
-                lambda req: urlsplit(req.url).path.endswith("/models")
-            ):
+            with page.expect_request(lambda req: urlsplit(req.url).path.endswith("/models")):
                 page.get_by_role("button", name="Open provider fixture").click()
             expect(dialog.get_by_text("Getting connection status...", exact=True)).to_be_visible()
             expect(provider).to_have_count(0)
@@ -334,7 +330,9 @@ def main():
             expect(test_model).to_be_enabled()
             test_model.click()
             toast = dialog.locator(".model-provider-error-toast")
-            expect(toast).to_contain_text("SIGMA does not yet support testing sponsored models.")
+            expect(toast).to_contain_text(
+                "This Sponsored API-key connection does not have a reviewed bounded model test."
+            )
             expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
             toast.get_by_role("button", name="Dismiss request error").click()
             expect(toast).to_have_count(0)
@@ -377,7 +375,9 @@ def main():
             before_check = fixture.readback()
             count = len(fixture.mutations)
             test_model.click()
-            expect(toast).to_contain_text("SIGMA does not yet support testing sponsored models.")
+            expect(toast).to_contain_text(
+                "This Sponsored API-key connection does not have a reviewed bounded model test."
+            )
             toast.get_by_role("button", name="Dismiss request error").click()
             assert_unchanged(before_check, fixture.readback())
             assert len(fixture.mutations) == count

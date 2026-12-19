@@ -476,7 +476,9 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
     && connection.provider === 'gemini');
   const testHelp = gemini
     ? 'Checks the original test result first without sending another request. If authorized, sends a short real request to the saved Gemini model (Reply with exactly OK.) to verify it responds. The selected Google Cloud project pays for usage; the one-time reviewed cost limit is $1.58, and ordinary tests are limited to $0.01. An attempted request is never automatically retried.'
-    : modelTestFunding(inventory, slot) === 'personal'
+    : modelTestFunding(inventory, slot) === 'sponsored'
+      ? 'Checks the original test result first. For Sponsored ChatGPT plan access, one short request uses the designated Sponsored account’s ordinary subscription allowance. No API key or billing fallback is used.'
+      : modelTestFunding(inventory, slot) === 'personal'
       ? 'Checks the original test result first. If authorized, sends one short real request using the saved Personal account’s ordinary subscription allowance. No verified hard output or dollar limit is established. An attempted request is never automatically retried.'
       : 'Checks the original test result first. If authorized, sends a short real request to the saved model to verify it responds. Provider usage charges may apply; ordinary tests are limited to $0.01. An attempted request is never automatically retried.';
   return <div className="model-provider-verification">

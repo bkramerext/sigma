@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import time
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from sigma import (
     cloud_auth,
     cloud_personal,
     cloud_research,
+    cloud_sponsor,
     cloud_workspaces,
     login_sessions,
     openai_connection,
@@ -151,7 +153,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.json()["status"], "invalid_consent")
         self.assertNotIn("fixture-personal-token", missing.text + invalid.text)
 
-    async def preview_native(self, client, slot):
+    async def preview_native(self, client, slot, funding="personal"):
         prefix = "/api/ai/providers/model-test"
         operation = str(uuid4())
         response = await client.post(
@@ -167,7 +169,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             (preview["transport"], preview["funding"], preview["budget_kind"]),
-            ("chatgpt", "personal", "native_subscription_allowance"),
+            ("chatgpt", funding, "native_subscription_allowance"),
         )
         self.assertEqual(preview["status"], "ready")
         self.assertIs(preview["execution_available"], True)
@@ -261,9 +263,104 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
         result = response.json()
         self.assertEqual(result["operation_id"], body["operation_id"])
         self.assertEqual(result["slot"], body["slot"])
-        self.assertEqual(result["funding"], "personal")
+        self.assertEqual(result["funding"], body["funding"])
         self.assertEqual(result["budget_kind"], "native_subscription_allowance")
         return result
+
+    async def test_sponsored_plan_exact_slots_once_and_original_accounting(self):
+        client, personal_id = await self.prepare_saved_slots()
+        await self.select_saved(client, "primary", personal_id)
+        sponsor_email = "designated@example.invalid"
+        token = "fixture-sponsor-plan-token"
+        account = {
+            "email": sponsor_email,
+            "access_token": token,
+            "expires_at": time.time() + 3600,
+            "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+        }
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_CLOUD_INFERENCE_PROVIDER": "chatgpt",
+                "SIGMA_CLOUD_SPONSOR_EMAIL": sponsor_email,
+            },
+        ):
+            async with ai_store.sponsor_transaction() as state:
+                state["mode"] = "chatgpt"
+                state["accounts"] = {
+                    "designated": account,
+                    "other": dict(account, email="other@example.invalid", access_token="other"),
+                }
+                state["active"] = "other"
+            sponsor_context = {
+                "status": "connected",
+                "account_id": "designated",
+                "account": account,
+            }
+            cache_key = hashlib.sha256(("chatgpt" + token).encode()).hexdigest()
+            with (
+                patch.object(cloud_sponsor, "sponsor_session", return_value=sponsor_context),
+                patch.dict(
+                    openai_connection._credential_states,
+                    {
+                        cache_key: openai_connection._CredentialState(
+                            result={
+                                "status": "connected",
+                                "checked_at": "fixture",
+                                "ttl_seconds": 300,
+                            },
+                            checked_at=time.monotonic(),
+                            known={"gpt-6.1-sol"},
+                            last_verified_at=time.monotonic(),
+                        )
+                    },
+                ),
+            ):
+                context = await openai_connection.sponsored_auth_context()
+                scope = context_scope(self.browser, "chatgpt_sponsored", context)
+                sends = []
+
+                def respond(request):
+                    sends.append(request)
+                    self.assertEqual(request.headers["Authorization"], "Bearer " + token)
+                    wire = json.loads(request.content)
+                    self.assertEqual(wire["model"], "gpt-6.1-sol")
+                    self.assertEqual(wire["reasoning"], {"effort": "medium"})
+                    self.assertEqual(wire["instructions"], "Reply with exactly OK.")
+                    self.assertNotIn("max_output_tokens", wire)
+                    return self.native_response()
+
+                self.native_transport(respond)
+                prefix = "/api/ai/providers/model-test"
+                for count, slot in enumerate(("secondary", "primary"), 1):
+                    await self.select_saved(client, slot, scope.connection_id)
+                    body = await self.preview_native(client, slot, "sponsored")
+                    wrong = await client.post(
+                        prefix + "/execute", json=body | {"funding": "personal"}
+                    )
+                    self.assertEqual(wrong.status_code, 409, wrong.text)
+                    self.assertEqual(len(sends), count - 1)
+                    executed = await client.post(prefix + "/execute", json=body)
+                    self.assertEqual(executed.status_code, 200, executed.text)
+                    result = executed.json()
+                    self.assertEqual(result["status"], "model_responded")
+                    self.assertEqual(result["funding"], "sponsored")
+                    self.assertTrue(result["physical_receipt_verified"])
+                    await client.post(prefix + "/execute", json=body)
+                    self.assertEqual(await self.original(client, body), result)
+                    self.assertEqual(len(sends), count)
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT funding,state,job_id,call_id,reserved_units "
+                            "FROM native_workspace_claims_v1 WHERE operation_id=?",
+                            (body["operation_id"],),
+                        ).fetchone()
+                        self.assertEqual(tuple(row)[:2], ("sponsored", "usage_estimated"))
+                        self.assertTrue(row["job_id"] and row["call_id"])
+                        self.assertLessEqual(row["reserved_units"], cloud_research._usd_units(0.01))
+                await self.select_saved(client, "primary", personal_id)
+                self.assertEqual(await self.original(client, body), result)
+                self.assertEqual(len(sends), 2)
 
     async def test_registered_native_exact_both_slots_and_diagnostics(self):
         client, personal_id = await self.prepare_saved_slots()
