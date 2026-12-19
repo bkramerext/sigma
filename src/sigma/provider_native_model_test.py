@@ -875,7 +875,10 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                     marker["call_id"] or "",
                     marker["model"],
                     native_claim=(
-                        workspace.workspace_id, operation_id, browser.owner, marker["fingerprint"]
+                        workspace.workspace_id,
+                        operation_id,
+                        browser.owner,
+                        marker["fingerprint"],
                     ),
                     native_funding=funding,
                     native_authored_sha256=hashlib.sha256(
@@ -933,7 +936,8 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 if (
                     status != "response_not_verified"
                     or marker["result_receipt_sha"] != _result_digest(marker, encoded)
-                    or intent["policy"] not in (
+                    or intent["policy"]
+                    not in (
                         (_SPONSORED_POLICY,)
                         if funding == "sponsored"
                         else (_LEGACY_POLICY, _POLICY)
