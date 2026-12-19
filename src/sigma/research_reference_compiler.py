@@ -24,6 +24,25 @@ MAX_COMPILATION_ATTEMPTS = 3  # Initial call and at most two retries.
 MAX_RETRY_AFTER_SECONDS = 30.0
 
 
+def interrupted_reason(
+    attempt_number: int, failure_detail: str, diagnostic_provider_error_code: str | None
+) -> str:
+    """Explain an interrupted attempt without implying settlement or replay."""
+    if diagnostic_provider_error_code == "subscription_sharing_usage_limit_exceeded":
+        return (
+            "ChatGPT usage limit reached for the selected account. "
+            "ChatGPT rejected the request because of a plan or app usage limit, "
+            "not SIGMA's spending cap. Check https://chatgpt.com/settings/usage. "
+            "SIGMA did not retry because usage from the rejected request could not be verified. "
+            "The original references are preserved."
+        )
+    return (
+        "Reference compilation delivery, usage or settlement uncertain "
+        f"on attempt {attempt_number} ({failure_detail}). Not retried; "
+        "the original frozen references remain available."
+    )
+
+
 def retry_plan(
     *,
     attempt_number: int,
