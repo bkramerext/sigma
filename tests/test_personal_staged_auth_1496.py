@@ -98,17 +98,48 @@ class PersonalStagedRecovery(unittest.TestCase):
 
 class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
     async def request(self, attempt, query, *, method="GET", origin=""):
-        reader = asyncio.StreamReader()
+        reader = asyncio.StreamReader(limit=chatgpt_auth.CALLBACK_HEADER_LIMIT)
         reader.feed_data(
             (
                 f"{method} /auth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n{origin}\r\n"
-            ).encode("ascii")
+            ).encode("latin-1")
         )
         reader.feed_eof()
         writer = Mock()
         writer.drain = AsyncMock()
         await chatgpt_auth.callback(attempt, reader, writer)
         return writer.write.call_args.args[0]
+
+    async def test_browser_headers_do_not_block_authenticated_callback(self):
+        attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")
+        headers = (
+            "Cookie: " + "x" * 10000 + "\r\nAccept: text/html\r\n"
+            "Accept: application/xhtml+xml\r\nX-Unused: caf\xe9\r\n"
+        )
+        with patch.object(chatgpt_auth, "http", new=AsyncMock()) as provider:
+            response = await self.request(
+                attempt, f"state={attempt.state}&error=access_denied", origin=headers
+            )
+        provider.assert_not_awaited()
+        self.assertTrue(attempt.consumed)
+        self.assertEqual(attempt.status, "declined")
+        self.assertIn(b"ChatGPT declined the authorization", response)
+
+    async def test_duplicate_trusted_or_oversize_headers_do_not_consume_state(self):
+        attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")
+        query = f"state={attempt.state}&code=private-code"
+        with patch.object(chatgpt_auth, "http", new=AsyncMock()) as provider:
+            for headers in (
+                "Host: 127.0.0.1:12345\r\n",
+                "Origin: https://auth.openai.com\r\nOrigin: https://untrusted.invalid\r\n",
+                "Cookie: " + "x" * chatgpt_auth.CALLBACK_HEADER_LIMIT + "\r\n",
+            ):
+                response = await self.request(attempt, query, origin=headers)
+                self.assertIn(b"400 Bad Request", response)
+                self.assertNotIn(b"private-code", response)
+                self.assertFalse(attempt.consumed)
+                self.assertEqual(attempt.status, "connecting")
+        provider.assert_not_awaited()
 
     async def test_untrusted_callback_does_not_claim_success_or_cancel(self):
         attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")

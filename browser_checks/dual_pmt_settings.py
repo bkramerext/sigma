@@ -355,17 +355,18 @@ def main():
             assert_unchanged(before_check, fixture.readback())
             assert len(fixture.mutations) == count
 
-            # Cancel the existing higher-cost confirmation before any write.
+            # Switching to a higher cost model is one committed preference edit.
             before = fixture.readback()
             count = len(fixture.mutations)
             select(model, "gpt-6-sol")
-            confirmation = dialog.get_by_role("group", name="Confirm higher model cost")
-            expect(confirmation).to_be_visible()
-            confirmation.get_by_role("button", name="Cancel", exact=True).click()
-            expect(confirmation).to_have_count(0)
+            expect(dialog.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
+            higher_pair = SlotPMT(SPONSORED, "gpt-6-sol", "medium", True)
+            visible_pair(higher_pair)
+            assert_slot_edit(before, fixture.readback(), "secondary", higher_pair)
+            assert len(fixture.mutations) == count + 1
+            # Returning restores the model-specific remembered Thinking.
+            select(model, "gpt-6-luna")
             visible_pair(same_connection)
-            assert_unchanged(before, fixture.readback())
-            assert len(fixture.mutations) == count
 
             # Same-connection swap must move model AND thinking, not just provider.
             ready_slot(primary, start.primary)

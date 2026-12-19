@@ -1028,9 +1028,7 @@ with sync_playwright() as playwright:
         page.get_by_text("Model preference could not be confirmed. Check the saved selection.")
     ).to_be_visible()
     model.click(position={"x": 10, "y": 5})
-    confirmation = page.get_by_role("group", name="Confirm higher model cost")
-    expect(confirmation).to_be_visible()
-    confirmation.get_by_role("button", name="Confirm", exact=True).click()
+    expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(model).to_contain_text("Fixture Gemini B")
     assert preferences["gemini-fixture"] == ("fixture-gemini-b", "dynamic-b")
 
@@ -1302,10 +1300,12 @@ with sync_playwright() as playwright:
     primary_pill.click(position={"x": 15, "y": 5})
     mode_picker = dialog.get_by_role("radiogroup", name="Mode", exact=True)
     expect(mode_picker.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+    expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
     mode_picker.get_by_role("radio", name="Standard", exact=True).focus()
     page.keyboard.press("ArrowRight")
     expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
+    expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Pro mode")
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     dialog.get_by_role("button", name="Close model provider").click()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
@@ -1319,16 +1319,11 @@ with sync_playwright() as playwright:
     assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
     assert abs(primary_pill.bounding_box()["width"] - original_width) <= 1
     primary_pill.press("ArrowDown")
-    confirmation = page.get_by_role("group", name="Confirm higher model cost")
-    expect(confirmation).to_be_visible()
-    assert count(mode_path) == original_writes + 1
-    confirmation.get_by_role("button", name="Cancel").click()
-    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
-    primary_pill.press("ArrowDown")
-    confirmation.get_by_role("button", name="Confirm").click()
+    expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-        "Top $$ · High · Pro"
+        "Top $ · High · Pro"
     )
+    assert count(mode_path) == original_writes + 2
     primary_pill.click(position={"x": 15, "y": 5})
     dialog.get_by_role("button", name="Swap with Secondary").click()
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
@@ -1345,7 +1340,7 @@ with sync_playwright() as playwright:
     assert secondary_write["slot"] == "secondary" and secondary_write["mode_id"] == "pro"
     assert abs(secondary_pill.bounding_box()["width"] - secondary_width) <= 1
     secondary_pill.press("ArrowDown")
-    confirmation.get_by_role("button", name="Confirm").click()
+    expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · High · Pro"
     )

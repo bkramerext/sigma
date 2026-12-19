@@ -114,6 +114,7 @@ test('Minimal is retained by identity, not by provider-specific effort index', (
   const minimal = { id: 'minimal', label: 'Minimal' };
   const high = { id: 'high', label: 'High' };
   assert.equal(compatibleEffort({ efforts: [high, minimal] }, 'minimal'), 'minimal');
+  assert.equal(compatibleEffort({ efforts: [high, minimal] }, 'unsupported'), 'minimal');
   assert.equal(compatibleEffort({ efforts: [minimal, high] }, 'minimal'), 'minimal');
   assert.equal(compatibleEffort({ efforts: [high] }, 'minimal'), 'high');
   assert.equal(compatibleEffort({ efforts: [] }, 'minimal'), null);

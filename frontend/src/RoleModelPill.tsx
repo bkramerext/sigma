@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
-import { compatibleEffort, eligibleModels, isHigherCost, providerLabels, modeCompatible, modeForSave, modeLabel,
+import { compatibleEffort, eligibleModels, providerLabels, modeCompatible, modeForSave, modeLabel,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
 import { nextLowerCostModel } from './model-cycle';
 import { shortModelPillLine, pillWidthCandidates } from './model-pill-label';
@@ -26,14 +26,13 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const [catalogKeyRevision, setCatalogKeyRevision] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [pending, setPending] = useState<Model | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     // Preserve the last confirmed model/Thinking display on routine refresh.
     // A disconnect or changed effective connection still clears stale data.
     setCatalog(previous => available && previous?.connection_id === effectiveId && catalogKeyRevision === keyRevision ? previous : null);
-    setError(''); setPending(null);
+    setError('');
     if (available && effectiveId) {
       void transport.catalog(effectiveId, controller.signal, slot).then(result => {
         if (!controller.signal.aborted && result.connection_id === effectiveId) { setCatalog(result); setCatalogKeyRevision(keyRevision); }
@@ -47,7 +46,7 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && !error && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);
-  // Move down in cost; only the lowest-to-highest wrap needs confirmation.
+  // Move down in cost, wrapping directly to the highest eligible model.
   const next = usable && current ? nextLowerCostModel(eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
@@ -78,13 +77,12 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
     : 'No verified Model/Thinking; open configuration')
     + (connection?.project_id ? '; Project: ' + connection.project_id : '')
     + allowance + (error ? '; ' + error : '')
-    + '. Select the upper line for settings; select the lower line to cycle from higher to lower cost (wrapping to the top requires confirmation).';
+    + '. Select the upper line for settings; select the lower line to cycle from higher to lower cost (wrapping to the highest eligible model).';
   async function save(choice: Model) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
     const thinking = compatibleEffort(choice, current.selected_thinking_id);
     if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
-    if (isHigherCost(model, choice) && pending !== choice) { setPending(choice); return; }
-    setPending(null); setBusy(true); setError('');
+    setBusy(true); setError('');
     try {
       await runMutation(async signal => {
         await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, modeForSave(choice, current.selected_mode_id));
@@ -126,13 +124,6 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
           <span key={index}>{candidate}{next ? ' ↻' : ''}</span>)}
       </span>
     </summary></details>
-    {pending && <div className="project-model-confirm-popover provider-role-pill-confirm" role="group" aria-label="Confirm higher model cost">
-      <p>Switch {role} to {pending.label} at the higher API cost tier ({pending.relative_cost} vs. {model?.relative_cost ?? 'unknown'})?</p>
-      <div className="project-model-confirm-actions">
-        <button type="button" onClick={() => void save(pending)}>Confirm</button>
-        <button type="button" onClick={() => { setPending(null); trigger.current?.focus(); }}>Cancel</button>
-      </div>
-    </div>}
     {error && <span className="provider-role-pill-error" role="alert">{error}</span>}
   </div>;
 }

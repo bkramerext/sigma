@@ -1,13 +1,12 @@
 import { GeminiRequestError, geminiMessage } from './gemini-connection-errors';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import SigmaSelect from './SigmaSelect';
 import { RoleModelPill } from './RoleModelPill';
 import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -578,7 +577,6 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [catalogError, setCatalogError] = useState('');
   const [catalogErrorDismissed, setCatalogErrorDismissed] = useState(false);
   const [catalogReload, setCatalogReload] = useState(0);
-  const [costPending, setCostPending] = useState<{ model: Model; thinking: string } | null>(null);
   const [modelChanging, setModelChanging] = useState(false);
   const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse' && !!initial);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
@@ -649,7 +647,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (primary === old.primary && secondary === old.secondary) return old;
       return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
     });
-    setCatalogError(''); setCatalogErrorDismissed(false); setCostPending(null);
+    setCatalogError(''); setCatalogErrorDismissed(false);
     if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
     const generation = catalogFence.current;
@@ -671,6 +669,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const savedMode = activeCatalog?.selected_mode_id;
   const modeChoices = availableModes(currentModel);
+  const displayMode = savedMode ?? (modeChoices.some(mode => mode.id === 'standard') ? 'standard' : undefined);
   const showMode = modeChoices.some(mode => mode.id === 'pro') && modeChoices.some(mode => mode.id === 'standard');
   const modelChoices = activeCatalog ? eligibleModels(activeCatalog).filter(model => modeCompatible(model, savedMode)) : [];
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
@@ -753,7 +752,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     invalidateHierarchyCatalog();
     setDiscovery(null); setPersonal(null); setManual(false); setProject(''); setVerified('');
     setStagedModels([]); setStagedModel(''); setStagedThinking('');
-    setCostPending(null); setError(''); setHandoff('');
+    setError(''); setHandoff('');
     // Keep the previous authorization fenced until cancellation is confirmed.
     setChanging(!!attempt.current); setAuthorizing(false); setChecking(false);
     setKind(next); setEnabled(active);
@@ -898,7 +897,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     })();
   }, [writable, enabled, busy, authorizing, checking, kind, method, changing, personal, personalSupported, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
   const locked = busy || unresolved || !currentRevision || stale;
-  const switchBlocked = locked || authorizing || checking || changing || !!attempt.current || !!costPending;
+  const switchBlocked = locked || authorizing || checking || changing || !!attempt.current;
   const swapAllowed = enabled && methodReady && committedDraft && !switchBlocked && !catalogError;
   async function abandonAuthorization() {
     if (committing.current || cancelling.current || !writable) return false;
@@ -915,7 +914,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   function showSlot(next: PMTSlot, saved = inventoryRef.current) {
     const connection = dialogInitialConnection(saved, next);
     setSlot(next); setKind(connection?.provider ?? 'chatgpt'); setMethod(connectionMethod(connection)); setMethodChosen(!!connection); setEnabled(!!connection);
-    invalidateHierarchyCatalog(); setStagedModels([]); setStagedModel(''); setStagedThinking(''); setCostPending(null);
+    invalidateHierarchyCatalog(); setStagedModels([]); setStagedModel(''); setStagedThinking('');
     setDiscovery(null); setPersonal(null); setManual(false); setProject(''); setVerified('');
     setChanging(false); setHandoff(''); setError(''); automaticAttempt.current = '';
   }
@@ -938,7 +937,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     invalidateHierarchyCatalog();
     setPersonal(null); setDiscovery(null); setVerified(''); setProject('');
     setStagedModels([]); setStagedModel(''); setStagedThinking('');
-    setCostPending(null); setError(''); setHandoff('');
+    setError(''); setHandoff('');
     setMethodChosen(true); setMethod(next);
     setAuthorizing(false); setChecking(false);
     // Selecting Account sign-in explicitly chooses the existing account, if
@@ -995,7 +994,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       || !eligibleModels(activeCatalog).includes(model) || !model.efforts.some(e => e.id === thinking)
       || !modeCompatible(model, mode)) return;
     if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking && savedMode === mode) return;
-    setCostPending(null);
+
     let committedCatalog: Catalog | null = null;
     setModelChanging(activeCatalog.selected_model_id !== model.id);
     const saved = await applySelection(async (revision, signal) => {
@@ -1036,8 +1035,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     const thinking = compatibleEffort(next, remembered ?? activeCatalog?.selected_thinking_id ?? null);
     setHierarchyEpoch(value => value + 1);
     if (!thinking) return;
-    if (isHigherCost(currentModel, next)) setCostPending({model: next, thinking});
-    else void savePair(next, thinking);
+    void savePair(next, thinking);
   }
   async function disconnectGemini(connection: Connection) {
     if (locked || changing || authorizing || checking) return;
@@ -1063,7 +1061,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const completeSummary = slotLabel + ' uses ' + providerLabels[kind]
     + (kind === 'gemini' && fundingLabel ? ' (' + fundingLabel + ')' : fundingLabel)
     + ' with ' + (currentModel?.label ?? '') + ' at ' + (thinkingLabel ?? '') + ' thinking'
-    + (showMode && savedMode ? ' in ' + (modeChoices.find(mode => mode.id === savedMode)?.label ?? savedMode) + ' mode' : '') + '.';
+    + (displayMode ? ' in ' + (modeChoices.find(mode => mode.id === displayMode)?.label ?? (displayMode === 'standard' ? 'Standard' : 'Pro')) + ' mode' : '') + '.';
   const completeConnection = !!activeCatalog && catalogSelectionUsable(activeCatalog);
   const providerDescription = providerLabels[kind] + (kind === 'gemini' && fundingLabel ? ' (' + fundingLabel + ')' : fundingLabel);
   const connectionSummary = !signedIn ? 'Sign in to SIGMA to select a model provider.'
@@ -1144,19 +1142,15 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {enabled && master && activeCatalog && existing?.connection_id === savedConnectionId && <>
           <ProviderStep label="Model"><SigmaSelect ariaLabel="Model" className="sigma-select-compact"
             value={activeCatalog.selected_model_id ?? ''} options={[{value: '', label: 'Choose a model', disabled: true}, ...[...activeCatalog.models].sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)).map(model => ({value: model.id, label: modelDisplayLabel(model) + (model.availability === 'available' ? '' : ' · Unavailable'), disabled: !modelChoices.includes(model)}))]}
-            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending} onChange={chooseModel}/></ProviderStep>
-          {currentModel && !modelChanging && !costPending && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
+            disabled={!writable || locked || changing || authorizing || checking || !!catalogError} onChange={chooseModel}/></ProviderStep>
+          {currentModel && !modelChanging && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
-            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></ProviderStep>}
-          {showMode && !busy && !costPending && activeCatalog.selected_thinking_id && <ProviderStep label="Mode"><ProviderRadios name={heading + '-mode'} label="Mode"
-            value={savedMode ?? ''} options={modeChoices.map(mode => ({value: mode.id, label: mode.label}))}
-            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !!costPending || !currentModel || !activeCatalog.selected_thinking_id}
+            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></ProviderStep>}
+          {showMode && !busy && activeCatalog.selected_thinking_id && <ProviderStep label="Mode"><ProviderRadios name={heading + '-mode'} label="Mode"
+            value={displayMode ?? ''} options={modeChoices.map(mode => ({value: mode.id, label: mode.label}))}
+            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !currentModel || !activeCatalog.selected_thinking_id}
             onChange={value => { if (currentModel && activeCatalog.selected_thinking_id && modeChoices.some(mode => mode.id === value)) {setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, activeCatalog.selected_thinking_id, value as ReasoningMode);} }}/></ProviderStep>}
         {savedMode === 'pro' && !showMode && <p className="settings-hint">The saved Pro mode is no longer verified for this model. Restore a verified connection before changing the selection.</p>}
-        {costPending && <div role="group" aria-label="Confirm higher model cost">
-          <p>Switch to {costPending.model.label} at the higher API cost tier ({costPending.model.relative_cost} vs. {currentModel?.relative_cost ?? 'unknown'})?</p>
-          <div className="project-model-confirm-actions"><button type="button" disabled={!writable || locked} onClick={() => void savePair(costPending.model, costPending.thinking)}>Confirm</button><button type="button" onClick={() => setCostPending(null)}>Cancel</button></div>
-        </div>}
       </>}
 
 
@@ -1165,7 +1159,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
       <section className="model-provider-connection-summary" aria-label="Connection summary">
         <p role="status">{connectionSummary}</p>
-        {enabled && methodReady && !changing && !busy && !costPending && !error && !catalogError && activeCatalog && completeConnection && <ProviderModelTestPanel
+        {enabled && methodReady && !changing && !busy && !error && !catalogError && activeCatalog && completeConnection && <ProviderModelTestPanel
         key={JSON.stringify(['model-test', hierarchyEpoch, slot, inventory.revision, currentInventory.revision, selectedKeyRevision, currentInventory.api_key_revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         automatic={automaticTestReady} claimAutomatic={claimAutomaticTest}
@@ -1299,15 +1293,12 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
   const [uncertain, setUncertain] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<Model | null>(null);
   const [revision, setRevision] = useState({ model: 0, thinking: 0 });
-  const [position, setPosition] = useState({ left: 8, top: 8 });
   const mutation = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const confirmButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setCatalog(null); setPending(null); setBusy(false); setError('');
+    setCatalog(null); setBusy(false); setError('');
     void transport.catalog(connection.connection_id, controller.signal).then(next => {
       if (!controller.signal.aborted) {
         if (catalogMatches(next, connection)) setCatalog(next); else setError('Model catalog unavailable.');
@@ -1322,26 +1313,11 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
   const next = index < 0 ? (current?.selected_mode_id === 'pro' ? undefined : choices[0]) : choices.length > 1 ? choices[(index - 1 + choices.length) % choices.length] : undefined;
   const effortIndex = model?.efforts.findIndex(e => e.id === current?.selected_thinking_id) ?? -1;
   const nextEffort = model && choices.includes(model) && model.efforts.length > 1 ? model.efforts[(effortIndex + 1) % model.efforts.length] : null;
-  const dismiss = () => { setPending(null); trigger.current?.focus(); };
-  useEffect(() => {
-    if (!pending) return;
-    const place = () => {
-      const rect = trigger.current?.getBoundingClientRect();
-      if (!rect) return;
-      setPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.min(320, window.innerWidth - 16) - 8)),
-        top: rect.bottom + 160 < window.innerHeight ? rect.bottom + 8 : Math.max(8, rect.top - 160) });
-    };
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } };
-    place(); confirmButton.current?.focus();
-    window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    document.addEventListener('keydown', key, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); document.removeEventListener('keydown', key, true); };
-  }, [pending]);
   async function save(choice: Model, effort: string | null, cycle: 'model' | 'thinking') {
     if (current?.selected_model_id === choice.id && current.selected_thinking_id === effort) return;
     if (blocked || uncertain || !current || !effort || !choices.includes(choice) || !choice.efforts.some(e => e.id === effort) || mutation.current) return;
     const controller = new AbortController(); mutation.current = controller;
-    setBusy(true); setError(''); dismiss();
+    setBusy(true); setError('');
     let applied = false;
     try {
       await runMutation(async signal => {
@@ -1383,16 +1359,10 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
   return <span className="global-model-pill-position provider-model-position" style={{visibility: current || error ? 'visible' : 'hidden'}}>
     <ModelThinkingPillButton buttonRef={trigger} label={label} thinkingLabel={effort ? 'Thinking · ' + effort.label + (model && modeCompatible(model, current?.selected_mode_id) && current?.selected_mode_id === 'pro' ? ' · Pro' : '') : null}
       tooltip={error || 'Applies to the next admitted request; in-flight calls are unchanged. Click the upper half to cycle models; lower half to cycle thinking.' + thinkingNotice}
-      disabled={blocked || uncertain || !current || busy || !!pending || (!next && !nextEffort)}
+      disabled={blocked || uncertain || !current || busy || (!next && !nextEffort)}
       modelCycleRevision={revision.model} thinkingCycleRevision={revision.thinking}
-      onCycleModel={() => { if (!next) return; if (isHigherCost(model, next)) setPending(next); else void save(next, compatibleEffort(next, current?.selected_thinking_id ?? null), 'model'); }}
+      onCycleModel={() => { if (!next) return; void save(next, compatibleEffort(next, current?.selected_thinking_id ?? null), 'model'); }}
       onCycleThinking={() => { if (model && nextEffort) void save(model, nextEffort.id, 'thinking'); }}/>
     {error && <span className="global-model-error" role="alert">{error}{!current && !uncertain && <button type="button" className="text-view-link" onClick={() => setReload(r => r + 1)}>Retry</button>}</span>}
-    {pending && createPortal(<div className="project-model-confirm-popover global-model-confirm-popover" role="group" aria-label="Confirm higher model cost" style={position}>
-      <p>Switch to {pending.label} at the higher API cost tier ({pending.relative_cost} vs. {model?.relative_cost ?? 'unknown'})?</p>
-      <div className="project-model-confirm-actions">
-        <button ref={confirmButton} type="button" disabled={blocked || busy} onClick={() => void save(pending, compatibleEffort(pending, current?.selected_thinking_id ?? null), 'model')}>Confirm</button>
-        <button type="button" onClick={dismiss}>Cancel</button>
-      </div></div>, document.body)}
   </span>;
 }

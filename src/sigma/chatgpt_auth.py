@@ -21,6 +21,8 @@ from sigma.ai_store import directory, sponsor_directory, transaction, transactio
 from sigma.projects import ProjectError
 from sigma.sponsor_diagnostics import record
 
+CALLBACK_HEADER_LIMIT = 65536
+
 ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
@@ -325,7 +327,10 @@ async def begin(
 
                 attempt.staged_baseline = personal_credential_baseline(state)
         attempt.server = await asyncio.start_server(
-            lambda reader, writer: callback(attempt, reader, writer), "127.0.0.1", 0, limit=8192
+            lambda reader, writer: callback(attempt, reader, writer),
+            "127.0.0.1",
+            0,
+            limit=CALLBACK_HEADER_LIMIT,
         )
         port = attempt.server.sockets[0].getsockname()[1]
         if attempt.hosted:
@@ -433,19 +438,35 @@ async def callback(
     failure_code = "callback_invalid"
     try:
         async with asyncio.timeout(20):
-            head = await reader.readuntil(b"\r\n\r\n")
-            if len(head) > 8192:
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+            except asyncio.LimitOverrunError:
+                rejection = "callback_headers_too_large"
+                raise
+            if len(head) > CALLBACK_HEADER_LIMIT:
+                rejection = "callback_headers_too_large"
                 raise ValueError()
-            lines = head.decode("ascii").split("\r\n")
-            method, target, _version = lines[0].split(" ")
+            lines = head[:-4].split(b"\r\n")
+            rejection = "callback_request_line"
+            method, target, version = lines[0].decode("ascii").split(" ")
+            if version not in {"HTTP/1.0", "HTTP/1.1"}:
+                raise ValueError()
+            parsed = urlsplit(target)
+            rejection = "callback_headers"
             headers = {}
             for line in lines[1:]:
-                if line:
-                    key, value = line.split(":", 1)
-                    if key.lower() in headers:
+                key, value = line.split(b":", 1)
+                if not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
+                    raise ValueError()
+                if any(byte < 32 and byte != 9 or byte == 127 for byte in value):
+                    raise ValueError()
+                name = key.decode("ascii").lower()
+                # Browser cookies and other unused headers can legally contain
+                # non-ASCII octets or repeat. Never combine trusted fields.
+                if name in {"host", "origin"}:
+                    if name in headers:
                         raise ValueError()
-                    headers[key.lower()] = value.strip()
-            parsed = urlsplit(target)
+                    headers[name] = value.decode("ascii").strip(" \t")
             rejection = "callback_method"
             if method != "GET":
                 raise ValueError()
@@ -669,7 +690,10 @@ async def callback(
             # Unauthenticated requests must not change the real attempt's state.
             diagnostic = (attempt.diagnostic_code or attempt.status) if accepted else rejection
             explanations = {
-                "callback_request": "SIGMA could not parse the callback HTTP request.",
+                "callback_request": "SIGMA could not read the callback HTTP request.",
+                "callback_request_line": "The callback HTTP request line was invalid.",
+                "callback_headers": "The callback contained invalid HTTP headers.",
+                "callback_headers_too_large": "The callback HTTP headers exceeded the allowed size.",
                 "callback_method": "SIGMA received an unexpected callback HTTP method.",
                 "callback_address": "The callback address did not match the sign-in request.",
                 "callback_origin": "SIGMA rejected the callback's browser origin.",

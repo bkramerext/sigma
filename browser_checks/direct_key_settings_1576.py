@@ -337,9 +337,7 @@ def main():
             expect(thinking).to_have_attribute("data-value", "low")
             expect(mode).to_have_count(0)
             select(model, "gpt-6-sol")
-            dialog.get_by_role("group", name="Confirm higher model cost").get_by_role(
-                "button", name="Confirm", exact=True
-            ).click()
+            expect(dialog.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
             expect(thinking).to_have_attribute("data-value", "high")
             expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
             assert fixture.selected["primary"] == SPONSORED
