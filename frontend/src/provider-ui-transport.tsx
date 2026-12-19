@@ -10,11 +10,12 @@ export function personalAuthorizationFailure(cause: unknown): string {
   return cause instanceof PersonalAuthorizationError ? cause.message : personalAuthorizationMessage('failed');
 }
 class ModelTestRequestError extends Error {
-  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection' | 'one_shot_used',
+  constructor(readonly kind: 'cost_bound_unavailable' | 'consent_unavailable' | 'previous_selection' | 'one_shot_used' | 'sponsored_test_unavailable',
     readonly oneShot = false) { super('Model test unavailable'); }
 }
 export function modelTestRequestFailure(cause: unknown): string | undefined {
   if (!(cause instanceof ModelTestRequestError)) return undefined;
+  if (cause.kind === 'sponsored_test_unavailable') return 'SIGMA does not yet support testing sponsored models. No model request was sent.';
   if (cause.kind === 'one_shot_used') return ONE_SHOT_USED_MESSAGE;
   if (cause.kind === 'cost_bound_unavailable') return cause.oneShot
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
@@ -104,6 +105,12 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     if (path.startsWith('gemini/')) {
       const value: unknown = await response.json().catch(() => null);
       throw new GeminiRequestError(response.status, record(value) ? value.detail : null, ({start: 'Google authorization start', status: 'Google authorization callback', projects: 'Cloud project discovery', verify: 'Cloud project verification', resume: 'Google authorization recovery'} as Record<string,string>)[path.slice(7)] ?? 'Gemini connection');
+    }
+    if (path.startsWith('providers/model-test/preview?') && response.status === 409) {
+      const value: unknown = await response.json().catch(() => null);
+      if (record(value) && value.status === 'sponsored_test_unavailable') {
+        throw new ModelTestRequestError('sponsored_test_unavailable');
+      }
     }
     if (path === 'providers/model-test/execute' && response.status === 409) {
       const value: unknown = await response.json().catch(() => null);

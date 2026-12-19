@@ -326,7 +326,8 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
                 prefix + "/preview",
                 params={"slot": "secondary", "operation_id": sponsored_operation},
             )
-            self.assertEqual(denied.status_code, 404)
+            self.assertEqual(denied.status_code, 409)
+            self.assertEqual(denied.json(), {"status": "sponsored_test_unavailable"})
             # Previously settled Personal receipt remains bound to its original
             # slot and payer, regardless of current saved provider.
             self.assertEqual(await self.original(client, last_body), last_result)

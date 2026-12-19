@@ -363,6 +363,10 @@ def diagnostic_selection(browser: BrowserAuthority, selected: SelectedProvider) 
     }
 
 
+class SponsoredModelTestUnavailable(ProjectError):
+    """The sponsored diagnostic has no admitted execution path."""
+
+
 def model_test_budget(selected: SelectedProvider) -> ExecutionBudget:
     """Bound the whole reviewed physical envelope, not just the visible answer.
 
@@ -370,6 +374,8 @@ def model_test_budget(selected: SelectedProvider) -> ExecutionBudget:
     managed local composition. Do not disguise allowance estimates as caps.
     Vertex reserves full reviewed input capacity, including reasoning output.
     """
+    if selected.kind == "chatgpt_sponsored":
+        raise SponsoredModelTestUnavailable("Sponsored model verification is not supported.")
     if selected.transport_mode == "chatgpt":
         raise ProjectError("Model test requires verified subscription output-bound evidence.")
     if (
@@ -1648,6 +1654,18 @@ def model_test_router(registration: ProviderRegistration) -> APIRouter:
                 route_http_status=exc.status_code,
             )
             raise
+        except SponsoredModelTestUnavailable as exc:
+            _test_event(
+                "preview",
+                "sponsored_test_unavailable",
+                operation_id,
+                slot,
+                error=exc,
+                route_http_status=409,
+            )
+            return JSONResponse(
+                {"status": "sponsored_test_unavailable"}, status_code=409, headers=headers
+            )
         except (ProjectError, ValueError, gemini_connection.GeminiConnectionError) as exc:
             _test_event(
                 "preview",

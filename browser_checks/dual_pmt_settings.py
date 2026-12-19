@@ -43,6 +43,9 @@ def main():
                 service_workers="block", viewport={"width": 1200, "height": 900}
             )
 
+            delayed_catalogs = []
+            delay_initial_catalog = True
+
             def route_request(route):
                 nonlocal one_shot_spent
                 url = urlsplit(route.request.url)
@@ -52,6 +55,9 @@ def main():
                     route.abort()
                 elif url.path.startswith("/api/"):
                     api_requests.append((route.request.method, url.path, url.query))
+                    if delay_initial_catalog and url.path.endswith("/models"):
+                        delayed_catalogs.append(route)
+                        return
                     if url.path == "/api/ai/providers/model-test/preview":
                         assert route.request.method == "POST"
                         query = parse_qs(url.query)
@@ -89,6 +95,11 @@ def main():
                                         "output and dollar limits are not verified."
                                     ),
                                 }
+                            )
+                            return
+                        if fixture.selected[slot] == SPONSORED:
+                            route.fulfill(
+                                status=409, json={"status": "sponsored_test_unavailable"}
                             )
                             return
                         if fixture.selected[slot] != GEMINI:
@@ -293,8 +304,24 @@ def main():
 
             # Migration: opening the existing single-model state is read-only.
             start = fixture.readback()
-            open_dialog()
+            with page.expect_request(
+                lambda req: urlsplit(req.url).path.endswith("/models")
+            ):
+                page.get_by_role("button", name="Open provider fixture").click()
+            expect(dialog.get_by_text("Getting connection status...", exact=True)).to_be_visible()
+            expect(provider).to_have_count(0)
+            expect(model).to_have_count(0)
+            expect(thinking).to_have_count(0)
+            expect(primary).to_have_count(0)
+            assert delayed_catalogs
+            delay_initial_catalog = False
+            for route in delayed_catalogs:
+                fixture.route(route)
             expect(primary).to_be_visible()
+            expect(dialog.get_by_text("Getting connection status...", exact=True)).to_have_count(0)
+            expect(
+                dialog.get_by_role("status").filter(has_text="sponsored allowance: Unlimited")
+            ).to_be_visible()
             expect(primary).to_be_enabled()
             expect(secondary).to_be_visible()
             expect(secondary).to_be_enabled()
@@ -307,7 +334,7 @@ def main():
             expect(test_model).to_be_enabled()
             test_model.click()
             toast = dialog.locator(".model-provider-error-toast")
-            expect(toast).to_contain_text("Model test unavailable for this saved provider")
+            expect(toast).to_contain_text("SIGMA does not yet support testing sponsored models.")
             expect(dialog.get_by_text("Succeeded", exact=True)).to_have_count(0)
             toast.get_by_role("button", name="Dismiss request error").click()
             expect(toast).to_have_count(0)
@@ -350,7 +377,7 @@ def main():
             before_check = fixture.readback()
             count = len(fixture.mutations)
             test_model.click()
-            expect(toast).to_contain_text("Model test unavailable for this saved provider")
+            expect(toast).to_contain_text("SIGMA does not yet support testing sponsored models.")
             toast.get_by_role("button", name="Dismiss request error").click()
             assert_unchanged(before_check, fixture.readback())
             assert len(fixture.mutations) == count

@@ -495,37 +495,28 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
 }
 
 /** Write-only input: never keep a key in a React state, receipt or cache. */
-function DirectApiKeyFields({ transport, disabled, revision, configure }: {
-  transport: ProviderUiTransport; disabled: boolean; revision: string | null | undefined;
+function DirectApiKeyFields({ disabled, status, failed, retry, configure }: {
+  disabled: boolean; status: ApiKeyStatus | null; failed: boolean; retry: () => void;
   configure: (key: string | null, keyRevision: string) => Promise<boolean>;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const [status, setStatus] = useState<ApiKeyStatus | null>(null);
-  const [failed, setFailed] = useState(false);
   const [remove, setRemove] = useState(false);
-  const [reload, setReload] = useState(0);
   useEffect(() => {
-    const controller = new AbortController();
-    setStatus(null); setFailed(false); setRemove(false);
+    setRemove(false);
     if (input.current) input.current.value = '';
-    void transport.apiKeyStatus?.(controller.signal).then(value => {
-      if (!controller.signal.aborted) setStatus(value);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [transport, revision, reload]);
+  }, [status]);
   async function save(removing = false) {
     if (disabled || !status) return;
     const key = removing ? null : input.current?.value.trim() ?? '';
     if (key === '') return;
     if (input.current) input.current.value = '';
     setRemove(false);
-    setStatus(null);
     await configure(key, status.revision);
-    setReload(n => n + 1);
+    retry();
   }
   return <div className="model-provider-key-fields">
     {!status && <p className="settings-hint" role="status">{failed ? 'Key status unavailable.' : 'Checking key configuration…'}</p>}
-    {failed && <button type="button" className="text-view-link" disabled={disabled} onClick={() => setReload(n => n + 1)}>Retry</button>}
+    {failed && <button type="button" className="text-view-link" disabled={disabled} onClick={retry}>Retry</button>}
     <div className="model-provider-inline">
       <input ref={input} type="password" aria-label="API key" data-tooltip="OpenAI API charges are billed separately to your API account. A saved key is shared by both slots; replacing or removing it affects both." autoComplete="off" spellCheck={false} maxLength={1024} disabled={disabled || !status}/>
       <button type="button" className="text-view-link" disabled={disabled || !status} onClick={() => void save()}>Save</button>
@@ -558,7 +549,7 @@ function ProviderRadios({name, label, value, options, disabled, onChange}: {
   </div>;
 }
 
-export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, signedIn = true, stale = false, allowGemini = true, initialSlot = 'primary' }: {
+export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true, stale = false, allowGemini = true, initialSlot = 'primary' }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onClose: () => void; sponsorAllowance?: string; signedIn?: boolean; stale?: boolean; allowGemini?: boolean; initialSlot?: PMTSlot;
 }) {
@@ -578,7 +569,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const initial = dialogInitialConnection(inventory, slot);
   const requested = slot === 'secondary' ? inventory.secondary?.requested_connection_id : inventory.requested_connection_id;
   const [catalogs, setCatalogs] = useState<Partial<Record<PMTSlot, {catalog: Catalog; keyRevision?: string | null; selectionRevision?: string}>>>({});
-  const [catalogError, setCatalogError] = useState('');
+  const [catalogErrors, setCatalogErrors] = useState<Partial<Record<PMTSlot, string>>>({});
+  const catalogError = catalogErrors[slot] ?? '';
+  const [statusReady, setStatusReady] = useState(false);
+  const [opened, setOpened] = useState(false);
   const [catalogErrorDismissed, setCatalogErrorDismissed] = useState(false);
   const [catalogReload, setCatalogReload] = useState(0);
   const [modelChanging, setModelChanging] = useState(false);
@@ -591,7 +585,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const catalogFence = useRef(0);
   function invalidateHierarchyCatalog() {
     catalogFence.current += 1;
-    setCatalogs({}); setCatalogError(''); setCatalogErrorDismissed(false);
+    setCatalogs({}); setCatalogErrors({}); setCatalogErrorDismissed(false);
     setCatalogReload(value => value + 1);
     setHierarchyEpoch(value => value + 1);
   }
@@ -629,6 +623,22 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const directKeySupported = inventory.api_key_configuration_available === true && currentInventory.api_key_configuration_available === true
     && !!transport.apiKeyStatus && !!transport.configureApiKey;
   const methodReady = kind !== 'chatgpt' || !directKeySupported || methodChosen;
+  const keyStatusNeeded = signedIn && enabled && kind === 'chatgpt' && methodReady && method === 'api_key' && directKeySupported;
+  const [keyStatusResult, setKeyStatusResult] = useState<{ revision: string | null | undefined; status: ApiKeyStatus | null } | null>(null);
+  const [keyStatusReload, setKeyStatusReload] = useState(0);
+  const keyStatusCurrent = keyStatusNeeded && keyStatusResult?.revision === inventory.api_key_revision && keyStatusResult !== null;
+  useEffect(() => {
+    setKeyStatusResult(null);
+    if (!keyStatusNeeded || !transport.apiKeyStatus) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    void transport.apiKeyStatus(signal).then(status => {
+      if (!controller.signal.aborted) setKeyStatusResult({revision: inventory.api_key_revision, status});
+    }).catch(() => {
+      if (!controller.signal.aborted) setKeyStatusResult({revision: inventory.api_key_revision, status: null});
+    });
+    return () => controller.abort();
+  }, [keyStatusNeeded, inventory.api_key_revision, keyStatusReload, transport]);
   const existing = methodReady ? connectionForMethod(inventory, kind, method, slot) : undefined;
   const currentRevision = inventory.revision === currentInventory.revision
     && inventory.api_key_revision === currentInventory.api_key_revision;
@@ -651,15 +661,22 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (primary === old.primary && secondary === old.secondary) return old;
       return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
     });
-    setCatalogError(''); setCatalogErrorDismissed(false);
+    setCatalogErrors({}); setCatalogErrorDismissed(false);
     if (!signedIn || !master || stale || !currentRevision) return;
     const controller = new AbortController();
     const generation = catalogFence.current;
     for (const [target, identifier, keyRevision] of [['primary', primaryId, primaryKeyRevision], ['secondary', secondaryId, secondaryKeyRevision]] as const) {
       if (!identifier || (target === 'secondary' && !dual)) continue;
-      void transport.catalog(identifier, controller.signal, target).then(next => {
-        if (!controller.signal.aborted && generation === catalogFence.current && next.connection_id === identifier) setCatalogs(old => ({ ...old, [target]: {catalog: next, keyRevision, selectionRevision: inventory.revision} }));
-      }).catch(() => { if (!controller.signal.aborted && generation === catalogFence.current) {setCatalogError('Model catalog unavailable.'); setCatalogErrorDismissed(false);} });
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+      void transport.catalog(identifier, signal, target).then(next => {
+        if (next.connection_id !== identifier) throw new Error('Unexpected catalog connection');
+        if (!controller.signal.aborted && generation === catalogFence.current) setCatalogs(old => ({ ...old, [target]: {catalog: next, keyRevision, selectionRevision: inventory.revision} }));
+      }).catch(() => {
+        if (!controller.signal.aborted && generation === catalogFence.current) {
+          setCatalogErrors(old => ({ ...old, [target]: 'Model catalog unavailable.' }));
+          setCatalogErrorDismissed(false);
+        }
+      });
     }
     return () => controller.abort();
   }, [dual, signedIn, master, stale, currentRevision, primaryId, secondaryId, inventory.revision, primaryKeyRevision, secondaryKeyRevision, transport, catalogReload]);
@@ -917,6 +934,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   }
   function showSlot(next: PMTSlot, saved = inventoryRef.current) {
     const connection = dialogInitialConnection(saved, next);
+    setStatusReady(false);
     setSlot(next); setKind(connection?.provider ?? 'chatgpt'); setMethod(connectionMethod(connection)); setMethodChosen(!!connection); setEnabled(!!connection);
     invalidateHierarchyCatalog(); setStagedModels([]); setStagedModel(''); setStagedThinking('');
     setDiscovery(null); setPersonal(null); setManual(false); setProject(''); setVerified('');
@@ -1030,6 +1048,20 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     void savePair(defaultPair.model, defaultPair.thinking);
   }, [defaultPair, activeCatalog, savedConnectionId, writable, switchBlocked, enabled, master,
     committedDraft, existing, error, catalogError, catalog, inventory.revision, slot, selectedKeyRevision, savedMode]);
+  // Initial opening and explicit slot changes reveal one complete snapshot.
+  // Keep the mounted controls during edits, OAuth progress and background refreshes.
+  const waitingForCatalog = signedIn && enabled && master && methodReady && committedDraft
+    && currentRevision && !stale && !catalogError
+    && (!activeCatalog || catalog?.selectionRevision !== inventory.revision);
+  const waitingForDefaults = !!defaultPair && writable && !error && !catalogError
+    && existing?.availability === 'available' && catalog?.selectionRevision === inventory.revision
+    && (busy || !!activeCatalog && !defaultAttempts.current.has(JSON.stringify([slot, savedConnectionId, selectedKeyRevision,
+      activeCatalog.selected_model_id, activeCatalog.selected_thinking_id, savedMode])));
+  useEffect(() => {
+    if (statusReady || waitingForCatalog || waitingForDefaults || busy || (keyStatusNeeded && !keyStatusCurrent)) return;
+    setStatusReady(true);
+    setOpened(true);
+  }, [statusReady, waitingForCatalog, waitingForDefaults, busy, keyStatusNeeded, keyStatusCurrent]);
   const effortMemoryKey = (id: string) => JSON.stringify([slot, kind, method, savedConnectionId, selectedKeyRevision, id, savedMode]);
   function chooseModel(id: string) {
     const next = modelChoices.find(model => model.id === id);
@@ -1062,10 +1094,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     : kind === 'gemini' ? [existing?.account_label, existing?.project_id && 'Google Cloud project ' + existing.project_id].filter(Boolean).join(', ')
     : method === 'api_key' ? ' via API key' : existing?.account_label ? ' as ' + existing.account_label : ' via account sign-in';
   const thinkingLabel = currentModel?.efforts.find(effort => effort.id === activeCatalog?.selected_thinking_id)?.label;
+  const allowanceSummary = kind === 'chatgpt_sponsored' && sponsorAllowance
+    ? '; sponsored allowance: ' + sponsorAllowance.replace(/\.$/, '') : '';
   const completeSummary = slotLabel + ' uses ' + providerLabels[kind]
     + (kind === 'gemini' && fundingLabel ? ' (' + fundingLabel + ')' : fundingLabel)
     + ' with ' + (currentModel?.label ?? '') + ' at ' + (thinkingLabel ?? '') + ' thinking'
-    + (displayMode ? ' in ' + (modeChoices.find(mode => mode.id === displayMode)?.label ?? (displayMode === 'standard' ? 'Standard' : 'Pro')) + ' mode' : '') + '.';
+    + (displayMode ? ' in ' + (modeChoices.find(mode => mode.id === displayMode)?.label ?? (displayMode === 'standard' ? 'Standard' : 'Pro')) + ' mode' : '') + allowanceSummary + '.';
   const completeConnection = !!activeCatalog && catalogSelectionUsable(activeCatalog);
   const providerDescription = providerLabels[kind] + (kind === 'gemini' && fundingLabel ? ' (' + fundingLabel + ')' : fundingLabel);
   const connectionSummary = !signedIn ? 'Sign in to SIGMA to select a model provider.'
@@ -1088,13 +1122,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div>
       <DialogDismissButton label="Close model provider" onClick={() => void dismiss()}/>
     </div>
-    {dual && <div className="settings-tabs" role="tablist" aria-label="Model configuration">
+    {opened && dual && <div className="settings-tabs" role="tablist" aria-label="Model configuration">
       <button type="button" role="tab" id={heading + '-primary'} aria-controls={heading + '-slot'} aria-selected={slot === 'primary'} disabled={switchBlocked}
         onClick={() => switchSlot('primary')} onKeyDown={event => { if (event.key === 'ArrowRight' && master && !switchBlocked) { event.preventDefault(); switchSlot('secondary'); document.getElementById(heading + '-secondary')?.focus(); } }}>Primary</button>
       <button type="button" role="tab" data-tooltip="Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If unconfigured, Primary is used." id={heading + '-secondary'} aria-controls={heading + '-slot'} aria-selected={slot === 'secondary'} disabled={!master || switchBlocked}
         onClick={() => switchSlot('secondary')} onKeyDown={event => { if (event.key === 'ArrowLeft' && !switchBlocked) { event.preventDefault(); switchSlot('primary'); document.getElementById(heading + '-primary')?.focus(); } }}>Secondary</button>
     </div>}
     <div className="settings-body model-provider-fields" {...(dual ? {role: 'tabpanel', id: heading + '-slot', 'aria-labelledby': heading + '-' + slot} : {})}>
+      {!statusReady ? <p className="settings-hint" role="status">Getting connection status...</p> : <>
       <ProviderStep label="Provider"><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
         disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/></ProviderStep>
@@ -1113,7 +1148,9 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
             </div>}
           </div>}
           {methodReady && method === 'api_key' && (directKeySupported
-            ? <DirectApiKeyFields transport={transport} disabled={!writable || switchBlocked} revision={inventory.api_key_revision} configure={configureKey}/>
+            ? <DirectApiKeyFields disabled={!writable || switchBlocked}
+                status={keyStatusCurrent ? keyStatusResult?.status ?? null : null} failed={keyStatusCurrent && !keyStatusResult?.status}
+                retry={() => setKeyStatusReload(value => value + 1)} configure={configureKey}/>
             : <span className="settings-hint">API-key configuration unavailable.</span>)}
           {directKeySupported && method === 'api_key' && !authorizing && methodReady && existing?.availability === 'available' && existing.connection_id !== savedConnectionId &&
             <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => void useMethodConnection()}>Use API key</button>}
@@ -1171,8 +1208,9 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           || existing?.connection_id !== setupConnectionId(inventory, slot)
           || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>}
       </section>
+      </>}
     </div>
-    {dual && <div className={`model-provider-swap-footer model-provider-swap-footer-${slot}`}>
+    {statusReady && dual && <div className={`model-provider-swap-footer model-provider-swap-footer-${slot}`}>
       <button type="button" className="text-view-link" data-tooltip="Swap the two saved provider/model preferences atomically." disabled={!master || !writable || !swapAllowed || !swapReady}
         onClick={() => void swapSlots()}>{slot === 'primary' ? 'Swap with Secondary' : 'Swap with Primary'}</button>
     </div>}
