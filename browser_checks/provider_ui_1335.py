@@ -1300,6 +1300,13 @@ with sync_playwright() as playwright:
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
     standard_width = primary_pill.bounding_box()["width"]
     standard_writes = count(mode_path)
+    for action, tooltip in (
+        ("Cycle Primary model", "Click to rotate to a higher model"),
+        ("Cycle Primary thinking", "Click to rotate to higher thinking"),
+    ):
+        expect(primary_pill.get_by_role("button", name=action, exact=True)).to_have_attribute(
+            "data-tooltip", tooltip
+        )
     for action in ("Open Primary model provider", "Cycle Primary model", "Cycle Primary thinking"):
         hit_target = primary_pill.get_by_role("button", name=action, exact=True)
         hit_target.hover()

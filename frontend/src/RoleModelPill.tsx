@@ -137,12 +137,12 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
           <span className="provider-role-pill-cycle-targets">
             <button type="button" className="provider-role-pill-hit provider-role-pill-model"
               aria-label={'Cycle ' + role + ' model'} data-width-label={modelText}
-              data-tooltip={'Next model (increasing cost): ' + (next?.label ?? 'No other model')}
+              data-tooltip={next && nextEffort ? 'Click to rotate to a higher model' : 'No other model'}
               disabled={blocked || !next || !nextEffort}
               onClick={() => { if (next && nextEffort) void save(next); }}/>
             <button type="button" className="provider-role-pill-hit provider-role-pill-thinking"
               aria-label={'Cycle ' + role + ' thinking'}
-              data-tooltip={'Next Thinking level: ' + (nextThinking?.label ?? 'No other level')}
+              data-tooltip={nextThinking ? 'Click to rotate to higher thinking' : 'No other level'}
               disabled={blocked || !nextThinking}
               onClick={() => { if (model && nextThinking) void save(model, nextThinking.id); }}/>
           </span>
