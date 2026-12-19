@@ -171,6 +171,11 @@
   min-width: 0; min-height: 0; border: 0; border-radius: 3px; margin: 0;
   background: transparent; box-shadow: none; cursor: pointer;
 }
+/* The transparent hit targets must never acquire Home/Project's generic
+   rectangular button hover or active fill. The enclosing pill owns hover. */
+.provider-role-pill .provider-role-pill-surface button.provider-role-pill-hit:is(:hover, :active, :focus-visible) {
+  background: transparent; border-color: transparent; box-shadow: none;
+}
 .provider-role-pill-surface button.provider-role-pill-hit:disabled { cursor: default; }
 .provider-role-pill-surface button.provider-role-pill-hit:focus-visible {
   outline: 2px solid #edbc77; outline-offset: -2px;

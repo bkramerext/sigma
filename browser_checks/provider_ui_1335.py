@@ -1300,6 +1300,11 @@ with sync_playwright() as playwright:
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
     standard_width = primary_pill.bounding_box()["width"]
     standard_writes = count(mode_path)
+    for action in ("Open Primary model provider", "Cycle Primary model", "Cycle Primary thinking"):
+        hit_target = primary_pill.get_by_role("button", name=action, exact=True)
+        hit_target.hover()
+        expect(hit_target).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    page.mouse.move(0, 0)
     primary_pill.evaluate(
         """pill => {
             window.__sigmaPillRotations = [];
