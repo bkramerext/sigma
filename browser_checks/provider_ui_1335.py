@@ -1696,7 +1696,7 @@ with sync_playwright() as playwright:
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt")
     expect(provider).to_be_enabled()
-    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_disabled()
     assert state["selected"] == personal["connection_id"]
     assert count("personal/stage/start") == 0
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1709,14 +1709,14 @@ with sync_playwright() as playwright:
     # A terminal policy denial is visible, does not commit, and can be cancelled.
     state["personal_policy_denied"] = True
     state["personal_waiting"] = True
-    dialog.get_by_role("button", name="Connect...", exact=True).click()
+    dialog.get_by_role("button", name="Change account...", exact=True).click()
     expect(dialog.get_by_text("Authorizing account sign-in…", exact=True)).to_be_visible()
     account_radio = dialog.get_by_role("radio", name="Account sign-in", exact=True)
     key_radio = dialog.get_by_role("radio", name="API key", exact=True)
     cancel_signin = dialog.get_by_role("button", name="Cancel sign-in", exact=True)
     expect(account_radio).to_be_disabled()
     expect(key_radio).to_be_disabled()
-    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_have_count(0)
     expect(cancel_signin).to_be_visible()
     account_box, key_box, cancel_box = (
         control.bounding_box() for control in (account_radio, key_radio, cancel_signin)
@@ -1732,17 +1732,50 @@ with sync_playwright() as playwright:
     assert state["selected"] == personal["connection_id"]
     with page.expect_response(re.compile(r"/api/ai/personal/stage/cancel$")):
         dialog.get_by_role("button", name="Cancel sign-in", exact=True).click()
-    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_be_enabled()
+    expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_enabled()
     state["personal_policy_denied"] = False
-    dialog.get_by_role("button", name="Connect...", exact=True).click()
-    expect(dialog.get_by_text("staged-chatgpt@example.invalid", exact=True)).to_be_visible()
-    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_be_enabled()
+    dialog.get_by_role("button", name="Change account...", exact=True).click()
+    expect(
+        dialog.get_by_text("Connected as staged-chatgpt@example.invalid.", exact=True)
+    ).to_be_visible()
+    expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_enabled()
     assert count("personal/stage/commit-selection") == 1
     assert state["selected"] == personal["connection_id"] and state["model_selection_enabled"]
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     assert count("personal/stage/cancel") == 1
+    # Explicit None remains paused until an explicit account-method choice;
+    # choosing the existing account activates it without a second control.
+    role_pill.click(position={"x": 15, "y": 5})
+    provider.click()
+    options.get_by_role("option", name="None", exact=True).click()
+    expect(provider).to_have_attribute("data-value", "none")
+    assert not state["model_selection_enabled"]
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    assert not state["model_selection_enabled"]
+    role_pill.click(position={"x": 15, "y": 5})
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    method = dialog.get_by_role("radiogroup", name="Connection method", exact=True)
+    expect(method.get_by_role("radio", name="Account sign-in", exact=True)).not_to_be_checked()
+    assert not state["model_selection_enabled"]
+    method.get_by_role("radio", name="Account sign-in", exact=True).check()
+    expect(
+        dialog.get_by_text("Connected as staged-chatgpt@example.invalid.", exact=True)
+    ).to_be_visible()
+    expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_enabled()
+    expect(dialog.get_by_role("button", name="Use selected connection", exact=True)).to_have_count(
+        0
+    )
+    expect(
+        dialog.get_by_text("Model access is paused until a verified provider is selected.")
+    ).to_have_count(0)
+    assert state["model_selection_enabled"] and state["selected"] == personal["connection_id"]
+    assert count("personal/stage/commit-selection") == 1
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
     # Hosted visibility is independent of the registered inventory. Preserve
     # the existing selected payer and expose only the supported choices.
     state["api_key_configuration_available"] = False
