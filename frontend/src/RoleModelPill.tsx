@@ -49,7 +49,7 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && !error && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);
   // Cycle only options supported by the selected connection and saved mode.
-  const next = usable && current ? nextHigherCostModel(eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
+  const next = usable && current ? nextHigherCostModel(eligibleModels(current).filter(choice => current.prefer_pro !== undefined || modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
   const nextThinking = usable && model ? nextHigherThinking(model.efforts, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
@@ -58,7 +58,7 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const thinkingText = usable ? effort!.label + (mode === 'pro' ? ' · Pro' : '') : '';
   const line = available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
-  const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro') : [];
+  const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro' || current.prefer_pro === true) : [];
   // A role pill's intrinsic width remains fixed across every eligible model.
   // The Google sign-in pill follows the rightmost role pill's measured width.
   useLayoutEffect(() => {
@@ -86,13 +86,13 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   async function save(choice: Model, requestedThinking?: string) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
     const thinking = requestedThinking ?? compatibleEffort(choice, current.selected_thinking_id);
-    if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
+    if (!thinking || !choice.efforts.some(item => item.id === thinking) || (current.prefer_pro === undefined && !modeCompatible(choice, current.selected_mode_id))) return;
     setBusy(true); setError('');
     const part = requestedThinking === undefined ? 'model' : 'thinking';
     const from = part === 'model' ? modelText : thinkingText;
     try {
       await runMutation(async signal => {
-        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, modeForSave(choice, current.selected_mode_id));
+        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, current.prefer_pro === undefined ? modeForSave(choice, current.selected_mode_id) : undefined, current.prefer_pro);
         await transport.inventory(signal);
       });
       // Always re-read the saved catalog after the server confirms the change.

@@ -61,6 +61,7 @@ state = {
 calls = []
 preferences = {}
 mode_preferences = {}
+pro_preferences = {}
 catalog_revisions = {}
 late_starts = []
 late_confirms = []
@@ -180,6 +181,13 @@ def model_catalog(connection_id):
             models[0]["efforts"][0]["id"],
         ),
     )
+    prefer_pro = pro_preferences.get(connection_id)
+    selected_model = next((m for m in models if m["id"] == selected[0]), {})
+    effective_mode = (
+        "pro"
+        if prefer_pro and any(m["id"] == "pro" for m in selected_model.get("modes", []))
+        else "standard"
+    )
     return {
         "connection_id": connection_id,
         "revision": str(catalog_revisions.get(connection_id, 0)),
@@ -187,7 +195,9 @@ def model_catalog(connection_id):
         "selected_model_id": selected[0],
         "selected_thinking_id": selected[1],
         **(
-            {"selected_mode_id": mode_preferences.get(connection_id, "standard")}
+            {"prefer_pro": prefer_pro, "selected_mode_id": effective_mode}
+            if prefer_pro is not None
+            else {"selected_mode_id": mode_preferences.get(connection_id, "standard")}
             if state["mode_fixture"] and connection_id == sponsored["connection_id"]
             else {}
         ),
@@ -279,12 +289,20 @@ def provider_api(route):
                 catalog = model_catalog(connection_id)
                 chosen = next(m for m in catalog["models"] if m["id"] == body["model_id"])
                 assert body["thinking_id"] in {e["id"] for e in chosen["efforts"]}
-                mode = body.get("mode_id")
-                assert mode in {m["id"] for m in chosen["modes"]}
-                mode_preferences[connection_id] = mode
+                if "prefer_pro" in body:
+                    assert type(body["prefer_pro"]) is bool and "mode_id" not in body
+                    pro_preferences[connection_id] = body["prefer_pro"]
+                else:
+                    mode = body.get("mode_id")
+                    assert mode in {m["id"] for m in chosen["modes"]}
+                    mode_preferences[connection_id] = mode
                 if state["mode_bad_readback"]:
                     state["mode_bad_readback"] = False
                     state["mode_readback_pending"] = True
+            if connection_id == personal["connection_id"] and "prefer_pro" in body:
+                assert type(body["prefer_pro"]) is bool and "mode_id" not in body
+                assert body["expected_selection_revision"] == str(state["revision"])
+                pro_preferences[connection_id] = body["prefer_pro"]
             if state["preference_conflict"]:
                 state["preference_conflict"] = False
                 # A concurrent preference update advances the revision; this
@@ -317,6 +335,8 @@ def provider_api(route):
         ):
             state["mode_readback_pending"] = False
             result["selected_mode_id"] = "standard"
+            if "prefer_pro" in result:
+                result["prefer_pro"] = not result["prefer_pro"]
     elif path == "gemini/start":
         assert body == {}
         assert route.request.headers["content-type"].startswith("application/json")
@@ -1352,15 +1372,15 @@ with sync_playwright() as playwright:
     assert page.evaluate("window.__sigmaPillRotations") == ["model"] * 3 + ["thinking"] * 2
     page.evaluate("window.__sigmaPillRotationObserver.disconnect()")
     primary_pill.locator(".provider-role-pill-top").click()
-    mode_picker = dialog.get_by_role("radiogroup", name="Mode", exact=True)
-    expect(mode_picker.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+    mode_picker = dialog.get_by_role("checkbox", name="Enable Pro mode when available", exact=True)
+    expect(mode_picker).not_to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
     mode_path = "providers/" + sponsored["connection_id"] + "/preferences"
-    mode_picker.get_by_role("radio", name="Standard", exact=True).focus()
-    page.keyboard.press("ArrowRight")
-    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
+    mode_picker.focus()
+    page.keyboard.press("Space")
+    expect(mode_picker).to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Pro mode")
-    assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
+    assert [body for name, body in calls if name == mode_path][-1]["prefer_pro"] is True
     dialog.get_by_role("button", name="Close model provider").click()
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · High · Pro"
@@ -1372,22 +1392,30 @@ with sync_playwright() as playwright:
     model_cycle.press("Enter")
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Low $ · High · Pro")
     assert count(mode_path) == original_writes + 1
-    assert [body for name, body in calls if name == mode_path][-1]["mode_id"] == "pro"
+    assert [body for name, body in calls if name == mode_path][-1]["prefer_pro"] is True
     assert abs(primary_pill.bounding_box()["width"] - original_width) <= 1
     model_cycle = primary_pill.get_by_role("button", name="Cycle Primary model")
     expect(model_cycle).to_be_enabled()
+    model_cycle.press("Enter")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Middle $ · High")
+    expect(primary_pill.locator(".provider-role-pill-bottom")).not_to_contain_text("· Pro")
+    assert [body for name, body in calls if name == mode_path][-1]["prefer_pro"] is True
+    primary_pill.locator(".provider-role-pill-top").click()
+    expect(mode_picker).to_be_checked()
+    expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
+    dialog.get_by_role("button", name="Close model provider").click()
     model_cycle.press("Enter")
     expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · High · Pro"
     )
-    assert count(mode_path) == original_writes + 2
+    assert count(mode_path) == original_writes + 3
     primary_pill.locator(".provider-role-pill-top").click()
     dialog.get_by_role("button", name="Swap with Secondary").click()
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · High · Pro"
     )
-    assert mode_preferences[sponsored["connection_id"]] == "pro"
+    assert pro_preferences[sponsored["connection_id"]] is True
     dialog.get_by_role("button", name="Close model provider").click()
     secondary_width = secondary_pill.bounding_box()["width"]
     secondary_pill.get_by_role("button", name="Cycle Secondary model").click()
@@ -1395,8 +1423,11 @@ with sync_playwright() as playwright:
         "Low $ · High · Pro"
     )
     secondary_write = [body for name, body in calls if name == mode_path][-1]
-    assert secondary_write["slot"] == "secondary" and secondary_write["mode_id"] == "pro"
+    assert secondary_write["slot"] == "secondary" and secondary_write["prefer_pro"] is True
     assert abs(secondary_pill.bounding_box()["width"] - secondary_width) <= 1
+    secondary_pill.get_by_role("button", name="Cycle Secondary model").click()
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Middle $ · High")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).not_to_contain_text("· Pro")
     secondary_pill.get_by_role("button", name="Cycle Secondary model").click()
     expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
@@ -1408,16 +1439,16 @@ with sync_playwright() as playwright:
             "Top $$ · " + thinking_label + " · Pro"
         )
         secondary_write = [body for name, body in calls if name == mode_path][-1]
-        assert secondary_write["slot"] == "secondary" and secondary_write["mode_id"] == "pro"
+        assert secondary_write["slot"] == "secondary" and secondary_write["prefer_pro"] is True
         assert secondary_write["model_id"] == "top"
     secondary_pill.locator(".provider-role-pill-top").click()
-    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
+    expect(mode_picker).to_be_checked()
     # A rejected mode change must preserve the actual saved Pro selection.
     state["mode_reject"] = True
     rejected_writes = count(mode_path)
     # Click requests the change; check() incorrectly requires the rejected
     # radio selection to remain checked after the controlled UI rolls back.
-    mode_picker.get_by_role("radio", name="Standard", exact=True).click()
+    mode_picker.click()
     expect(dialog.get_by_role("alert")).to_contain_text(
         "Selection was rejected. Close and reopen to refresh saved settings."
     )
@@ -1430,11 +1461,11 @@ with sync_playwright() as playwright:
         "Top $$ · High · Pro"
     )
     assert count(mode_path) == rejected_writes + 1
-    assert mode_preferences[sponsored["connection_id"]] == "pro"
+    assert pro_preferences[sponsored["connection_id"]] is True
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
     secondary_pill.locator(".provider-role-pill-top").click()
-    expect(mode_picker.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
+    expect(mode_picker).to_be_checked()
     # Applied response with inconsistent mode readback must not be accepted.
     state["mode_bad_readback"] = True
     mode_thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
@@ -1447,27 +1478,41 @@ with sync_playwright() as playwright:
     )
     expect(dialog.get_by_role("combobox", name="Provider", exact=True)).to_be_disabled()
     expect(dialog.get_by_role("button", name="Test model", exact=True)).to_have_count(0)
-    assert mode_preferences[sponsored["connection_id"]] == "pro"
+    assert pro_preferences[sponsored["connection_id"]] is True
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · Medium · Pro"
     )
-    # Revoked availability must not fabricate a Mode choice or rotate Pro away.
+    # Loss of Pro capability resolves to Standard before a new attempt,
+    # without erasing the explicit opportunistic preference or writing on read.
     state["mode_revoked"] = True
     state["revision"] += 1
     page.reload()
-    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
-        "Model unavailable"
-    )
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Top $$ · Medium")
+    expect(secondary_pill.locator(".provider-role-pill-bottom")).not_to_contain_text("· Pro")
     revoked_writes = count(mode_path)
-    expect(secondary_pill.get_by_role("button", name="Cycle Secondary model")).to_have_count(0)
+    expect(secondary_pill.get_by_role("button", name="Cycle Secondary model")).to_be_enabled()
     secondary_pill.locator(".provider-role-pill-top").click()
     expect(dialog).to_be_visible()
-    expect(mode_picker).to_have_count(0)
+    expect(mode_picker).to_be_checked()
+    expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
     assert count(mode_path) == revoked_writes
-    assert mode_preferences[sponsored["connection_id"]] == "pro"
+    assert pro_preferences[sponsored["connection_id"]] is True
     dialog.get_by_role("button", name="Close model provider").click()
+    # Native ChatGPT can record the preference without pretending that Pro
+    # is supported or automatically sending a model test for unchanged PMT.
+    primary_pill.locator(".provider-role-pill-top").click()
+    expect(mode_picker).not_to_be_checked()
+    before_tests = count("providers/model-test/preview")
+    mode_picker.click()
+    expect(mode_picker).to_be_checked()
+    expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
+    page.wait_for_timeout(1000)
+    assert count("providers/model-test/preview") == before_tests
+    assert pro_preferences[personal["connection_id"]] is True
+    dialog.get_by_role("button", name="Close model provider").click()
+    pro_preferences.clear()
     # Restore the original fixture, not a live preference.
     state["mode_revoked"] = False
     state["mode_fixture"] = False

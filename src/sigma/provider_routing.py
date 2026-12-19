@@ -293,6 +293,7 @@ def catalog_dto(
     require_streaming: bool,
     selected_mode_id: ReasoningMode | None = None,
     transport_mode: str | None = None,
+    prefer_pro: bool | None = None,
 ) -> dict:
     """Project reviewed metadata, preserving unavailable historical preferences."""
     if (
@@ -339,14 +340,29 @@ def catalog_dto(
         if capability.relative_cost in ("$", "$$", "$$$"):
             row["relative_cost"] = capability.relative_cost
         rows.append(row)
-    result = {
+    result: dict = {
         "connection_id": scope.connection_id,
         "revision": revision,
         "models": rows,
         "selected_model_id": selected_model_id,
         "selected_thinking_id": selected_thinking_id,
     }
-    if (
+    if prefer_pro is not None:
+        # A policy is not a physical mode. Resolve only from the exact current
+        # verified catalog; never send an unreviewed mode or modify old intent.
+        result["prefer_pro"] = prefer_pro
+        if selected_model_id is not None:
+            result["selected_mode_id"] = (
+                "pro"
+                if prefer_pro
+                and any(
+                    row["id"] == selected_model_id
+                    and any(mode["id"] == "pro" for mode in row.get("modes", ()))
+                    for row in rows
+                )
+                else "standard"
+            )
+    elif (
         selected_model_id is not None
         and selected_mode_id is not None
         and any(row["id"] == selected_model_id and row.get("modes") for row in rows)

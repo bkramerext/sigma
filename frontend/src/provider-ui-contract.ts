@@ -118,7 +118,7 @@ export type Model = {
 };
 export type Catalog = {
   connection_id: string; revision: string; models: Model[];
-  selected_model_id: string | null; selected_thinking_id: string | null; selected_mode_id?: ReasoningMode;
+  selected_model_id: string | null; selected_thinking_id: string | null; selected_mode_id?: ReasoningMode; prefer_pro?: boolean;
 };
 export function eligibleModels(catalog: Catalog): Model[] {
   return catalog.models.filter(m => m.availability === 'available' && m.efforts.length > 0);
@@ -139,7 +139,7 @@ export function compatibleEffort(model: Model, current: string | null): string |
 export function missingModelDefaults(catalog: Catalog): {model: Model; thinking: string} | null {
   if (catalog.selected_model_id && catalog.selected_thinking_id) return null;
   const price = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
-  const choices = eligibleModels(catalog).filter(model => modeCompatible(model, catalog.selected_mode_id));
+  const choices = eligibleModels(catalog).filter(model => catalog.prefer_pro !== undefined || modeCompatible(model, catalog.selected_mode_id));
   const model = catalog.selected_model_id
     ? choices.find(candidate => candidate.id === catalog.selected_model_id)
     : [...choices].sort((a, b) => price(a) - price(b) || a.label.localeCompare(b.label))[0];
@@ -170,6 +170,10 @@ export function modeCompatible(model: Model, mode: ReasoningMode | undefined): b
 export function modeForSave(model: Model, mode: ReasoningMode | undefined): ReasoningMode | undefined {
   if (!modeCompatible(model, mode)) throw new Error('Saved Pro is unavailable for this model.');
   return availableModes(model).some(option => option.id === mode) ? mode : undefined;
+}
+/** Current physical mode for an explicitly saved opportunistic preference. */
+export function preferredMode(model: Model | undefined, preferPro: boolean): ReasoningMode {
+  return preferPro && !!model && modeCompatible(model, 'pro') ? 'pro' : 'standard';
 }
 export function modeLabel(model: Model | undefined, mode: ReasoningMode | undefined): string | undefined {
   return availableModes(model).find(option => option.id === mode)?.label;

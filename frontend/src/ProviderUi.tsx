@@ -8,7 +8,7 @@ import { windowAuthUrl } from './window-auth';
 import { accountAdapterFor, cancelStagedAttempt, safeGoogleChooserUrl, type StagedAttempt } from './provider-account-adapters';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, preferredMode, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -39,7 +39,7 @@ export type ProviderUiTransport = {
   cancelGemini: (id: string, kind?: 'attempt' | 'pending') => Promise<void>;
   disconnectGemini: (connectionId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
   catalog: (connectionId: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Catalog>;
-  saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal, slot?: PMTSlot, selectionRevision?: string, modeId?: ReasoningMode) => Promise<Catalog>;
+  saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal, slot?: PMTSlot, selectionRevision?: string, modeId?: ReasoningMode, preferPro?: boolean) => Promise<Catalog>;
 };
 
 export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }: {
@@ -699,8 +699,9 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const savedMode = activeCatalog?.selected_mode_id;
   const modeChoices = availableModes(currentModel);
   const displayMode = savedMode ?? (modeChoices.some(mode => mode.id === 'standard') ? 'standard' : undefined);
-  const showMode = modeChoices.some(mode => mode.id === 'pro') && modeChoices.some(mode => mode.id === 'standard');
-  const modelChoices = activeCatalog ? eligibleModels(activeCatalog).filter(model => modeCompatible(model, savedMode)) : [];
+  const proControl = kind === 'chatgpt' || kind === 'chatgpt_sponsored';
+  const proPreference = activeCatalog?.prefer_pro ?? (savedMode === 'pro' ? true : undefined);
+  const modelChoices = activeCatalog ? eligibleModels(activeCatalog).filter(model => activeCatalog.prefer_pro !== undefined || (proControl && proPreference === true) || modeCompatible(model, savedMode)) : [];
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
   async function discard() {
     flow.current?.abort(); verification.current?.abort(); closeChooser();
@@ -1066,20 +1067,24 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     });
     if (changed) { setCatalogReload(value => value + 1); showSlot(slot); }
   }
-  async function savePair(model: Model, thinking: string, mode: ReasoningMode | undefined = savedMode) {
+  async function savePair(model: Model, thinking: string, preferPro: boolean | undefined = proControl ? proPreference : undefined) {
+    const mode = preferPro === undefined ? savedMode : undefined;
     if (!writable || locked || changing || authorizing || !!catalogError || !committedDraft || !activeCatalog || !savedConnectionId
       || !eligibleModels(activeCatalog).includes(model) || !model.efforts.some(e => e.id === thinking)
       || !modeCompatible(model, mode)) return;
-    if (activeCatalog.selected_model_id === model.id && activeCatalog.selected_thinking_id === thinking && savedMode === mode) return;
+    const pairChanged = activeCatalog.selected_model_id !== model.id || activeCatalog.selected_thinking_id !== thinking;
+    if (!pairChanged && activeCatalog.prefer_pro === preferPro) return;
+    const effectiveModeChanged = preferPro !== undefined && preferredMode(model, preferPro) !== (savedMode ?? 'standard');
 
     let committedCatalog: Catalog | null = null;
     setModelChanging(activeCatalog.selected_model_id !== model.id);
     const saved = await applySelection(async (revision, signal) => {
-      const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot, revision, modeForSave(model, mode));
+      const next = await transport.saveModel(savedConnectionId, activeCatalog.revision, model.id, thinking, signal, slot, revision,
+        preferPro === undefined ? modeForSave(model, mode) : undefined, preferPro);
       if (next.connection_id !== savedConnectionId) throw new Error('Unexpected catalog connection');
       committedCatalog = next;
       return transport.inventory(signal);
-    }, true);
+    }, pairChanged || effectiveModeChanged);
     setModelChanging(false);
     if (saved && committedCatalog) {
       // Patch the existing controls in place, then revalidate in the background.
@@ -1247,11 +1252,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           {currentModel && !modelChanging && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></ProviderStep>}
-          {showMode && (!busy || methodSwitching) && activeCatalog.selected_thinking_id && <ProviderStep label="Mode"><ProviderRadios name={heading + '-mode'} label="Mode"
-            value={displayMode ?? ''} options={modeChoices.map(mode => ({value: mode.id, label: mode.label}))}
-            disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !currentModel || !activeCatalog.selected_thinking_id}
-            onChange={value => { if (currentModel && activeCatalog.selected_thinking_id && modeChoices.some(mode => mode.id === value)) {setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, activeCatalog.selected_thinking_id, value as ReasoningMode);} }}/></ProviderStep>}
-        {savedMode === 'pro' && !showMode && <p className="settings-hint">The saved Pro mode is no longer verified for this model. Restore a verified connection before changing the selection.</p>}
+          {proControl && currentModel && activeCatalog.selected_thinking_id && <ProviderStep label=""><label className="model-provider-pro-option">
+            <input type="checkbox" checked={proPreference === true}
+              disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !modelChoices.includes(currentModel)}
+              onChange={event => {setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, activeCatalog.selected_thinking_id!, event.target.checked);}}/>
+            <span>Enable Pro mode when available</span>
+          </label></ProviderStep>}
       </>}
 
 
@@ -1409,7 +1415,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
   }, [connection.connection_id, transport, reload]);
   const current = catalog && catalogMatches(catalog, connection) ? catalog : null;
   const model = current?.models.find(m => m.id === current.selected_model_id);
-  const choices = current ? eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)).sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)) : [];
+  const choices = current ? eligibleModels(current).filter(choice => current.prefer_pro !== undefined || modeCompatible(choice, current.selected_mode_id)).sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)) : [];
   const index = choices.findIndex(m => m.id === model?.id);
   const next = index < 0 ? (current?.selected_mode_id === 'pro' ? undefined : choices[0]) : choices.length > 1 ? choices[(index + 1) % choices.length] : undefined;
   const effortIndex = model?.efforts.findIndex(e => e.id === current?.selected_thinking_id) ?? -1;
@@ -1423,7 +1429,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
     try {
       await runMutation(async signal => {
         if (controller.signal.aborted || signal.aborted) return;
-        const nextCatalog = await transport.saveModel(connection.connection_id, current.revision, choice.id, effort, signal, 'primary', selectionRevision, modeForSave(choice, current.selected_mode_id));
+        const nextCatalog = await transport.saveModel(connection.connection_id, current.revision, choice.id, effort, signal, 'primary', selectionRevision, current.prefer_pro === undefined ? modeForSave(choice, current.selected_mode_id) : undefined, current.prefer_pro);
         applied = true;
         if (!controller.signal.aborted && !signal.aborted) {
           if (!catalogMatches(nextCatalog, connection)) throw new Error('Unexpected catalog connection');

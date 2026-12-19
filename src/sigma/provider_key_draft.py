@@ -31,6 +31,14 @@ _NEVER_ADMITTED = "never_admitted_v1"
 def _baseline(db, store: ProviderSettings, owner: str, connection_id: str) -> dict:
     """Read both slots and relevant preferences in the same settings transaction."""
     slots: dict[str, Any] = {}
+
+    def preference_payload(identifier: str, slot: PMTSlot) -> dict:
+        payload = asdict(store._preference(db, owner, identifier, slot))
+        # Keep existing in-flight draft commitments byte-compatible on migration.
+        if payload["prefer_pro"] is None:
+            del payload["prefer_pro"]
+        return payload
+
     for slot in ("primary", "secondary"):
         selection = store._selection(db, owner, slot)
         connections = {connection_id}
@@ -39,7 +47,7 @@ def _baseline(db, store: ProviderSettings, owner: str, connection_id: str) -> di
         slots[slot] = {
             "selection": asdict(selection),
             "preferences": {
-                identifier: asdict(store._preference(db, owner, identifier, slot))
+                identifier: preference_payload(identifier, slot)
                 for identifier in sorted(connections)
             },
         }

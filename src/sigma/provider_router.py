@@ -50,6 +50,7 @@ class PreferenceBody(BaseModel):
     model_id: str = Field(min_length=1, max_length=512)
     thinking_id: str = Field(min_length=1, max_length=128)
     mode_id: ReasoningMode | None = None
+    prefer_pro: bool | None = None
     slot: PMTSlot = "primary"
     expected_selection_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -318,6 +319,9 @@ class SelectedProvider:
     task: str | None = None
     catalog_current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
     reasoning_mode: ReasoningMode = "standard"
+    # Legacy callers fence the exact physical mode; preference-policy callers
+    # fence the saved mode separately, while the physical mode remains immutable.
+    stored_mode: ReasoningMode | None = None
 
     @property
     def pmt(self) -> PMT:
@@ -342,11 +346,13 @@ class SelectedProvider:
         """Fence the saved pair, not the derived physical attempt pair."""
         if self.slot != "primary" or self.require_secondary_absent:
             kwargs.update(slot=self.slot, require_secondary_absent=self.require_secondary_absent)
-        # Preserve legacy callers' signature, while fencing explicit Pro.
-        if self.reasoning_mode != "standard":
-            kwargs["mode_id"] = self.reasoning_mode
-        elif "mode_id" in kwargs and kwargs["mode_id"] != "standard":
+        # Preserve legacy callers' signature, while fencing the saved policy.
+        if "mode_id" in kwargs and kwargs["mode_id"] != self.reasoning_mode:
             raise ValueError("Conflicting reasoning Mode fence.")
+        if self.stored_mode is not None:
+            kwargs["mode_id"] = self.stored_mode
+        elif self.reasoning_mode != "standard":
+            kwargs["mode_id"] = self.reasoning_mode
         with store.dispatch_fence(
             owner,
             self.connection_id,
@@ -438,6 +444,12 @@ async def read_selection(
             require_streaming=False,
             selected_mode_id=preference.mode_id,
             transport_mode=_mode_transport(snapshot),
+            prefer_pro=preference.prefer_pro,
+        )
+        effective_mode: ReasoningMode = (
+            catalog.get("selected_mode_id", preference.mode_id)
+            if preference.prefer_pro is not None
+            else preference.mode_id
         )
         for row in catalog["models"]:
             if (
@@ -445,8 +457,8 @@ async def read_selection(
                 and row["availability"] == "available"
                 and any(item["id"] == preference.thinking_id for item in row["efforts"])
                 and (
-                    preference.mode_id == "standard"
-                    or any(item["id"] == preference.mode_id for item in row.get("modes", ()))
+                    effective_mode == "standard"
+                    or any(item["id"] == effective_mode for item in row.get("modes", ()))
                 )
             ):
                 selected = SelectedProvider(
@@ -462,10 +474,11 @@ async def read_selection(
                     slot=effective_slot,
                     require_secondary_absent=fallback,
                     task=task,
-                    reasoning_mode=preference.mode_id,
+                    reasoning_mode=effective_mode,
                     catalog_current=snapshot.catalog_current,
+                    stored_mode=preference.mode_id if preference.prefer_pro is not None else None,
                 )
-                if task is not None and preference.mode_id == "standard":
+                if task is not None and effective_mode == "standard":
                     from sigma.auxiliary_pmt import derive_auxiliary_pmt
 
                     # Registered callers supply project-specific hard-bound proof.
@@ -587,6 +600,7 @@ def make_provider_router(
                 require_streaming=True,
                 selected_mode_id=pref.mode_id,
                 transport_mode=_mode_transport(snapshot),
+                prefer_pro=pref.prefer_pro,
             )
             rows = catalog["models"]
             if not rows or any(row["availability"] == "temporarily_throttled" for row in rows):
@@ -874,6 +888,7 @@ def make_provider_router(
                 require_streaming=False,
                 selected_mode_id=preference.mode_id,
                 transport_mode=_mode_transport(snapshot),
+                prefer_pro=preference.prefer_pro,
             )
             return any(
                 row["id"] == preference.model_id
@@ -942,6 +957,7 @@ def make_provider_router(
                 require_streaming=False,
                 selected_mode_id=preference.mode_id,
                 transport_mode=_mode_transport(snapshot),
+                prefer_pro=preference.prefer_pro,
             )
 
     @router.put(_PREFIX + "/{connection_id}/preferences")
@@ -982,6 +998,7 @@ def make_provider_router(
                     model_id=body.model_id,
                     thinking_id=body.thinking_id,
                     mode_id=body.mode_id,
+                    prefer_pro=body.prefer_pro,
                     transport_mode=_mode_transport(snapshot),
                     verified_connections=_authorized(snapshot),
                     current_scope=snapshot.scope,

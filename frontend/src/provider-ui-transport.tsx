@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
+import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, preferredMode, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class PersonalAuthorizationError extends Error {}
@@ -85,6 +85,7 @@ function catalogValue(value: unknown, id: string): Catalog {
     || !(value.selected_model_id === null || typeof value.selected_model_id === 'string')
     || !(value.selected_thinking_id === null || typeof value.selected_thinking_id === 'string')
     || (value.selected_mode_id !== undefined && value.selected_mode_id !== 'standard' && value.selected_mode_id !== 'pro')
+    || (value.prefer_pro !== undefined && typeof value.prefer_pro !== 'boolean')
     || !Array.isArray(value.models) || !value.models.every(m => record(m) && typeof m.id === 'string'
       && typeof m.label === 'string' && ['available', 'advertised', 'unavailable', 'temporarily_throttled'].includes(String(m.availability))
       && (m.relative_cost === undefined || typeof m.relative_cost === 'string')
@@ -93,7 +94,10 @@ function catalogValue(value: unknown, id: string): Catalog {
         && (mode.id === 'standard' || mode.id === 'pro') && typeof mode.label === 'string')
         && new Set(m.modes.map(mode => mode.id)).size === m.modes.length))
       && Array.isArray(m.efforts) && m.efforts.every(e => record(e) && typeof e.id === 'string' && typeof e.label === 'string'))) throw new ProviderRequestError();
-  return value as unknown as Catalog;
+  const catalog = value as unknown as Catalog;
+  if (catalog.prefer_pro !== undefined && catalog.selected_model_id !== null
+    && catalog.selected_mode_id !== preferredMode(catalog.models.find(model => model.id === catalog.selected_model_id), catalog.prefer_pro)) throw new ProviderRequestError();
+  return catalog;
 }
 async function request(path: string, signal?: AbortSignal, method = 'GET', body?: object): Promise<unknown> {
   const response = await fetch('/api/ai/' + path, {
@@ -460,16 +464,18 @@ return {
   async catalog(connectionId, signal, slot = 'primary') {
     return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models' + slotQuery(slot), signal), connectionId);
   },
-  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary', selectionRevision, modeId) {
+  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary', selectionRevision, modeId, preferPro) {
     const path = 'providers/' + encodeURIComponent(connectionId);
     await journal.execute('providers', path + '/preferences', {
       expected_revision: revision, model_id: modelId, thinking_id: thinkingId, ...slotBody(slot),
       ...(selectionRevision ? {expected_selection_revision: selectionRevision} : {}),
       ...(modeId !== undefined ? {mode_id: modeId} : {}),
+      ...(preferPro !== undefined ? {prefer_pro: preferPro} : {}),
     }, signal, 'PUT');
     try {
       const catalog = catalogValue(await request(path + '/models' + slotQuery(slot), signal), connectionId);
       if (modeId !== undefined && catalog.selected_mode_id !== modeId) throw new ProviderRequestError();
+      if (preferPro !== undefined && catalog.prefer_pro !== preferPro) throw new ProviderRequestError();
       return catalog;
     } catch { throw new OperationAppliedReadUnavailable(); }
   },

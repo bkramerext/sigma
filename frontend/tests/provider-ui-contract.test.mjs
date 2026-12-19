@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { accountAdapterFor, cancelStagedAttempt } from '../src/provider-account-adapters.ts';
-import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, parseProjectDiscovery, projectDiscoveryIssue, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, parseProjectDiscovery, projectDiscoveryIssue, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, preferredMode, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('ChatGPT connection method never substitutes another payer or slot', () => {
@@ -688,4 +688,15 @@ test('account adapters prepare only the staged identity and verified project/mod
     ['personal','p1','r',signal,'secondary'],
     ['gemini','g1','authorized-project','r',signal,'primary',{model_id:'m',thinking_id:'low'}],
   ]);
+});
+
+test('Pro preference is independent of the currently supported physical mode', () => {
+  const standard = {id: 'standard', label: 'Standard'};
+  const pro = {id: 'pro', label: 'Pro'};
+  const model = {id: 'm', availability: 'available', modes: [standard, pro]};
+  assert.equal(preferredMode(model, true), 'pro');
+  assert.equal(preferredMode({...model, modes: [standard]}, true), 'standard');
+  assert.equal(preferredMode({...model, modes: undefined}, true), 'standard');
+  assert.equal(preferredMode(model, false), 'standard');
+  assert.equal(preferredMode({...model, availability: 'unavailable'}, true), 'standard');
 });
