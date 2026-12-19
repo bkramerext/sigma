@@ -5,6 +5,7 @@ import { RoleModelPill } from './RoleModelPill';
 import DialogDismissButton from './DialogDismissButton';
 import ProviderErrorToast, { revealProviderOutcome } from './ProviderErrorToast';
 import { windowAuthUrl } from './window-auth';
+import { accountAdapterFor, cancelStagedAttempt, safeGoogleChooserUrl, type StagedAttempt } from './provider-account-adapters';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
@@ -40,15 +41,6 @@ export type ProviderUiTransport = {
   catalog: (connectionId: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Catalog>;
   saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal, slot?: PMTSlot, selectionRevision?: string, modeId?: ReasoningMode) => Promise<Catalog>;
 };
-
-function safeChooserUrl(value: string): string | null {
-  try {
-    const url = new URL(value);
-    if (url.username || url.password || url.hash) return null;
-    if (url.origin === 'https://accounts.google.com' && url.pathname === '/o/oauth2/v2/auth') return url.href;
-  } catch { /* reject invalid URL */ }
-  return null;
-}
 
 export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }: {
   transport: ProviderUiTransport; onClose: () => void;
@@ -88,7 +80,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
       const result = await transport.beginGemini(controller.signal);
       if (controller.signal.aborted) { await transport.cancelGemini(result.attempt_id, result.resumed ? 'pending' : 'attempt'); return; }
       attempt.current = { id: result.attempt_id, kind: result.resumed ? 'pending' : 'attempt' };
-      const url = result.resumed ? null : safeChooserUrl(result.authorization_url);
+      const url = result.resumed ? null : safeGoogleChooserUrl(result.authorization_url);
       if (!url && !result.resumed) throw new Error('Unsafe Google sign-in handoff.');
       if (url && chooser.current && !chooser.current.closed) chooser.current.location.replace(url);
       else if (url) setHandoff(url);
@@ -615,14 +607,11 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [handoff, setHandoff] = useState('');
   const [changing, setChanging] = useState(false);
   const [reconnectAvailable, setReconnectAvailable] = useState(false);
-  type StagedAttempt = { id: string; kind: 'attempt' | 'pending'; provider: 'gemini' | 'chatgpt' };
   const attempt = useRef<StagedAttempt | null>(null);
   const personalSupported = inventory.personal_staging_available === true && currentInventory.personal_staging_available === true
     && !!transport.beginPersonal && !!transport.waitPersonal && !!transport.cancelPersonal && !!transport.commitPersonal;
   function cancelAttempt(pending: StagedAttempt) {
-    return pending.provider === 'chatgpt' && transport.cancelPersonal
-      ? transport.cancelPersonal(pending.id, pending.kind)
-      : transport.cancelGemini(pending.id, pending.kind);
+    return cancelStagedAttempt(transport, pending);
   }
   const flow = useRef<AbortController | null>(null);
   const verification = useRef<AbortController | null>(null);
@@ -837,9 +826,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     finally { cancelling.current = false; setBusy(false); }
   }
   async function beginAccount() {
-    const isPersonal = kind === 'chatgpt';
-    if (isPersonal && (method !== 'account' || !methodReady)) return;
-    if ((isPersonal && !personalSupported) || (!isPersonal && !allowGemini)) return;
+    const adapter = accountAdapterFor(kind, transport);
+    if (!adapter?.available({personalSupported, allowGemini, method, methodReady})) return;
     if (committing.current || cancelling.current || authorizing || busy || !writable) return;
     pendingModelTest.current = null;
     flow.current?.abort(); verification.current?.abort(); closeChooser();
@@ -857,52 +845,42 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       const previous = attempt.current;
       if (previous) { await cancelAttempt(previous); if (attempt.current === previous) attempt.current = null; }
       if (controller.signal.aborted) return;
-      const provider = isPersonal ? 'chatgpt' : 'gemini';
-      const result = isPersonal ? await transport.beginPersonal!(controller.signal) : await transport.beginGemini(controller.signal);
+      const provider = kind;
+      const result = await adapter.begin(controller.signal);
       const started: StagedAttempt = { id: result.attempt_id, kind: result.resumed ? 'pending' : 'attempt', provider };
       if (controller.signal.aborted) { await cancelAttempt(started); return; }
       attempt.current = started;
-      let url: string | null = null;
-      if (isPersonal) {
-        const candidate = new URL(result.authorization_url, window.location.origin);
-        if (candidate.origin === window.location.origin && !candidate.username && !candidate.password && !candidate.search && !candidate.hash
-          && candidate.pathname === '/api/ai/personal/stage/open/' + encodeURIComponent(result.attempt_id)) {
-          url = windowAuthUrl(candidate.pathname);
-        }
-      } else url = result.resumed ? null : safeChooserUrl(result.authorization_url);
+      const url = adapter.handoff(result, window.location.origin, windowAuthUrl);
       if (!url && !result.resumed) throw new Error('Unsafe authorization URL');
       if (url && chooser.current && !chooser.current.closed) chooser.current.location.replace(url);
       else if (url) setHandoff(url);
       const onPending = (id: string) => {
         if (!controller.signal.aborted) attempt.current = { id, kind: 'pending', provider };
       };
-      if (isPersonal) {
-        const next = await transport.waitPersonal!(result.attempt_id, controller.signal, onPending);
-        if (controller.signal.aborted) return;
-        attempt.current = { id: next.pending_id, kind: 'pending', provider };
-        setPersonal(next);
-      } else {
-        const next = await transport.waitGemini(result.attempt_id, controller.signal, onPending, result.resumed);
-        if (controller.signal.aborted) return;
-        attempt.current = { id: next.pending_id, kind: 'pending', provider };
-        setDiscovery(next); setManual(false);
-        setProject(preselectedProject(next)); setError(projectDiscoveryIssue(next) ?? '');
+      const next = await adapter.wait(result, controller.signal, onPending);
+      if (controller.signal.aborted) return;
+      attempt.current = { id: next.value.pending_id, kind: 'pending', provider };
+      if (next.stage === 'account') setPersonal(next.value);
+      else {
+        setDiscovery(next.value); setManual(false);
+        setProject(preselectedProject(next.value)); setError(projectDiscoveryIssue(next.value) ?? '');
       }
       closeChooser(); setHandoff('');
     } catch (cause) {
-      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(isPersonal ? personalAuthorizationFailure(cause) : geminiMessage(cause, 'Google authorization or project discovery failed. Select Connect to retry.')); }
+      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(adapter.failure(cause, {personal: personalAuthorizationFailure, project: error => geminiMessage(error, 'Google authorization or project discovery failed. Select Connect to retry.')})); }
     } finally { if (!controller.signal.aborted) setAuthorizing(false); }
   }
   useEffect(() => {
     verification.current?.abort();
     setVerified(''); setChecking(false); setStagedModels([]); setStagedModel(''); setStagedThinking('');
-    if (!enabled || kind !== 'gemini' || !discovery || !canConfirmProject(discovery, project, manual) || !transport.verifyGemini) return;
+    const verificationAdapter = accountAdapterFor(kind, transport)?.projectVerification;
+    if (!enabled || !verificationAdapter || !discovery || !canConfirmProject(discovery, project, manual)) return;
     const controller = new AbortController(); verification.current = controller;
     setChecking(true); setError('');
     const timer = window.setTimeout(() => {
-      void transport.verifyGemini!(discovery.pending_id, project, controller.signal).then(async ok => {
-        if (ok && transport.catalogGemini) {
-          const models = await transport.catalogGemini(discovery.pending_id, project, controller.signal);
+      void verificationAdapter.verify(discovery.pending_id, project, controller.signal).then(async ok => {
+        if (ok && verificationAdapter.catalog) {
+          const models = await verificationAdapter.catalog(discovery.pending_id, project, controller.signal);
           if (controller.signal.aborted) return;
           if (!models.length) throw new GeminiRequestError(undefined, {code: 'catalog_unavailable'}, 'Gemini model discovery');
           setStagedModels(models);
@@ -923,26 +901,21 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   // identity/project pair gets at most one automatic write; uncertain outcomes
   // remain locked until the transport's receipt reconciliation.
   useEffect(() => {
-    if (!writable || !enabled || busy || authorizing || checking || cancelling.current || committing.current || (kind === 'chatgpt' && method !== 'account')) return;
-    const pending = kind === 'chatgpt' && changing && personal && personalSupported
-      ? personal.pending_id : kind === 'gemini' && changing && discovery && verified === project && project && transport.commitGemini
-        ? discovery.pending_id : null;
-    if (!pending) return;
-    if (kind === 'gemini' && transport.catalogGemini && !stagedModels.some(m => m.id === stagedModel && m.efforts.some(e => e.id === stagedThinking))) return;
-    const key = kind + ':' + pending + ':' + (kind === 'gemini' ? project : '');
-    if (automaticAttempt.current === key) return;
-    automaticAttempt.current = key;
+    if (!writable || !enabled || busy || authorizing || checking || cancelling.current || committing.current) return;
+    const adapter = accountAdapterFor(kind, transport);
+    if (!adapter?.available({personalSupported, allowGemini, method, methodReady})) return;
+    const prepared = adapter.prepare({changing, personal, discovery, verified, project, stagedModels, stagedModel, stagedThinking});
+    if (!prepared || automaticAttempt.current === prepared.key) return;
+    automaticAttempt.current = prepared.key;
     void (async () => {
-      const ok = await applySelection((rev, signal) => kind === 'chatgpt'
-        ? transport.commitPersonal!(pending, rev, signal, slot)
-        : transport.commitGemini!(pending, project, rev, signal, slot, transport.catalogGemini ? {model_id: stagedModel, thinking_id: stagedThinking} : undefined), true);
+      const ok = await applySelection((rev, signal) => prepared.apply(rev, signal, slot), true);
       if (ok) {
         completed.current = true; attempt.current = null;
         setChanging(false); setPersonal(null); setDiscovery(null); setVerified(''); setChecking(false);
         setReconnectAvailable(false); setCatalogReload(value => value + 1);
       }
     })();
-  }, [writable, enabled, busy, authorizing, checking, kind, method, changing, personal, personalSupported, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
+  }, [writable, enabled, busy, authorizing, checking, kind, method, methodReady, changing, personal, personalSupported, allowGemini, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
   const locked = busy || methodSwitching || unresolved || !currentRevision || stale;
   const switchBlocked = locked || authorizing || checking || changing || !!attempt.current;
   // An empty, settled discovery is not an active authorization transition.

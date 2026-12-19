@@ -8,7 +8,7 @@ This source does not yet serve a mutation fence or authorize dispatch.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 
@@ -413,7 +413,10 @@ async def _vertex_catalog_rows(
 
 
 async def _discover_vertex_catalog(
-    authority: BrowserAuthority, selected: DiscoveredConnection, cache: CatalogCache
+    authority: BrowserAuthority,
+    selected: DiscoveredConnection,
+    cache: CatalogCache,
+    _workspace: cloud_workspaces.Workspace,
 ) -> CatalogRows:
     scope = selected.scope
     if scope is None or scope.location != "global" or selected.option.kind != "gemini":
@@ -479,9 +482,21 @@ async def discover_catalog(
     workspace = cloud_workspaces.current()
     if workspace is None or workspace.guest or workspace.verified_subject != authority.owner:
         raise ValueError("Provider workspace unavailable.")
-    if scope.family == "vertex":
-        return await _discover_vertex_catalog(authority, selected, cache)
+    driver = _CATALOG_DRIVERS.get(scope.family)
+    if driver is None:
+        raise ValueError("Provider catalog scope unavailable.")
+    return await driver(authority, selected, cache, workspace)
 
+
+async def _discover_openai_catalog(
+    authority: BrowserAuthority,
+    selected: DiscoveredConnection,
+    cache: CatalogCache,
+    workspace: cloud_workspaces.Workspace,
+) -> CatalogRows:
+    scope = selected.scope
+    if scope is None:
+        raise ValueError("Provider catalog scope unavailable.")
     direct_key = selected.option.connection_method == "api_key"
 
     async def context_for_selected() -> AuthContext:
@@ -572,6 +587,20 @@ async def discover_catalog(
         cache.invalidate(scope)
         raise ValueError("Provider session changed.")
     return result
+
+
+# Exact family dispatch after common owner/session/workspace validation.
+# Adding a catalog implementation cannot silently fall through to OpenAI.
+_CATALOG_DRIVERS: dict[
+    str,
+    Callable[
+        [BrowserAuthority, DiscoveredConnection, CatalogCache, cloud_workspaces.Workspace],
+        Awaitable[CatalogRows],
+    ],
+] = {
+    "vertex": _discover_vertex_catalog,
+    "openai": _discover_openai_catalog,
+}
 
 
 def _live_policy(live: FencedRole) -> tuple[bool, bool]:

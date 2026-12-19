@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { accountAdapterFor, cancelStagedAttempt } from '../src/provider-account-adapters.ts';
 import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, parseProjectDiscovery, projectDiscoveryIssue, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
@@ -608,4 +609,83 @@ test('Sponsored native preview and original receipt cannot match a Personal paye
   assert.deepEqual(modelTestStatusValue(result, 'primary', nativeId, 'sponsored'), result);
   assert.throws(() => modelTestStatusValue(result, 'primary', nativeId, 'personal'));
   assert.equal(modelTestOutcome(result).succeeded, true);
+});
+
+test('account adapters select exact provider transport and validate handoff targets', async () => {
+  const trace = [];
+  const local = {attempt_id:'p1', authorization_url:'/api/ai/personal/stage/open/p1'};
+  const google = {attempt_id:'g1', authorization_url:'https://accounts.google.com/o/oauth2/v2/auth?state=test'};
+  const discovery = {pending_id:'g2', account_label:'Google', projects:[], discovery_status:'empty', manual_allowed:false};
+  const account = {pending_id:'p2', account_label:'Personal'};
+  const transport = {
+    beginPersonal: async signal => { trace.push(['personal', signal]); return local; },
+    waitPersonal: async (id, signal, pending) => { trace.push(['wait-personal', id, signal]); pending('p2'); return account; },
+    cancelPersonal: async (id, kind) => { trace.push(['cancel-personal', id, kind]); },
+    commitPersonal: async (...args) => { trace.push(['commit-personal', ...args]); return {}; },
+    beginGemini: async signal => { trace.push(['gemini', signal]); return google; },
+    waitGemini: async (id, signal, pending, resumed) => { trace.push(['wait-gemini', id, signal, resumed]); pending('g2'); return discovery; },
+    cancelGemini: async (id, kind) => { trace.push(['cancel-gemini', id, kind]); },
+    commitGemini: async (...args) => { trace.push(['commit-gemini', ...args]); return {}; },
+  };
+  const signal = new AbortController().signal;
+  const personalAdapter = accountAdapterFor('chatgpt', transport);
+  const projectAdapter = accountAdapterFor('gemini', transport);
+  assert.equal(accountAdapterFor('chatgpt_sponsored', transport), null);
+  assert.equal(accountAdapterFor('claude', transport), null);
+  assert.equal(accountAdapterFor('chatgpt', {...transport, commitPersonal:undefined}), null);
+  assert.equal(personalAdapter.available({personalSupported:true, method:'account', methodReady:true}), true);
+  assert.equal(personalAdapter.available({personalSupported:true, method:'api_key', methodReady:true}), false);
+  assert.equal(personalAdapter.available({personalSupported:false, method:'account', methodReady:true}), false);
+  assert.equal(projectAdapter.available({allowGemini:false}), false);
+  const origin = 'http://127.0.0.1:5173';
+  const scope = path => path + '?sigma_window=test';
+  assert.equal(personalAdapter.handoff(await personalAdapter.begin(signal), origin, scope), local.authorization_url + '?sigma_window=test');
+  for (const authorization_url of ['https://evil.example/api/ai/personal/stage/open/p1', local.authorization_url + '?leak=yes', '/api/ai/personal/stage/open/other']) {
+    assert.equal(personalAdapter.handoff({...local, authorization_url}, origin, scope), null);
+  }
+  assert.equal(projectAdapter.handoff(await projectAdapter.begin(signal), origin, scope), google.authorization_url);
+  assert.equal(projectAdapter.handoff({...google, resumed:true}, origin, scope), null);
+  assert.equal(projectAdapter.handoff({...google, authorization_url:'https://accounts.google.com.evil.example/o/oauth2/v2/auth'}, origin, scope), null);
+  assert.deepEqual(await personalAdapter.wait(local, signal, id => trace.push(['pending', id])), {stage:'account', value:account});
+  assert.deepEqual(await projectAdapter.wait({...google, resumed:true}, signal, id => trace.push(['pending', id])), {stage:'project', value:discovery});
+  assert.deepEqual(trace, [
+    ['personal', signal], ['gemini', signal], ['wait-personal', 'p1', signal], ['pending','p2'],
+    ['wait-gemini', 'g1', signal, true], ['pending','g2'],
+  ]);
+  await cancelStagedAttempt(transport, {provider:'chatgpt', id:'p1', kind:'attempt'});
+  await cancelStagedAttempt(transport, {provider:'gemini', id:'g2', kind:'pending'});
+  await assert.rejects(cancelStagedAttempt({...transport, cancelPersonal:undefined}, {provider:'chatgpt', id:'p2', kind:'pending'}));
+  await assert.rejects(cancelStagedAttempt(transport, {provider:'chatgpt_sponsored', id:'x', kind:'pending'}));
+  assert.deepEqual(trace.slice(-2), [['cancel-personal','p1','attempt'], ['cancel-gemini','g2','pending']]);
+});
+
+test('account adapters prepare only the staged identity and verified project/model pair', async () => {
+  const trace = [];
+  const transport = {
+    beginPersonal: async () => ({}), waitPersonal: async () => ({}), cancelPersonal: async () => {},
+    commitPersonal: async (...args) => { trace.push(['personal', ...args]); return {}; },
+    catalogGemini: async () => [], verifyGemini: async () => true,
+    commitGemini: async (...args) => { trace.push(['gemini', ...args]); return {}; },
+  };
+  const signal = new AbortController().signal;
+  const account = accountAdapterFor('chatgpt', transport);
+  const project = accountAdapterFor('gemini', transport);
+  const draft = {changing:true, personal:{pending_id:'p1'}, discovery:{pending_id:'g1'}, project:'authorized-project',
+    verified:'authorized-project', stagedModels:[{id:'m', efforts:[{id:'low'}]}], stagedModel:'m', stagedThinking:'low'};
+  assert.equal(account.prepare({...draft, changing:false}), null);
+  assert.equal(account.prepare({...draft, personal:null}), null);
+  assert.equal(project.prepare({...draft, verified:'other-project'}), null);
+  assert.equal(project.prepare({...draft, stagedThinking:'high'}), null);
+  assert.equal(project.prepare({...draft, stagedModel:'other-model'}), null);
+  assert.equal(project.prepare({...draft, discovery:null}), null);
+  const personalCommit = account.prepare(draft);
+  const projectCommit = project.prepare(draft);
+  assert.equal(personalCommit.key, 'chatgpt:p1:');
+  assert.equal(projectCommit.key, 'gemini:g1:authorized-project');
+  await personalCommit.apply('r', signal, 'secondary');
+  await projectCommit.apply('r', signal, 'primary');
+  assert.deepEqual(trace, [
+    ['personal','p1','r',signal,'secondary'],
+    ['gemini','g1','authorized-project','r',signal,'primary',{model_id:'m',thinking_id:'low'}],
+  ]);
 });

@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, parseProjectDiscovery, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
+import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class PersonalAuthorizationError extends Error {}
@@ -40,7 +40,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 function validConnection(value: unknown): value is Connection {
   return record(value) && typeof value.connection_id === 'string' && !!value.connection_id
-    && ['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(String(value.provider))
+    && explicitProviderKinds.some(kind => kind === value.provider)
     && ['available', 'unavailable', 'temporarily_throttled'].includes(String(value.availability))
     && (value.connection_method === undefined || (value.provider === 'chatgpt'
       && (value.connection_method === 'account' || value.connection_method === 'api_key')))

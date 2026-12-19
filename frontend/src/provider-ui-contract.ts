@@ -8,7 +8,8 @@ export type PMTSwap = {
   expected_revision: string; primary_connection_id: string; secondary_connection_id: string;
   primary_preference_revision: string; secondary_preference_revision: string;
 };
-export type ProviderKind = 'chatgpt' | 'chatgpt_sponsored' | 'gemini';
+export const explicitProviderKinds = ['chatgpt', 'gemini', 'chatgpt_sponsored'] as const;
+export type ProviderKind = typeof explicitProviderKinds[number];
 export type ConnectionMethod = 'account' | 'api_key';
 export type ApiKeyStatus = { configured: boolean; revision: string };
 export type Connection = {
@@ -23,7 +24,6 @@ export type Inventory = {
   requested_connection_id: string | null; effective_connection_id: string | null;
   unavailable_reason?: string; connections: Connection[]; secondary?: SecondarySelection;
 };
-export const explicitProviderKinds = ['chatgpt', 'gemini', 'chatgpt_sponsored'] as const;
 export const providerKinds = ['chatgpt', 'claude', 'gemini', 'chatgpt_sponsored'] as const;
 export const providerLabels = { chatgpt: 'ChatGPT', chatgpt_sponsored: 'Sponsored', gemini: 'Gemini', claude: 'Claude' } as const;
 export function effectiveConnection(inventory: Inventory): Connection | undefined {

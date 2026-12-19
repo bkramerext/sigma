@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Awaitable, Callable
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
@@ -524,6 +525,51 @@ async def _diagnostic_selection_and_budget(
     return selected, budget
 
 
+async def _native_allowance_preview(
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    slot: PMTSlot,
+    operation_id: str,
+    selected: SelectedProvider,
+) -> dict:
+    from sigma.provider_native_model_test import native_personal_preview
+
+    try:
+        result = await native_personal_preview(
+            registration, browser, slot, operation_id, selected=selected
+        )
+    except (ProjectError, ValueError) as exc:
+        _test_event(
+            "preview",
+            "native_allowance_unavailable",
+            operation_id,
+            selected=selected,
+            error=exc,
+        )
+        raise
+    _test_event(
+        "preview",
+        "native_allowance_ready",
+        operation_id,
+        selected=selected,
+        route_http_status=200,
+    )
+    return result
+
+
+# Funding and physical transport must both match. Original status and execute
+# continue to use receipt/consent types, never the currently selected provider.
+_ALLOWANCE_PREVIEW_DRIVERS: dict[
+    tuple[str, str | None],
+    Callable[
+        [ProviderRegistration, BrowserAuthority, PMTSlot, str, SelectedProvider], Awaitable[dict]
+    ],
+] = {
+    ("chatgpt", "chatgpt"): _native_allowance_preview,
+    ("chatgpt_sponsored", "chatgpt"): _native_allowance_preview,
+}
+
+
 async def model_test_preview(
     registration: ProviderRegistration, browser: BrowserAuthority, slot: PMTSlot, operation_id: str
 ) -> dict:
@@ -531,34 +577,11 @@ async def model_test_preview(
     selected = await _logged_explicit_selection(
         registration, browser, slot, operation_id, "preview"
     )
-    if (
-        registration.managed_local_candidate
-        and selected.kind in ("chatgpt", "chatgpt_sponsored")
-        and selected.transport_mode == "chatgpt"
-    ):
-        from sigma.provider_native_model_test import native_personal_preview
-
-        try:
-            result = await native_personal_preview(
-                registration, browser, slot, operation_id, selected=selected
-            )
-        except (ProjectError, ValueError) as exc:
-            _test_event(
-                "preview",
-                "native_allowance_unavailable",
-                operation_id,
-                selected=selected,
-                error=exc,
-            )
-            raise
-        _test_event(
-            "preview",
-            "native_allowance_ready",
-            operation_id,
-            selected=selected,
-            route_http_status=200,
-        )
-        return result
+    # Managed subscription diagnostics use their existing allowance adapter;
+    # all other selections still require the ordinary reviewed monetary bound.
+    driver = _ALLOWANCE_PREVIEW_DRIVERS.get((selected.kind, selected.transport_mode))
+    if registration.managed_local_candidate and driver is not None:
+        return await driver(registration, browser, slot, operation_id, selected)
     selected, budget = await _diagnostic_selection_and_budget(
         registration, browser, slot, operation_id, "preview", selected=selected
     )
