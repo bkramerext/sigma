@@ -18,7 +18,9 @@ export function compactModelName(model: Model): string {
 export function shortModelPillModel(model: Model): string {
   const embedded = terminalTier.exec(model.label);
   const tier = relativeTier(model) || embedded?.[1] || embedded?.[2] || '';
-  return compactModelName(model) + (tier ? ' ' + tier : '');
+  // The provider already occupies the first line: move Gemini's version after its name.
+  const name = compactModelName(model).replace(/^Gemini\s+(\d+(?:\.\d+)*)\s+(.+)$/i, '$2 $1');
+  return name + (tier ? ' ' + tier : '');
 }
 export function shortModelPillLine(model: Model, thinking: string, mode?: string): string {
   return shortModelPillModel(model) + ' · ' + thinking + (mode === 'pro' ? ' · Pro' : '');
