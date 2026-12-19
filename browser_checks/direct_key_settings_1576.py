@@ -260,11 +260,38 @@ def main():
 
             # The explicit account radio choice reuses its verified account
             # without a second confirmation or a new OAuth exchange.
+            # Observe rendered frames during the switch. An Account radio
+            # must never be checked while its new controls are still missing.
+            page.evaluate(
+                """() => {
+                    window.methodFrames = [];
+                    window.methodFrameObserver = new MutationObserver(() => {
+                        const account = document.querySelector(
+                            '.model-provider-radios input[value="account"]'
+                        );
+                        const dialog = account?.closest('dialog');
+                        if (account?.checked && dialog) {
+                            window.methodFrames.push({
+                                change: Array.from(dialog.querySelectorAll('button'))
+                                    .some(b => b.textContent.trim() === 'Change account...'),
+                                model: !!dialog.querySelector('[aria-label="Model"]')
+                            });
+                        }
+                    });
+                    window.methodFrameObserver.observe(document.body, {
+                        subtree: true, childList: true, attributes: true,
+                    });
+                }"""
+            )
             method.get_by_text("Account sign-in", exact=True).click()
             expect(method.get_by_role("radio", name="Account sign-in", exact=True)).to_be_checked()
             expect(
                 dialog.get_by_role("button", name="Change account...", exact=True)
             ).to_be_visible()
+            frames = page.evaluate(
+                "() => { window.methodFrameObserver.disconnect(); return window.methodFrames; }"
+            )
+            assert frames and all(f["change"] and f["model"] for f in frames), frames
             expect(use_connection).to_have_count(0)
             expect(model).to_be_visible()
             assert fixture.selected == {"primary": SPONSORED, "secondary": PERSONAL}

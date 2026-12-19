@@ -757,9 +757,8 @@ def main():
             assert_unchanged(start, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
 
-            # A real closed no-dispatch original releases the journal only
-            # after readback. Reconciliation cannot send, and a subsequent
-            # explicit click on the new PMT must use a fresh UUID.
+            # A different saved PMT gets a separate diagnostic UUID. The old
+            # receipt is never taken as proof for the new configuration.
             ready_slot(secondary, start.secondary)
             test_scenario = "native_stale_settled"
             test_model.click()
@@ -773,19 +772,7 @@ def main():
             page.reload()
             open_dialog()
             ready_slot(secondary, changed.secondary)
-            before_reconcile = len(api_requests)
             preview_count = len(test_ids)
-            test_model.click()
-            expect(toast).to_contain_text("original test belongs to different saved model settings")
-            assert len(test_ids) == preview_count and len(execute_ids) == 4
-            assert api_requests[-1][0:2] == (
-                "GET",
-                "/api/ai/providers/model-test/status/" + settled_id,
-            )
-            assert not any(
-                path.endswith("/model-test/execute")
-                for _, path, _ in api_requests[before_reconcile:]
-            )
             test_scenario = "native_success"
             test_model.click()
             expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
@@ -793,9 +780,9 @@ def main():
             assert len(test_ids) == preview_count + 1
             assert_unchanged(changed, fixture.readback())
 
-            # A preclaim 409 followed by missing original status is not
-            # authoritative settlement. Even after the saved PMT changes,
-            # never resend or silently replace the attempted UUID.
+            # An uncertain old PMT is retained independently. Changing the
+            # thinking level permits a new test, but returning to the old
+            # exact configuration reconciles its original UUID without a send.
             ready_slot(secondary, changed.secondary)
             test_scenario = "native_stale"
             test_model.click()
@@ -804,7 +791,6 @@ def main():
             assert stale_id not in original_results and stale_id not in execute_ids
             changed = fixture.readback()
             assert changed.secondary.thinking_id == "high"
-            request_count = len(api_requests)
             preview_count = len(test_ids)
             close_dialog()
             page.reload()
@@ -812,9 +798,25 @@ def main():
             ready_slot(secondary, changed.secondary)
             test_scenario = "native_success"
             test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(test_ids) == preview_count + 1
+            assert len(execute_ids) == 6 and execute_ids[-1] != stale_id
+            assert_unchanged(changed, fixture.readback())
+            close_dialog()
+            fixture.preferences["secondary", PERSONAL] = (
+                changed.secondary.model_id,
+                "low",
+                int(fixture.catalog(PERSONAL, "secondary")["revision"]) + 1,
+            )
+            fixture.revision += 1
+            page.reload()
+            open_dialog()
+            ready_slot(secondary, fixture.readback().secondary)
+            request_count = len(api_requests)
+            preview_count = len(test_ids)
+            test_model.click()
             expect(toast).to_contain_text("original model test outcome is unknown or unavailable")
-            assert len(test_ids) == preview_count
-            assert len(execute_ids) == 5
+            assert len(test_ids) == preview_count and len(execute_ids) == 6
             assert api_requests[-1][0:2] == (
                 "GET",
                 "/api/ai/providers/model-test/status/" + stale_id,
@@ -822,7 +824,6 @@ def main():
             assert not any(
                 path.endswith("/model-test/execute") for _, path, _ in api_requests[request_count:]
             )
-            assert_unchanged(changed, fixture.readback())
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
             # A newly committed selection triggers one ordinary test. Opening

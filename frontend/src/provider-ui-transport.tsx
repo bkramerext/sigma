@@ -21,7 +21,7 @@ export function modelTestRequestFailure(cause: unknown): string | undefined {
     ? 'Model test unavailable: cannot safely run within the one-time $1.58 cost limit.'
     : 'Model test unavailable: cannot safely run within the $0.01 cost limit.';
   if (cause.kind === 'consent_unavailable') return 'Saved model settings changed or the test is unavailable. No new model request was sent.';
-  return 'The original test belongs to different saved model settings. Its result cannot verify this model.';
+  return 'The original test belongs to different saved model settings. Its uncertain result is still being preserved; no duplicate request was sent for this configuration.';
 }
 export class GeminiConfirmationUncertain extends Error {}
 /** Only a matching durable terminal receipt can settle an attempted write. */
@@ -196,9 +196,12 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   // the attempted flag, never credentials or private selection fields.
   type Diagnostic = { id: string; scope?: string; budget?: string; attempted: boolean;
     selection?: string; preference?: string; blocked?: boolean; funding?: ModelTestFunding };
-  const diagnosticKey = (slot: PMTSlot) => 'sigma.model-test.' + epoch + '.' + slot;
-  function diagnostic(slot: PMTSlot): Diagnostic | null {
-    const raw = window.sessionStorage.getItem(diagnosticKey(slot));
+  const diagnosticKey = (slot: PMTSlot, scope?: string) => {
+    if (scope !== undefined && !/^[a-f0-9]{64}$/.test(scope)) throw new OperationUnresolved();
+    return 'sigma.model-test.' + epoch + '.' + slot + (scope === undefined ? '' : '.' + scope);
+  };
+  function diagnostic(slot: PMTSlot, scope?: string): Diagnostic | null {
+    const raw = window.sessionStorage.getItem(diagnosticKey(slot, scope));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (!record(value) || typeof value.id !== 'string'
@@ -215,11 +218,23 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (value.attempted && !value.scope)) throw new OperationUnresolved();
     return value as unknown as Diagnostic;
   }
-  function storeDiagnostic(slot: PMTSlot, value: Diagnostic) {
-    window.sessionStorage.setItem(diagnosticKey(slot), JSON.stringify(value));
+  function storeDiagnostic(slot: PMTSlot, scope: string, value: Diagnostic) {
+    window.sessionStorage.setItem(diagnosticKey(slot, scope), JSON.stringify(value));
   }
-  function modelTestId(slot: PMTSlot, selection: string, preference: string): string {
-    const saved = diagnostic(slot);
+  function migrateDiagnostic(slot: PMTSlot, scope: string, selection: string, preference: string, funding: ModelTestFunding | null): Diagnostic | null {
+    const scoped = diagnostic(slot, scope);
+    if (scoped) return scoped;
+    const legacy = diagnostic(slot);
+    if (!legacy || legacy.selection !== selection || legacy.preference !== preference
+      || (legacy.funding ?? 'google_project') !== funding) return null;
+    // Preserve an earlier attempted UUID when upgrading an unchanged saved
+    // configuration. The legacy journal cannot identify a different payer/PMT.
+    storeDiagnostic(slot, scope, legacy);
+    window.sessionStorage.removeItem(diagnosticKey(slot));
+    return legacy;
+  }
+  function modelTestId(slot: PMTSlot, selection: string, preference: string, scope: string): string {
+    const saved = diagnostic(slot, scope);
     // A previous possible physical send can only be reconciled by original GET.
     if (saved?.attempted) throw new OperationUnresolved();
     // A new explicit click may replace a conclusively unsubmitted preview.
@@ -227,31 +242,31 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
     if (saved && !saved.blocked && (!saved.scope
       || (saved.selection === selection && saved.preference === preference))) return saved.id;
     const id = crypto.randomUUID();
-    storeDiagnostic(slot, { id, attempted: false });
+    storeDiagnostic(slot, scope, { id, attempted: false });
     return id;
   }
-  function finishDiagnostic(slot: PMTSlot, id: string) {
-    if (diagnostic(slot)?.id !== id) throw new OperationUnresolved();
-    window.sessionStorage.removeItem(diagnosticKey(slot));
+  function finishDiagnostic(slot: PMTSlot, id: string, scope: string) {
+    if (diagnostic(slot, scope)?.id !== id) throw new OperationUnresolved();
+    window.sessionStorage.removeItem(diagnosticKey(slot, scope));
   }
-  function bindPreview(preview: ModelTestPreview, signal: AbortSignal): ModelTestPreview {
-    const saved = diagnostic(preview.slot);
+  function bindPreview(preview: ModelTestPreview, signal: AbortSignal, scope: string): ModelTestPreview {
+    const saved = diagnostic(preview.slot, scope);
     if (signal.aborted || !saved || saved.id !== preview.operation_id
       || (saved.scope !== undefined && (saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment
         || (saved.funding ?? 'google_project') !== preview.funding))) throw new OperationUnresolved();
-    storeDiagnostic(preview.slot, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment,
+    storeDiagnostic(preview.slot, scope, { ...saved, scope: preview.scope_commitment, budget: preview.budget_commitment,
       selection: preview.selection_revision, preference: preview.preference_revision, funding: preview.funding,
       blocked: !saved.attempted && !modelTestCanExecute(preview) });
     return { ...preview, client_execution_attempted: saved.attempted };
   }
-  function markDiagnosticAttempt(preview: ModelTestPreview) {
-    const saved = diagnostic(preview.slot);
+  function markDiagnosticAttempt(preview: ModelTestPreview, scope: string) {
+    const saved = diagnostic(preview.slot, scope);
     if (!saved || saved.attempted || saved.id !== preview.operation_id
       || saved.scope !== preview.scope_commitment || saved.budget !== preview.budget_commitment
       || (saved.funding ?? 'google_project') !== preview.funding) throw new OperationUnresolved();
-    storeDiagnostic(preview.slot, { ...saved, attempted: true, blocked: false });
+    storeDiagnostic(preview.slot, scope, { ...saved, attempted: true, blocked: false });
   }
-  return { pending, reconcile, execute, modelTestId, diagnostic, bindPreview, markDiagnosticAttempt, finishDiagnostic };
+  return { pending, reconcile, execute, modelTestId, migrateDiagnostic, bindPreview, markDiagnosticAttempt, finishDiagnostic };
 }
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
@@ -264,17 +279,17 @@ return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
-  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision) {
+  async modelTestPreview(slot, signal, selectionRevision, preferenceRevision, diagnosticScope) {
     return fence.run(signal, async scoped => {
-      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision);
+      const id = journal.modelTestId(slot, selectionRevision, preferenceRevision, diagnosticScope);
       const query = new URLSearchParams({ slot, operation_id: id });
       const preview = modelTestPreviewValue(await request('providers/model-test/preview?' + query, scoped, 'POST'), slot, id);
-      return journal.bindPreview(preview, scoped);
+      return journal.bindPreview(preview, scoped, diagnosticScope);
     });
   },
-  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding) {
+  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope) {
     return fence.run(signal, async scoped => {
-      const saved = journal.diagnostic(slot);
+      const saved = journal.migrateDiagnostic(slot, diagnosticScope, selectionRevision, preferenceRevision, currentFunding);
       if (!saved?.attempted) return null;
       // Legacy journals predate the funding discriminator and could only be Gemini.
       const funding = saved.funding ?? 'google_project';
@@ -282,27 +297,26 @@ return {
       scoped.throwIfAborted();
       const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision && funding === currentFunding;
       if (modelTestSettled(result)) {
-        // This click reconciled the original attempt. Release only proven
-        // settlement; a subsequent explicit click may run a new test.
-        journal.finishDiagnostic(slot, saved.id);
-        if (!matches) throw new ModelTestRequestError('previous_selection');
-        return result;
+        // Release only proven settlement. If the saved revisions changed,
+        // continue this authorized test with a fresh UUID, not the old result.
+        journal.finishDiagnostic(slot, saved.id, diagnosticScope);
+        return matches ? result : null;
       }
       if (!matches) throw new ModelTestRequestError('previous_selection');
       return result;
     });
   },
-  async modelTestExecute(preview, signal) {
+  async modelTestExecute(preview, signal, diagnosticScope) {
     return fence.run(signal, async scoped => {
       const body = modelTestConsentBody(preview);
       if (scoped.aborted) throw new OperationUnresolved();
       // Record before POST. Never resend after a timeout, close or ambiguous error.
-      journal.markDiagnosticAttempt(preview);
+      journal.markDiagnosticAttempt(preview, diagnosticScope);
       const result = modelTestStatusValue(await post('providers/model-test/execute', body, scoped), preview.slot, preview.operation_id, preview.funding);
       scoped.throwIfAborted();
       // A received, verified terminal result is settled, not an unresolved
       // attempt. Another explicit Test model click must test present access.
-      if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id);
+      if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id, diagnosticScope);
       return result;
     });
   },

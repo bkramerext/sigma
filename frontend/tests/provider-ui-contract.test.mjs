@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('ChatGPT connection method never substitutes another payer or slot', () => {
@@ -26,7 +26,7 @@ test('server selection is authoritative, explicit mismatch never falls back', ()
   assert.equal(effectiveConnection({ ...base, mode: 'explicit', requested_connection_id: 'c1' }), undefined);
   assert.equal(effectiveConnection({ ...base, effective_connection_id: null }), undefined);
   assert.equal(effectiveConnection({ ...base, connections: [personal, { ...gemini, availability: 'temporarily_throttled' }] }), undefined);
-  assert.deepEqual(providerKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini', 'claude']);
+  assert.deepEqual(providerKinds, ['chatgpt', 'claude', 'gemini', 'chatgpt_sponsored']);
 });
 test('Secondary header visibility requires the exact available saved provider, not catalog evidence', () => {
   const secondary = { configured: true, requested_connection_id: 'c2', effective_connection_id: 'c2', unavailable_reason: null };
@@ -74,7 +74,8 @@ test('catalog and thinking capabilities are connection-specific and preserve tra
 
 test('explicit selection and browse never derive an effective provider from saved history', () => {
   const base = { revision: '1', explicit_selection: true, mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [personal, gemini] };
-  assert.deepEqual(explicitProviderKinds, ['chatgpt_sponsored', 'chatgpt', 'gemini']);
+  assert.deepEqual(explicitProviderKinds, ['chatgpt', 'gemini', 'chatgpt_sponsored']);
+  assert.equal(providerLabels.chatgpt_sponsored, 'Sponsored');
   assert.equal(effectiveConnection(base), personal);
   assert.equal(effectiveConnection({ ...base, mode: 'browse', model_selection_enabled: false }), undefined);
   assert.equal(effectiveConnection({ ...base, requested_connection_id: null }), undefined);

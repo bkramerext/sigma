@@ -908,7 +908,7 @@ with sync_playwright() as playwright:
     expect(startup_pill).to_be_visible()
     startup_pill.click()
     startup_provider.click()
-    page.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    page.get_by_role("option", name="Sponsored", exact=True).click()
     expect(startup_dialog.get_by_text(re.compile("Unlimited"))).to_be_visible()
     expect(
         startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))
@@ -944,10 +944,10 @@ with sync_playwright() as playwright:
     pill.click()
     menu = page.get_by_role("listbox", name="Provider", exact=True)
     expect(menu.get_by_role("option", name="Claude · Not yet supported")).to_be_disabled()
-    menu.get_by_role("option", name="Gemini", exact=True).focus()
+    menu.get_by_role("option", name="ChatGPT", exact=True).focus()
     page.keyboard.press("ArrowDown")
     # Disabled Claude is skipped even when it is adjacent in the menu.
-    expect(menu.get_by_role("option", name="Disconnect ChatGPT", exact=True)).to_be_focused()
+    expect(menu.get_by_role("option", name="Gemini", exact=True)).to_be_focused()
     page.keyboard.press("Escape")
     expect(pill).to_be_focused()
 
@@ -1090,8 +1090,8 @@ with sync_playwright() as playwright:
     expect(model).to_contain_text("Personal model")
     assert count("gemini/disconnect") == 2
     pill.click()
-    menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
-    sponsor_pill = page.get_by_role("combobox", name="Provider · ChatGPT Sponsored", exact=False)
+    menu.get_by_role("option", name="Sponsored", exact=True).click()
+    sponsor_pill = page.get_by_role("combobox", name="Provider · Sponsored", exact=False)
     expect(sponsor_pill).to_be_visible()
     expect(sponsor_pill.locator(".sponsored-allowance-inline")).to_be_visible()
     sponsor_pill.click()
@@ -1161,7 +1161,7 @@ with sync_playwright() as playwright:
     # is not proof of settlement. Keep the old session fenced.
     state["selection_uncertain"] = True
     pill.click()
-    menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    menu.get_by_role("option", name="Sponsored", exact=True).click()
     expect(page.get_by_text(re.compile("Provider change outcome is unresolved"))).to_be_visible()
     expect(model).to_have_count(0)
     select_count = count("providers/select")
@@ -1206,9 +1206,9 @@ with sync_playwright() as playwright:
     primary_pill = page.get_by_role("group", name=re.compile(r"^Primary ·"))
     secondary_pill = page.get_by_role("group", name=re.compile(r"^Secondary ·"))
     expect(primary_pill.locator(".provider-role-pill-top")).to_have_text("ChatGPT")
-    expect(secondary_pill.locator(".provider-role-pill-top")).to_have_text("ChatGPT Sponsored")
+    expect(secondary_pill.locator(".provider-role-pill-top")).to_have_text("Sponsored")
     expect(primary_pill).to_have_accessible_name(re.compile(r"^Primary · ChatGPT;"))
-    expect(secondary_pill).to_have_accessible_name(re.compile(r"^Secondary · ChatGPT Sponsored;"))
+    expect(secondary_pill).to_have_accessible_name(re.compile(r"^Secondary · Sponsored;"))
     expect(primary_pill).to_contain_text("Personal model · High")
     expect(secondary_pill.locator(".provider-role-pill-bottom")).not_to_have_text(
         "Checking models…"
@@ -1285,7 +1285,7 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("button", name="Swap with Primary")).to_be_enabled()
     before_swap = count("providers/swap")
     dialog.get_by_role("button", name="Swap with Primary").click()
-    expect(primary_pill).to_contain_text("ChatGPT Sponsored")
+    expect(primary_pill).to_contain_text("Sponsored")
     assert count("providers/swap") == before_swap + 1
     expect(secondary_pill).to_contain_text("ChatGPT")
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1514,17 +1514,17 @@ with sync_playwright() as playwright:
     provider.click()
     options = page.get_by_role("listbox", name="Provider", exact=True)
     assert options.get_by_role("option").all_text_contents() == [
-        "ChatGPT Sponsored",
+        "None",
         "ChatGPT",
         "Gemini",
-        "None",
+        "Sponsored",
     ]
-    options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    options.get_by_role("option", name="Sponsored", exact=True).click()
     expect(dialog.locator(".model-provider-billing")).to_have_count(0)
     expect(dialog.get_by_text("Allowance unavailable", exact=True)).to_have_count(0)
     expect(dialog.get_by_text("Unlimited", exact=True)).to_have_count(0)
     summary = dialog.get_by_role("region", name="Connection summary")
-    expect(summary).to_contain_text("Primary uses ChatGPT Sponsored")
+    expect(summary).to_contain_text("Primary uses Sponsored")
     expect(summary).to_contain_text("thinking")
     expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
     expect(provider).to_be_enabled()
@@ -1618,7 +1618,7 @@ with sync_playwright() as playwright:
     state["gemini_cancel_fail_once"] = True
     with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as failed_cancel:
         provider.click()
-        options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+        options.get_by_role("option", name="Sponsored", exact=True).click()
     assert failed_cancel.value.status == 503
     expect(dialog.get_by_role("alert")).to_contain_text("Provider selection could not be updated")
     expect(provider).to_have_attribute("data-value", "gemini")
@@ -1628,7 +1628,7 @@ with sync_playwright() as playwright:
     assert count("gemini/cancel") == before_cancel + 1
     with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as cancelled:
         provider.click()
-        options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+        options.get_by_role("option", name="Sponsored", exact=True).click()
     assert cancelled.value.ok
     expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
     expect(dialog.get_by_role("combobox", name="Model", exact=True)).to_be_visible()
@@ -1643,7 +1643,7 @@ with sync_playwright() as playwright:
     with page.expect_request("**/api/ai/gemini/start"):
         dialog.get_by_role("button", name="Connect", exact=True).click()
     provider.click()
-    options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    options.get_by_role("option", name="Sponsored", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
     late_route, late_result = late_starts.pop()
     with page.expect_response(re.compile(r"/api/ai/gemini/cancel$")) as late_cancel:
@@ -1707,6 +1707,29 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_role("button", name="Back", exact=True)).to_have_count(0)
     project_row = dialog.locator('[data-provider-step="Project"]')
     expect(project_row).to_be_visible()
+    # Read actual inline baselines, not bounding-box centers: the label font
+    # and right-side text have intentionally different sizes.
+    baselines = page.evaluate("""() => {
+      const root = document.querySelector('dialog.model-provider-dialog');
+      function baseline(el) {
+        const mark = document.createElement('span');
+        mark.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+        el.append(mark);
+        const y = mark.getBoundingClientRect().top;
+        mark.remove();
+        return y;
+      }
+      return ['Account', 'Project'].map(name => {
+        const row = root.querySelector('[data-provider-step="' + name + '"]');
+        const label = row.querySelector('.model-provider-step-label');
+        const hint = row.querySelector('.model-provider-step-controls .settings-hint');
+        return {
+          delta: Math.abs(baseline(label) - baseline(hint)),
+          gap: hint.getBoundingClientRect().left - label.getBoundingClientRect().right
+        };
+      });
+    }""")
+    assert all(row["delta"] <= 2 and row["gap"] >= 12 for row in baselines), baselines
     # An unchanged connected slot must update values without unmounting its
     # Model and Thinking controls during the preference save/refetch cycle.
     page.evaluate("""() => {
@@ -1853,7 +1876,7 @@ with sync_playwright() as playwright:
     provider.click()
     expect(options.get_by_role("option", name="Gemini", exact=True)).to_have_count(0)
     expect(options.get_by_role("option", name="ChatGPT", exact=True)).to_be_visible()
-    expect(options.get_by_role("option", name="ChatGPT Sponsored", exact=True)).to_be_visible()
+    assert options.get_by_role("option").all_text_contents() == ["None", "ChatGPT", "Sponsored"]
     page.keyboard.press("Escape")
     expect(dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
     assert state["selected"] == before_selection

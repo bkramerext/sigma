@@ -16,9 +16,9 @@ import type { createGeminiSetupRequest } from './provider-session-fence';
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
-  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string) => Promise<ModelTestPreview>;
-  modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal) => Promise<ModelTestStatus>;
-  modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, funding: ModelTestFunding | null) => Promise<ModelTestStatus | null>;
+  modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, diagnosticScope: string) => Promise<ModelTestPreview>;
+  modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal, diagnosticScope: string) => Promise<ModelTestStatus>;
+  modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, funding: ModelTestFunding | null, diagnosticScope: string) => Promise<ModelTestStatus | null>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   apiKeyStatus?: (signal: AbortSignal) => Promise<ApiKeyStatus>;
   configureApiKey?: (key: string | null, revision: string, keyRevision: string, signal: AbortSignal) => Promise<ApiKeyStatus>;
@@ -184,7 +184,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
  * read-only shell never fabricates a connection or offers transactional writes. */
 export type LocalSelection = { enabled: boolean; revision: string };
 export const localSelectionRefresh = 'sigma-local-selection-refresh';
-const providerChoices = (allowGemini: boolean) => [...explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({value, label: providerLabels[value]})), {value: 'none', label: 'None'}];
+const providerChoices = (allowGemini: boolean) => [{value: 'none', label: 'None'}, ...explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({value, label: providerLabels[value]}))];
 export function parseLocalSelection(value: unknown): LocalSelection {
   if (!value || typeof value !== 'object' || !('enabled' in value) || typeof value.enabled !== 'boolean'
       || !('revision' in value) || typeof value.revision !== 'string' || !value.revision) throw new Error('Invalid model selection status');
@@ -421,12 +421,23 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
     request.current = controller; setBusy(true); setSuccess(''); setError('');
     let phase: 'status' | 'preview' | 'execute' = 'status';
     try {
-      // A prior possible physical send is reconciled, never repeated.
-      let result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, modelTestFunding(inventory, slot));
+      // A diagnostic belongs to the exact payer and PMT, not just its role.
+      // Hash the noncredential configuration before using it as a journal key.
+      const funding = modelTestFunding(inventory, slot);
+      const scopeBytes = new TextEncoder().encode(JSON.stringify([
+        setupConnectionId(inventory, slot), funding, catalog.selected_model_id,
+        catalog.selected_thinking_id, catalog.selected_mode_id ?? 'standard',
+        funding === null ? inventory.api_key_revision : null,
+      ]));
+      const digest = await crypto.subtle.digest('SHA-256', scopeBytes);
+      const diagnosticScope = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      signal.throwIfAborted();
+      // A prior possible physical send for this configuration is reconciled, never repeated.
+      let result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope);
       const recovered = result !== null;
       if (!result) {
         phase = 'preview';
-        const preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision);
+        const preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope);
         if (!modelTestPreviewMatches(preview, inventory, slot, catalog)) {
           if (!controller.signal.aborted) setError('Saved model settings changed. Reopen the dialog and test the current model.');
           return;
@@ -442,7 +453,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
         signal.throwIfAborted();
         phase = 'execute';
         // Explicit selection authorizes an ordinary diagnostic; the one-time grant requires a click.
-        result = await transport.modelTestExecute(preview, signal);
+        result = await transport.modelTestExecute(preview, signal, diagnosticScope);
       }
       if (!controller.signal.aborted) {
         const next = modelTestOutcome(result);
@@ -577,6 +588,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
   const [method, setMethod] = useState<ConnectionMethod>(connectionMethod(initial));
   const [methodChosen, setMethodChosen] = useState(!!initial);
+  const [methodSwitching, setMethodSwitching] = useState(false);
+  const methodSwitch = useRef(false);
   const [hierarchyEpoch, setHierarchyEpoch] = useState(0);
   const rememberedEfforts = useRef(new Map<string, string>());
   const catalogFence = useRef(0);
@@ -623,8 +636,17 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const keyStatusNeeded = signedIn && enabled && kind === 'chatgpt' && methodReady && method === 'api_key' && directKeySupported;
   const [keyStatusResult, setKeyStatusResult] = useState<{ revision: string | null | undefined; status: ApiKeyStatus | null } | null>(null);
   const [keyStatusReload, setKeyStatusReload] = useState(0);
+  const prefetchedKeyStatus = useRef<typeof keyStatusResult>(null);
   const keyStatusCurrent = keyStatusNeeded && keyStatusResult?.revision === inventory.api_key_revision && keyStatusResult !== null;
   useEffect(() => {
+    // A radio change already read the key status before revealing the row.
+    // Do not erase that snapshot and initiate a second visual transition.
+    if (keyStatusNeeded && prefetchedKeyStatus.current?.revision === inventory.api_key_revision
+      && prefetchedKeyStatus.current !== null) {
+      prefetchedKeyStatus.current = null;
+      return;
+    }
+    prefetchedKeyStatus.current = null;
     setKeyStatusResult(null);
     if (!keyStatusNeeded || !transport.apiKeyStatus) return;
     const controller = new AbortController();
@@ -682,7 +704,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const committedDraft = !!savedConnectionId && existing?.connection_id === savedConnectionId;
   const accountConnected = kind === 'chatgpt' && method === 'account' && committedDraft && existing?.availability === 'available' && master;
   const selectedKeyRevision = slot === 'primary' ? primaryKeyRevision : secondaryKeyRevision;
-  const activeCatalog = enabled && methodReady && !changing && !catalogError && currentRevision && committedDraft && catalog?.catalog.connection_id === savedConnectionId
+  const activeCatalog = enabled && methodReady && !changing && !catalogError && (currentRevision || methodSwitching) && committedDraft && catalog?.catalog.connection_id === savedConnectionId
     && catalog.keyRevision === selectedKeyRevision ? catalog.catalog : undefined;
   const currentModel = activeCatalog?.models.find(model => model.id === activeCatalog.selected_model_id);
   const savedMode = activeCatalog?.selected_mode_id;
@@ -716,18 +738,25 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       element?.close();
     };
   }, [transport]);
-  async function applySelection(action: (revision: string, signal: AbortSignal) => Promise<Inventory>, verify = false) {
+  async function applySelection(action: (revision: string, signal: AbortSignal) => Promise<Inventory>, verify = false, publish?: (next: Inventory) => void) {
     if (!mounted.current || committing.current || !writable) return false;
     committing.current = true; setBusy(true); setError('');
+    let deferred: Inventory | undefined;
     try {
       await runMutation(async signal => {
         const next = await action(inventoryRef.current.revision, signal);
         pendingModelTest.current = verify ? {slot, revision: next.revision} : null;
         inventoryRef.current = next;
-        setInventory(next);
+        if (publish) deferred = next;
+        else setInventory(next);
       });
+      if (deferred && mounted.current) {
+        setInventory(deferred);
+        publish?.(deferred);
+      }
       return true;
     } catch (cause) {
+      if (deferred && mounted.current) setInventory(deferred);
       if (isDefinitiveProviderRejection(cause)) {
         setUnresolved(true);
         setError('Selection was rejected. Close and reopen to refresh saved settings.');
@@ -914,7 +943,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       }
     })();
   }, [writable, enabled, busy, authorizing, checking, kind, method, changing, personal, personalSupported, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
-  const locked = busy || unresolved || !currentRevision || stale;
+  const locked = busy || methodSwitching || unresolved || !currentRevision || stale;
   const switchBlocked = locked || authorizing || checking || changing || !!attempt.current;
   const swapAllowed = enabled && methodReady && committedDraft && !switchBlocked && !catalogError;
   async function abandonAuthorization() {
@@ -946,29 +975,79 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     && inventory.connections.some(connection => connection.connection_id === primaryId && connection.availability === 'available')
     && inventory.connections.some(connection => connection.connection_id === secondaryId && connection.availability === 'available');
   async function chooseMethod(next: ConnectionMethod) {
-    if (!writable || locked || committing.current || cancelling.current || next === method && methodChosen) return;
+    if (!writable || locked || methodSwitch.current || committing.current || cancelling.current || next === method && methodChosen) return;
     pendingModelTest.current = null;
     // Abandon the previous pending grant before exposing a different method.
     if (changing || attempt.current) {
       if (!await abandonAuthorization()) return;
     }
     flow.current?.abort(); verification.current?.abort();
-    invalidateHierarchyCatalog();
-    setPersonal(null); setDiscovery(null); setVerified(''); setProject('');
-    setStagedModels([]); setStagedModel(''); setStagedThinking('');
-    setError(''); setHandoff('');
-    setMethodChosen(true); setMethod(next);
-    setAuthorizing(false); setChecking(false);
-    // Selecting Account sign-in explicitly chooses the existing account, if
-    // one is available. Do not make the user confirm the same choice twice.
-    // Merely opening the dialog must never enable a payer or unpause access.
-    if (next === 'account') {
+    function reveal() {
+      invalidateHierarchyCatalog();
+      setPersonal(null); setDiscovery(null); setVerified(''); setProject('');
+      setStagedModels([]); setStagedModel(''); setStagedThinking('');
+      setError(''); setHandoff('');
+      setMethodChosen(true); setMethod(next);
+      setAuthorizing(false); setChecking(false);
+    }
+    // Keep the outgoing snapshot mounted but locked until the destination
+    // method has its initial readback. Publish the radio, action and catalog
+    // together; never show a transient Connect button for a verified account.
+    methodSwitch.current = true;
+    setMethodSwitching(true);
+    try {
       const saved = inventoryRef.current;
-      const chosen = connectionForMethod(saved, 'chatgpt', next, slot);
-      const effective = slot === 'primary' ? saved.effective_connection_id : saved.secondary?.effective_connection_id;
-      if (chosen?.availability === 'available' && (chosen.connection_id !== effective || saved.model_selection_enabled === false || saved.mode === 'browse')) {
-        await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true, slot), true);
-      }
+      if (next === 'api_key' && directKeySupported && transport.apiKeyStatus) {
+        const controller = new AbortController(); flow.current = controller;
+        let status: ApiKeyStatus | null = null;
+        try { status = await transport.apiKeyStatus(AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])); }
+        catch { /* publish a retryable key-status error, not a fabricated status */ }
+        if (!mounted.current || controller.signal.aborted) return;
+        if (saved.revision !== inventoryRef.current.revision) return;
+        const snapshot = {revision: saved.api_key_revision, status};
+        prefetchedKeyStatus.current = snapshot;
+        setKeyStatusResult(snapshot);
+        reveal();
+      } else if (next === 'account') {
+        const chosen = connectionForMethod(saved, 'chatgpt', next, slot);
+        const effective = slot === 'primary' ? saved.effective_connection_id : saved.secondary?.effective_connection_id;
+        if (chosen?.availability === 'available' && (chosen.connection_id !== effective || saved.model_selection_enabled === false || saved.mode === 'browse')) {
+          let destination: Catalog | undefined;
+          await applySelection(async (rev, signal) => {
+            const confirmed = await transport.select(chosen.connection_id, rev, signal, true, slot);
+            const id = slot === 'primary' ? confirmed.effective_connection_id : confirmed.secondary?.effective_connection_id;
+            if (id === chosen.connection_id) {
+              try {
+                const result = await transport.catalog(id, AbortSignal.any([signal, AbortSignal.timeout(15000)]), slot);
+                if (result.connection_id === id) destination = result;
+              } catch { /* the selection is committed; its catalog read is retryable */ }
+            }
+            return confirmed;
+          }, true, confirmed => {
+            reveal();
+            if (destination) setCatalogs({[slot]: {catalog: destination, selectionRevision: confirmed.revision}});
+          });
+        } else if (chosen?.availability === 'available' && chosen.connection_id === effective) {
+          // Returning from an uncommitted API-key draft still needs the
+          // current account catalog, even though no selection write is needed.
+          const cached = catalogs[slot];
+          let destination = cached?.selectionRevision === saved.revision && cached.catalog.connection_id === effective
+            ? cached.catalog : undefined;
+          if (!destination) {
+            const controller = new AbortController(); flow.current = controller;
+            try {
+              const loaded = await transport.catalog(chosen.connection_id, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]), slot);
+              if (loaded.connection_id === chosen.connection_id) destination = loaded;
+            } catch { /* normal catalog error/retry path */ }
+            if (!mounted.current || controller.signal.aborted || saved.revision !== inventoryRef.current.revision) return;
+          }
+          reveal();
+          if (destination) setCatalogs({[slot]: {catalog: destination, selectionRevision: saved.revision}});
+        } else reveal();
+      } else reveal();
+    } finally {
+      methodSwitch.current = false;
+      if (mounted.current) setMethodSwitching(false);
     }
   }
   async function configureKey(key: string | null, keyRevision: string) {
@@ -1106,7 +1185,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       : kind === 'gemini' && checking ? 'Verifying Google Cloud project access…' : 'Completing ' + providerLabels[kind] + ' connection…'
     : requested && !savedConnectionId ? 'The saved ' + slotLabel + ' connection is unavailable.'
     : !committedDraft || !methodReady ? slotLabel + ' is not connected to ' + providerLabels[kind] + '.'
-    : !currentRevision || unresolved ? 'The saved connection needs to be refreshed.'
+    : (!currentRevision && !methodSwitching) || unresolved ? 'The saved connection needs to be refreshed.'
     : catalogError ? slotLabel + ' is connected to ' + providerDescription + ', but its model catalog is unavailable.'
     : completeConnection ? completeSummary
     : error ? slotLabel + ' model selection could not be updated.'
@@ -1125,7 +1204,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       <button type="button" role="tab" data-tooltip="Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If unconfigured, Primary is used." id={heading + '-secondary'} aria-controls={heading + '-slot'} aria-selected={slot === 'secondary'} disabled={!master || switchBlocked}
         onClick={() => switchSlot('secondary')} onKeyDown={event => { if (event.key === 'ArrowLeft' && !switchBlocked) { event.preventDefault(); switchSlot('primary'); document.getElementById(heading + '-primary')?.focus(); } }}>Secondary</button>
     </div>}
-    <div className="settings-body model-provider-fields" {...(dual ? {role: 'tabpanel', id: heading + '-slot', 'aria-labelledby': heading + '-' + slot} : {})}>
+    <div className="settings-body model-provider-fields" aria-busy={methodSwitching} {...(dual ? {role: 'tabpanel', id: heading + '-slot', 'aria-labelledby': heading + '-' + slot} : {})}>
       {!statusReady ? <p className="settings-hint" role="status">Getting connection status...</p> : <>
       <ProviderStep label="Provider"><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
@@ -1183,7 +1262,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           {currentModel && !modelChanging && <ProviderStep label="Thinking"><SigmaSelect ariaLabel="Thinking" className="sigma-select-compact model-provider-thinking-select"
             value={activeCatalog.selected_thinking_id ?? ''} options={[{value: '', label: 'Select', disabled: true}, ...(currentModel?.efforts.map(effort => ({value: effort.id, label: effort.label})) ?? [])]}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !currentModel || !modelChoices.includes(currentModel)} onChange={value => { if (currentModel) {rememberedEfforts.current.set(effortMemoryKey(currentModel.id), value); setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, value);} }}/></ProviderStep>}
-          {showMode && !busy && activeCatalog.selected_thinking_id && <ProviderStep label="Mode"><ProviderRadios name={heading + '-mode'} label="Mode"
+          {showMode && (!busy || methodSwitching) && activeCatalog.selected_thinking_id && <ProviderStep label="Mode"><ProviderRadios name={heading + '-mode'} label="Mode"
             value={displayMode ?? ''} options={modeChoices.map(mode => ({value: mode.id, label: mode.label}))}
             disabled={!writable || locked || changing || authorizing || checking || !!catalogError || !currentModel || !activeCatalog.selected_thinking_id}
             onChange={value => { if (currentModel && activeCatalog.selected_thinking_id && modeChoices.some(mode => mode.id === value)) {setHierarchyEpoch(epoch => epoch + 1); void savePair(currentModel, activeCatalog.selected_thinking_id, value as ReasoningMode);} }}/></ProviderStep>}
@@ -1196,7 +1275,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
       <section className="model-provider-connection-summary" aria-label="Connection summary">
         <p role="status">{connectionSummary}</p>
-        {enabled && methodReady && !changing && !busy && !error && !catalogError && activeCatalog && completeConnection && <ProviderModelTestPanel
+        {enabled && methodReady && !changing && (!busy || methodSwitching) && !error && !catalogError && activeCatalog && completeConnection && <ProviderModelTestPanel
         key={JSON.stringify(['model-test', hierarchyEpoch, slot, inventory.revision, currentInventory.revision, selectedKeyRevision, currentInventory.api_key_revision, setupConnectionId(inventory, slot), setupConnectionId(currentInventory, slot), activeCatalog?.connection_id, activeCatalog?.revision, activeCatalog?.selected_model_id, activeCatalog?.selected_thinking_id, activeCatalog?.selected_mode_id])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
         automatic={automaticTestReady} claimAutomatic={claimAutomaticTest}
