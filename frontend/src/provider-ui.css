@@ -395,3 +395,11 @@
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div { width: 100%; min-width: 0; scroll-margin-block: 4px; }
 .project-settings-dialog.model-provider-dialog .model-provider-step-controls { column-gap: 12px; }
 .project-settings-dialog.model-provider-dialog .model-provider-key-fields .model-provider-inline { column-gap: 12px; }
+
+/* ChatGPT connection methods occupy their own lines; actions/status follow. */
+.project-settings-dialog.model-provider-dialog .model-provider-connection-stack {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px; width: 100%; min-width: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-connection-stack .model-provider-radios {
+  flex-direction: column; align-items: flex-start; gap: 8px;
+}

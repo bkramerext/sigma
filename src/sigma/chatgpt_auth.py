@@ -429,6 +429,7 @@ async def callback(
     attempt: Attempt, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ) -> None:
     accepted = False
+    rejection = "callback_request"
     failure_code = "callback_invalid"
     try:
         async with asyncio.timeout(20):
@@ -445,19 +446,33 @@ async def callback(
                         raise ValueError()
                     headers[key.lower()] = value.strip()
             parsed = urlsplit(target)
-            query = parse_qs(parsed.query, strict_parsing=True)
+            rejection = "callback_method"
+            if method != "GET":
+                raise ValueError()
+            rejection = "callback_address"
             if (
-                method != "GET"
-                or parsed.path
+                parsed.path
                 != ("/api/ai/auth/callback/" + attempt.id if attempt.hosted else "/auth/callback")
                 or parsed.netloc
                 or parsed.scheme
                 or headers.get("host") != urlsplit(attempt.redirect_uri).netloc
-                or headers.get("origin") not in (None, ISSUER)
-                or len(query.get("state", [])) != 1
+            ):
+                raise ValueError()
+            rejection = "callback_origin"
+            if headers.get("origin") not in (None, ISSUER):
+                raise ValueError()
+            rejection = "callback_query"
+            query = parse_qs(parsed.query, strict_parsing=True)
+            rejection = "callback_state"
+            if (
+                len(query.get("state", [])) != 1
                 or not hmac.compare_digest(query["state"][0], attempt.state)
                 or not attempt.state
-                or attempt.status != "connecting"
+            ):
+                raise ValueError()
+            rejection = "callback_inactive"
+            if (
+                attempt.status != "connecting"
                 or attempt.consumed
                 or time.monotonic() > attempt.expires
             ):
@@ -650,10 +665,34 @@ async def callback(
             )
             response_line = b"HTTP/1.1 200 OK"
         else:
+            # Fixed labels only: never echo callback fields or provider messages.
+            # Unauthenticated requests must not change the real attempt's state.
+            diagnostic = (attempt.diagnostic_code or attempt.status) if accepted else rejection
+            explanations = {
+                "callback_request": "SIGMA could not parse the callback HTTP request.",
+                "callback_method": "SIGMA received an unexpected callback HTTP method.",
+                "callback_address": "The callback address did not match the sign-in request.",
+                "callback_origin": "SIGMA rejected the callback's browser origin.",
+                "callback_query": "The callback query could not be parsed.",
+                "callback_state": "SIGMA could not verify the callback state.",
+                "callback_inactive": "The sign-in attempt was no longer active.",
+                "callback_invalid": "The authenticated callback parameters were invalid.",
+                "organization_policy_denied": "Your organization does not allow this app to use the ChatGPT plan.",
+                "provider_declined": "ChatGPT declined the authorization.",
+                "credential_state_changed": "The existing credential state changed during sign-in.",
+                "existing_grant": "ChatGPT returned a grant already in use by SIGMA.",
+                "code_exchange_failed": "SIGMA could not exchange the authorization code.",
+                "token_validation_failed": "SIGMA could not validate the returned tokens.",
+                "plan_not_permitted": "ChatGPT plan permission was not granted.",
+                "cancelled": "The authorization expired or was cancelled.",
+            }
+            explanation = explanations.get(diagnostic, "The authorization was not completed.")
             body = (
-                b"ChatGPT sign-in did not complete. Return to SIGMA to review the status "
-                b"or cancel the sign-in and try again. You can close this sign-in tab."
-            )
+                "ChatGPT sign-in did not complete. "
+                + explanation
+                + " Return to SIGMA to review the status or cancel sign-in. "
+                "You can close this sign-in tab."
+            ).encode("utf-8")
             response_line = b"HTTP/1.1 400 Bad Request"
         try:
             writer.write(

@@ -97,12 +97,12 @@ class PersonalStagedRecovery(unittest.TestCase):
 
 
 class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
-    async def request(self, attempt, query):
+    async def request(self, attempt, query, *, method="GET", origin=""):
         reader = asyncio.StreamReader()
         reader.feed_data(
-            (f"GET /auth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n\r\n").encode(
-                "ascii"
-            )
+            (
+                f"{method} /auth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n{origin}\r\n"
+            ).encode("ascii")
         )
         reader.feed_eof()
         writer = Mock()
@@ -117,7 +117,24 @@ class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
         provider.assert_not_awaited()
         self.assertIn(b"400 Bad Request", response)
         self.assertIn(b"sign-in did not complete", response)
+        self.assertIn(b"could not verify the callback state", response)
         self.assertNotIn(b"private-code", response)
+        self.assertEqual(attempt.status, "connecting")
+        self.assertFalse(attempt.consumed)
+
+    async def test_untrusted_transport_rejection_has_safe_diagnostic(self):
+        attempt = chatgpt_auth.Attempt(redirect_uri="http://127.0.0.1:12345/auth/callback")
+        query = f"state={attempt.state}&code=private-code"
+        with patch.object(chatgpt_auth, "http", new=AsyncMock()) as provider:
+            response = await self.request(attempt, query, method="POST")
+            self.assertIn(b"unexpected callback HTTP method", response)
+            response = await self.request(
+                attempt, query, origin="Origin: https://untrusted.invalid\r\n"
+            )
+            self.assertIn(b"rejected the callback's browser origin", response)
+        provider.assert_not_awaited()
+        self.assertNotIn(b"private-code", response)
+        self.assertNotIn(attempt.state.encode(), response)
         self.assertEqual(attempt.status, "connecting")
         self.assertFalse(attempt.consumed)
 
@@ -147,6 +164,7 @@ class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"3p_delegated_access_policy_denied", response)
         self.assertEqual(attempt.status, "declined")
         self.assertEqual(attempt.diagnostic_code, "organization_policy_denied")
+        self.assertIn(b"Your organization does not allow", response)
         self.assertIsNone(attempt.staged_record)
 
 

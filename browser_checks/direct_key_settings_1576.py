@@ -224,11 +224,21 @@ def main():
                 "OpenAI API charges are billed separately to your API account. "
                 "A saved key is shared by both slots; replacing or removing it affects both.",
             )
-            geometry = [item.bounding_box() for item in (method, field, save_key)]
+            # The two method choices now have separate rows, with the
+            # selected method's controls below them. The key and save action
+            # remain horizontally aligned as a unit.
+            account_radio = method.get_by_role("radio", name="Account sign-in", exact=True)
+            key_radio = method.get_by_role("radio", name="API key", exact=True)
+            geometry = [item.bounding_box() for item in (account_radio, key_radio, field, save_key)]
             assert all(geometry), geometry
-            centers = [box["y"] + box["height"] / 2 for box in geometry]
-            assert max(centers) - min(centers) < 5, geometry
-            assert geometry[0]["x"] < geometry[1]["x"] < geometry[2]["x"], geometry
+            account_box, key_box, field_box, save_box = geometry
+            assert account_box["y"] + account_box["height"] <= key_box["y"], geometry
+            assert key_box["y"] + key_box["height"] <= field_box["y"], geometry
+            assert abs(account_box["x"] - key_box["x"]) < 1, geometry
+            centers = [box["y"] + box["height"] / 2 for box in (field_box, save_box)]
+            assert abs(centers[0] - centers[1]) < 5, geometry
+            assert abs(field_box["x"] - key_box["x"]) < 1, geometry
+            assert field_box["x"] + field_box["width"] <= save_box["x"], geometry
             expect(field).to_have_attribute("type", "password")
             field.fill(SECRET)
             save_key.click()
