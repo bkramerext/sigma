@@ -1404,6 +1404,7 @@ with sync_playwright() as playwright:
     expect(mode_picker).to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
     dialog.get_by_role("button", name="Close model provider").click()
+    expect(model_cycle).to_be_enabled()
     model_cycle.press("Enter")
     expect(page.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text(

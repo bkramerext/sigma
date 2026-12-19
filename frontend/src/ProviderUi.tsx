@@ -395,19 +395,20 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
   const request = useRef<AbortController | null>(null);
   const outcome = useRef<HTMLDivElement | null>(null);
   const actionRow = useRef<HTMLDivElement | null>(null);
-  useEffect(() => { onTesting(busy); return () => onTesting(false); }, [busy, onTesting]);
+  useEffect(() => () => onTesting(false), [onTesting]);
   useLayoutEffect(() => {
     setBusy(false); setSuccess(''); setError('');
     return () => { request.current?.abort(); request.current = null; };
   }, [transport]);
   useLayoutEffect(() => {
     if (disabled && request.current) {
-      request.current.abort(); request.current = null; setBusy(false);
+      request.current.abort(); request.current = null; setBusy(false); onTesting(false);
     }
-  }, [disabled]);
+  }, [disabled, onTesting]);
   useLayoutEffect(() => {
-    if (error) revealProviderOutcome(outcome.current);
-    else if (success) revealProviderOutcome(actionRow.current);
+    if (!error && !success) return;
+    const frame = requestAnimationFrame(() => revealProviderOutcome(error ? outcome.current : actionRow.current));
+    return () => cancelAnimationFrame(frame);
   }, [error, success]);
   async function test(automaticTest = false) {
     if (disabled || request.current || !catalog || !transport.modelTestPreview
@@ -416,7 +417,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
     if (!automaticTest) claimAutomatic();
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
-    request.current = controller; setBusy(true); setSuccess(''); setError('');
+    request.current = controller; setBusy(true); onTesting(true); setSuccess(''); setError('');
     let phase: 'status' | 'preview' | 'execute' = 'status';
     try {
       // A diagnostic belongs to the exact payer and PMT, not just its role.
@@ -466,7 +467,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
             : 'The original model test outcome is unknown or unavailable. No new test was sent.'));
       }
     } finally {
-      if (request.current === controller) { request.current = null; setBusy(false); }
+      if (request.current === controller) { request.current = null; setBusy(false); onTesting(false); }
     }
   }
   // Wait for the final committed pair, not intermediate dropdown changes.
