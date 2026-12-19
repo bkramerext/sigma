@@ -367,9 +367,7 @@ def main():
             expect(test_model).to_have_count(0)
             # Exercise actual account capabilities and independent slot state.
             method.get_by_role("radio", name="Account sign-in", exact=True).click()
-            mode = dialog.get_by_role(
-                "checkbox", name="Enable Pro mode when available", exact=True
-            )
+            mode = dialog.get_by_role("checkbox", name="Enable Pro mode when available", exact=True)
             expect(mode).not_to_be_checked()
             select(thinking, "high")
             expect(thinking).to_have_attribute("data-value", "high")
@@ -471,4 +469,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
