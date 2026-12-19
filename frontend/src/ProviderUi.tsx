@@ -1021,20 +1021,20 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <span className="settings-hint" data-tooltip="SIGMA-funded inference; subject to the available sponsored allowance.">{sponsorAllowance ?? 'Allowance unavailable'}</span>}
       {signedIn && enabled && kind === 'chatgpt' && <ProviderStep label="Connection">
-        {directKeySupported && <ProviderRadios name={heading + '-method'} label="Connection method" value={methodChosen ? method : ''}
+        {directKeySupported && !authorizing && <ProviderRadios name={heading + '-method'} label="Connection method" value={methodChosen ? method : ''}
           options={[{value:'account', label:'Account sign-in'}, {value:'api_key', label:'API key'}]}
           disabled={!writable || locked} onChange={value => void chooseMethod(value as ConnectionMethod)}/>}
         {methodReady && method === 'account' && <div className="model-provider-inline model-provider-branch">
           {(personal?.account_label || (!changing && existing?.account_label)) && <span className="settings-hint">{personal?.account_label ?? existing?.account_label}</span>}
-          <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>
-          {authorizing && <span className="settings-hint" role="status">Authorizing…</span>}
+          {!authorizing && <button className="text-view-link" type="button" disabled={!personalSupported || locked} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>}
+          {authorizing && <span className="settings-hint" role="status">Authorizing account sign-in…</span>}
           {changing && !personal && <button className="text-view-link" type="button" disabled={!writable || locked} onClick={() => void abandonAuthorization()}>Cancel sign-in</button>}
           {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open account chooser</a>}
         </div>}
         {methodReady && method === 'api_key' && (directKeySupported
           ? <DirectApiKeyFields transport={transport} disabled={!writable || switchBlocked} revision={inventory.api_key_revision} configure={configureKey}/>
           : <span className="settings-hint">API-key configuration unavailable.</span>)}
-        {directKeySupported && methodReady && existing?.availability === 'available' && existing.connection_id !== savedConnectionId &&
+        {directKeySupported && !authorizing && methodReady && existing?.availability === 'available' && existing.connection_id !== savedConnectionId &&
           <button type="button" className="text-view-link" disabled={!writable || switchBlocked} onClick={() => void useMethodConnection()}>Use selected connection</button>}
       </ProviderStep>}
       {signedIn && enabled && !allowGemini && kind === 'gemini' && <p className="settings-hint">The saved provider is unavailable. Choose a supported provider.</p>}

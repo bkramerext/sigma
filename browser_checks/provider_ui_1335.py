@@ -378,7 +378,9 @@ def provider_api(route):
         }
     elif path == "personal/stage/status":
         assert body["attempt_id"] == f"personal-attempt-{state['attempt']}"
-        if state.get("personal_policy_denied"):
+        if state.get("personal_waiting"):
+            result = {"status": "authorizing"}
+        elif state.get("personal_policy_denied"):
             result = {
                 "status": "declined",
                 "diagnostic_code": "organization_policy_denied",
@@ -1703,7 +1705,13 @@ with sync_playwright() as playwright:
     role_pill.click(position={"x": 15, "y": 5})
     # A terminal policy denial is visible, does not commit, and can be cancelled.
     state["personal_policy_denied"] = True
+    state["personal_waiting"] = True
     dialog.get_by_role("button", name="Change account", exact=True).click()
+    expect(dialog.get_by_text("Authorizing account sign-in…", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("radio", name="API key", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Cancel sign-in", exact=True)).to_be_visible()
+    state["personal_waiting"] = False
     expect(dialog.get_by_text(re.compile("organization does not allow"))).to_be_visible()
     expect(dialog.get_by_text("synthetic-provider-text-not-for-display")).to_have_count(0)
     expect(dialog.get_by_text("Authorization incomplete", exact=True)).to_be_visible()
