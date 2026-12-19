@@ -524,8 +524,8 @@ function DirectApiKeyFields({ transport, disabled, revision, configure }: {
     {!status && <p className="settings-hint" role="status">{failed ? 'Key status unavailable.' : 'Checking key configuration…'}</p>}
     {failed && <button type="button" className="text-view-link" disabled={disabled} onClick={() => setReload(n => n + 1)}>Retry</button>}
     <div className="model-provider-inline">
-      <label><input ref={input} type="password" aria-label="API key" data-tooltip="OpenAI API charges are billed separately to your API account. A saved key is shared by both slots; replacing or removing it affects both." autoComplete="off" spellCheck={false} maxLength={1024} disabled={disabled || !status}/></label>
-      <button type="button" className="text-view-link" disabled={disabled || !status} onClick={() => void save()}>{status?.configured ? 'Replace key' : 'Save key'}</button>
+      <input ref={input} type="password" aria-label="API key" data-tooltip="OpenAI API charges are billed separately to your API account. A saved key is shared by both slots; replacing or removing it affects both." autoComplete="off" spellCheck={false} maxLength={1024} disabled={disabled || !status}/>
+      <button type="button" className="text-view-link" disabled={disabled || !status} onClick={() => void save()}>Save</button>
       {status?.configured && <button type="button" className="text-view-link" disabled={disabled} onClick={() => setRemove(true)}>Remove key</button>}
     </div>
     {remove && <div role="group" aria-label="Confirm API key removal">

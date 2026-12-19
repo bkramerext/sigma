@@ -215,7 +215,7 @@ def main():
             expect(method.get_by_role("radio", name="API key", exact=True)).to_be_checked()
             # Password inputs have no implicit textbox role in Chromium.
             field = dialog.locator('input[type="password"][aria-label="API key"]')
-            save_key = dialog.get_by_role("button", name="Save key", exact=True)
+            save_key = dialog.get_by_role("button", name="Save", exact=True)
             expect(field).to_be_enabled()
             expect(save_key).to_be_enabled()
             expect(dialog.get_by_text("Shared API key", exact=True)).to_have_count(0)
@@ -234,7 +234,8 @@ def main():
             assert all(geometry), geometry
             account_box, key_box, field_box, save_box = geometry
             assert account_box["y"] + account_box["height"] <= key_box["y"], geometry
-            assert key_box["y"] + key_box["height"] <= field_box["y"], geometry
+            assert 0 <= field_box["y"] - key_box["y"] - key_box["height"] <= 18, geometry
+            assert field_box["width"] >= 260, geometry
             assert abs(account_box["x"] - key_box["x"]) < 1, geometry
             centers = [box["y"] + box["height"] / 2 for box in (field_box, save_box)]
             assert abs(centers[0] - centers[1]) < 5, geometry
@@ -309,7 +310,7 @@ def main():
             assert fixture.key_writes == 1
             dialog.get_by_role("button", name="Remove key", exact=True).click()
             confirmation.get_by_role("button", name="Confirm", exact=True).click()
-            expect(dialog.get_by_role("button", name="Save key", exact=True)).to_be_enabled()
+            expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_enabled()
             expect(dialog.get_by_text("No API key configured.", exact=True)).to_have_count(0)
             assert fixture.key_writes == 2
             assert fixture.readback() == accepted
