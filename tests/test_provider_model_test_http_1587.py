@@ -358,9 +358,10 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(tuple(row)[:2], ("sponsored", "usage_estimated"))
                         self.assertTrue(row["job_id"] and row["call_id"])
                         self.assertLessEqual(row["reserved_units"], cloud_research._usd_units(0.01))
-                await self.select_saved(client, "primary", personal_id)
-                self.assertEqual(await self.original(client, body), result)
-                self.assertEqual(len(sends), 2)
+                    if slot == "primary":
+                        await self.select_saved(client, "primary", personal_id)
+                        self.assertEqual(await self.original(client, body), result)
+                        self.assertEqual(len(sends), 2)
 
     async def test_registered_native_exact_both_slots_and_diagnostics(self):
         client, personal_id = await self.prepare_saved_slots()

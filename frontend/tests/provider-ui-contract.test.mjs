@@ -247,18 +247,18 @@ test('mode edits preserve explicit Pro and Standard without inventing a legacy f
   assert.equal(modeLabel(model, 'pro'), 'Pro');
 });
 
-import { nextLowerCostModel } from '../src/model-cycle.ts';
-test('Pro cost cycle skips incompatible lower models and keeps explicit mode', () => {
+import { nextHigherCostModel } from '../src/model-cycle.ts';
+test('Pro cost cycle skips incompatible models and keeps explicit mode', () => {
   const standard = {id: 'standard', label: 'Standard'}, pro = {id: 'pro', label: 'Pro'};
   const common = {availability: 'available', efforts: [{id: 'high', label: 'High'}]};
   const top = {...common, id: 'top', label: 'Top', relative_cost: '$$$', modes: [standard, pro]};
   const middle = {...common, id: 'middle', label: 'Middle', relative_cost: '$$', modes: [standard]};
   const low = {...common, id: 'low', label: 'Low', relative_cost: '$', modes: [standard, pro]};
   const choices = [top, middle, low].filter(model => modeCompatible(model, 'pro'));
-  assert.equal(nextLowerCostModel(choices, top.id), low);
+  assert.equal(nextHigherCostModel(choices, top.id), low);
   assert.equal(modeForSave(low, 'pro'), 'pro');
-  assert.equal(nextLowerCostModel(choices, low.id), top);
-  assert.equal(nextLowerCostModel([top], top.id), null);
+  assert.equal(nextHigherCostModel(choices, low.id), top);
+  assert.equal(nextHigherCostModel([top], top.id), null);
   assert.throws(() => modeForSave(middle, 'pro'), /Saved Pro/);
   assert.equal(modeCompatible({...middle, modes: [pro]}, 'pro'), false);
 });

@@ -2,14 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
 import { compatibleEffort, eligibleModels, providerLabels, modeCompatible, modeForSave, modeLabel,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
-import { nextLowerCostModel } from './model-cycle';
-import { shortModelPillLine, pillWidthCandidates } from './model-pill-label';
+import { nextHigherCostModel, nextHigherThinking } from './model-cycle';
+import { shortModelPillModel, pillWidthCandidates } from './model-pill-label';
 
 export function RoleModelPill({ slot, rightmost, inventory, transport, runMutation, onOpen, disabled, stale,
   sponsorAllowance, onTrigger }: {
   slot: PMTSlot; rightmost: boolean; inventory: Inventory; transport: ProviderUiTransport;
   runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
-  onOpen: (slot: PMTSlot) => void; disabled: boolean; stale: boolean;
+  onOpen: (slot: PMTSlot, element: HTMLButtonElement) => void; disabled: boolean; stale: boolean;
   sponsorAllowance?: string; onTrigger?: (element: HTMLElement | null) => void;
 }) {
   const role = slot === 'primary' ? 'Primary' : 'Secondary';
@@ -26,7 +26,7 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const [catalogKeyRevision, setCatalogKeyRevision] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const trigger = useRef<HTMLElement | null>(null);
+  const surface = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     // Preserve the last confirmed model/Thinking display on routine refresh.
@@ -46,18 +46,19 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && !error && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);
-  // Move down in cost, wrapping directly to the highest eligible model.
-  const next = usable && current ? nextLowerCostModel(eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
+  // Cycle only options supported by the selected connection and saved mode.
+  const next = usable && current ? nextHigherCostModel(eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
+  const nextThinking = usable && model ? nextHigherThinking(model.efforts, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
   const mode = current?.selected_mode_id;
-  const line = usable ? shortModelPillLine(model!, effort!.label, mode) : available && !current && !error
+  const line = available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
   const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro') : [];
   // A role pill's intrinsic width remains fixed across every eligible model.
   // The Google sign-in pill follows the rightmost role pill's measured width.
   useLayoutEffect(() => {
-    const element = trigger.current;
+    const element = surface.current;
     const column = element?.closest<HTMLElement>('.sigma-header-account-column');
     if (!element || !column || !rightmost) return;
     const sync = () => column.style.setProperty(
@@ -77,10 +78,10 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
     : 'No verified Model/Thinking; open configuration')
     + (connection?.project_id ? '; Project: ' + connection.project_id : '')
     + allowance + (error ? '; ' + error : '')
-    + '. Select the upper line for settings; select the lower line to cycle from higher to lower cost (wrapping to the highest eligible model).';
-  async function save(choice: Model) {
+    + '.';
+  async function save(choice: Model, requestedThinking?: string) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
-    const thinking = compatibleEffort(choice, current.selected_thinking_id);
+    const thinking = requestedThinking ?? compatibleEffort(choice, current.selected_thinking_id);
     if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
     setBusy(true); setError('');
     try {
@@ -97,33 +98,38 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
       setCatalog(null);
     } finally { setBusy(false); }
   }
-  const cycle = () => { if (next && nextEffort) void save(next); else onOpen(slot); };
+  const blocked = disabled || stale || busy;
   return <div className="provider-role-pill">
-    <details><summary ref={element => { trigger.current = element; onTrigger?.(element); }}
-      role="combobox" aria-haspopup="dialog" aria-label={tooltip}
-      aria-disabled={disabled || stale || busy} data-tooltip={tooltip}
-      onClick={event => {
-        event.preventDefault();
-        if (disabled || stale || busy) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        if (event.detail !== 0 && event.clientY >= rect.top + rect.height / 2) cycle();
-        else onOpen(slot);
-      }}
-      onKeyDown={event => {
-        if (event.key === 'ArrowDown') { event.preventDefault(); if (!disabled && !stale && !busy) cycle(); }
-      }}>
-      <span className="provider-role-pill-top">
+    <div ref={surface} className="provider-role-pill-surface" role="group" aria-label={tooltip}
+      aria-disabled={blocked}>
+      <button type="button" ref={onTrigger} className="provider-role-pill-top"
+        aria-haspopup="dialog" aria-label={'Open ' + role + ' model provider'}
+        data-tooltip={tooltip + ' Open model provider.'} disabled={blocked}
+        onClick={event => onOpen(slot, event.currentTarget)}>
         <span className={`connection-dot connection-${usable ? 'connected' : 'disconnected'}`} aria-hidden="true"/>
         <span>{provider}</span>
-      </span>
-      <span className="provider-role-pill-bottom" aria-live="polite">{line}
-        {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
+      </button>
+      <span className="provider-role-pill-bottom" aria-live="polite">
+        {usable ? <>
+          <button type="button" className="provider-role-pill-model" aria-label={'Cycle ' + role + ' model'}
+            data-tooltip={'Next model (increasing cost): ' + (next?.label ?? 'No other model')}
+            disabled={blocked || !next || !nextEffort}
+            onClick={() => { if (next && nextEffort) void save(next); }}>
+            {shortModelPillModel(model!)}
+          </button>
+          <span aria-hidden="true"> · </span>
+          <button type="button" className="provider-role-pill-thinking" aria-label={'Cycle ' + role + ' thinking'}
+            data-tooltip={'Next Thinking level: ' + (nextThinking?.label ?? 'No other level')}
+            disabled={blocked || !nextThinking}
+            onClick={() => { if (model && nextThinking) void save(model, nextThinking.id); }}>
+            {effort!.label}{mode === 'pro' ? ' · Pro' : ''}
+          </button>
+        </> : line}
       </span>
       <span className="provider-role-pill-width-reserve" aria-hidden="true">
-        {widthCandidates.map((candidate, index) =>
-          <span key={index}>{candidate}{next ? ' ↻' : ''}</span>)}
+        {widthCandidates.map((candidate, index) => <span key={index}>{candidate}</span>)}
       </span>
-    </summary></details>
+    </div>
     {error && <span className="provider-role-pill-error" role="alert">{error}</span>}
   </div>;
 }

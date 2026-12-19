@@ -15,10 +15,13 @@ export function compactModelName(model: Model): string {
     .replace(/\s*(?:·\s*)?\(\${1,3}\)\s*$/, '')
     .replace(/\s*(?:·\s*)?\${1,3}\s*$/, '').trim();
 }
-export function shortModelPillLine(model: Model, thinking: string, mode?: string): string {
+export function shortModelPillModel(model: Model): string {
   const embedded = terminalTier.exec(model.label);
   const tier = relativeTier(model) || embedded?.[1] || embedded?.[2] || '';
-  return compactModelName(model) + (tier ? ' ' + tier : '') + ' · ' + thinking + (mode === 'pro' ? ' · Pro' : '');
+  return compactModelName(model) + (tier ? ' ' + tier : '');
+}
+export function shortModelPillLine(model: Model, thinking: string, mode?: string): string {
+  return shortModelPillModel(model) + ' · ' + thinking + (mode === 'pro' ? ' · Pro' : '');
 }
 export function pillWidthCandidates(models: readonly Model[], includePro: boolean): string[] {
   return models.flatMap(model => model.efforts.flatMap(effort => [

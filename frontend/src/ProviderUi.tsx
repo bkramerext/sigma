@@ -1290,12 +1290,11 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
     <div className={`provider-role-pill-group ${className}`} aria-label="Model roles">
       <RoleModelPill slot="primary" rightmost={!showSecondary} inventory={inventory} transport={transport}
         runMutation={runMutation} disabled={disabled} stale={stale} sponsorAllowance={sponsorAllowance}
-        onOpen={selected => { setDialogSlot(selected); setProviderDialog(true); }}
-        onTrigger={element => { anchor.current = element; pill.triggerRef?.(element); }}/>
+        onOpen={(selected, element) => { anchor.current = element; setDialogSlot(selected); setProviderDialog(true); }}
+        onTrigger={pill.triggerRef}/>
       {showSecondary && <RoleModelPill slot="secondary" rightmost inventory={inventory} transport={transport}
         runMutation={runMutation} disabled={disabled} stale={stale} sponsorAllowance={sponsorAllowance}
-        onOpen={selected => { setDialogSlot(selected); setProviderDialog(true); }}
-        onTrigger={element => { if (element) anchor.current = element; }}/>}
+        onOpen={(selected, element) => { anchor.current = element; setDialogSlot(selected); setProviderDialog(true); }}/>}
     </div>
     {providerDialog && <ModelProviderDialog allowGemini={allowGemini} initialSlot={dialogSlot} inventory={inventory}
       transport={transport} runMutation={runMutation} stale={stale} sponsorAllowance={sponsorAllowance}
@@ -1354,7 +1353,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
   const model = current?.models.find(m => m.id === current.selected_model_id);
   const choices = current ? eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)).sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)) : [];
   const index = choices.findIndex(m => m.id === model?.id);
-  const next = index < 0 ? (current?.selected_mode_id === 'pro' ? undefined : choices[0]) : choices.length > 1 ? choices[(index - 1 + choices.length) % choices.length] : undefined;
+  const next = index < 0 ? (current?.selected_mode_id === 'pro' ? undefined : choices[0]) : choices.length > 1 ? choices[(index + 1) % choices.length] : undefined;
   const effortIndex = model?.efforts.findIndex(e => e.id === current?.selected_thinking_id) ?? -1;
   const nextEffort = model && choices.includes(model) && model.efforts.length > 1 ? model.efforts[(effortIndex + 1) % model.efforts.length] : null;
   async function save(choice: Model, effort: string | null, cycle: 'model' | 'thinking') {
