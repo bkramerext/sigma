@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
+import { geminiDisconnectBody, parseProjectDiscovery, modelTestPreviewValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class PersonalAuthorizationError extends Error {}
@@ -425,13 +425,8 @@ return {
       if (resumed && pendingId !== attemptId) throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization recovery');
       onPending(pendingId);
       const result = await read('gemini/projects', { pending_id: pendingId }, signal);
-      if (!record(result) || result.confirmation_required !== true || typeof result.manual_allowed !== 'boolean'
-        || !['complete', 'unavailable', 'truncated'].includes(String(result.discovery_status))
-        || !Array.isArray(result.projects) || !result.projects.every(p => record(p) && typeof p.project_id === 'string' && typeof p.display_name === 'string')) throw new GeminiRequestError(undefined, {code: 'response_invalid'}, 'Google project discovery');
-      const projects = result.projects.map(p => ({ project_id: p.project_id as string, label: p.display_name as string }));
-      const discoveryStatus: ProjectDiscovery['discovery_status'] = result.discovery_status === 'complete'
-        ? (projects.length ? 'ready' : 'empty') : result.discovery_status === 'truncated' ? 'truncated' : 'discovery_denied';
-      return { pending_id: pendingId, account_label: accountLabel, projects, discovery_status: discoveryStatus, manual_allowed: result.manual_allowed };
+      try { return parseProjectDiscovery(pendingId, accountLabel, result); }
+      catch { throw new GeminiRequestError(undefined, {code: 'response_invalid'}, 'Google project discovery'); }
     }
     throw new GeminiRequestError(undefined, {code: 'confirmation_expired'}, 'Google authorization callback');
   },

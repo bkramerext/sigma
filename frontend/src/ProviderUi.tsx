@@ -7,7 +7,7 @@ import ProviderErrorToast, { revealProviderOutcome } from './ProviderErrorToast'
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -97,7 +97,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
       }, result.resumed);
       if (controller.signal.aborted) return;
       attempt.current = { id: next.pending_id, kind: 'pending' };
-      closeChooser(); setDiscovery(next); setProject(preselectedProject(next)); setHandoff('');
+      closeChooser(); setDiscovery(next); setProject(preselectedProject(next)); setError(projectDiscoveryIssue(next) ?? ''); setHandoff('');
     } catch (cause) {
       if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(geminiMessage(cause, 'Gemini account or project discovery could not be completed. Retry or cancel.')); }
     } finally { if (!controller.signal.aborted) setBusy(false); }
@@ -161,18 +161,18 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
     </div>}
     {discovery && <div className="gemini-project-fields">
       <p>Google account: {discovery.account_label}</p>
-      {discovery.discovery_status !== 'ready' && <p role="status">{discovery.discovery_status === 'discovery_denied' ? 'Google Cloud project discovery is not permitted.' : discovery.discovery_status === 'empty' ? 'No accessible projects were listed.' : discovery.discovery_status === 'truncated' ? 'Only some accessible projects could be listed.' : 'Project discovery could not be completed.'}</p>}
+      {discovery.projects.length > 0 && discovery.discovery_status !== 'ready' && <p role="status">{discovery.discovery_status === 'discovery_denied' ? 'Google Cloud project discovery is not permitted.' : discovery.discovery_status === 'empty' ? 'No accessible projects were listed.' : discovery.discovery_status === 'truncated' ? 'Only some accessible projects could be listed.' : 'Project discovery could not be completed.'}</p>}
       {!manual && discovery.projects.length > 0 && <SigmaSelect ariaLabel="Google Cloud project" value={project}
         options={[{ value: '', label: 'Choose a project', disabled: true }, ...discovery.projects.map(p => ({ value: p.project_id, label: p.label + ' (' + p.project_id + ')' }))]}
         onChange={setProject} disabled={busy}/>}
       {discovery.manual_allowed && <label><input type="checkbox" checked={manual} disabled={busy}
-        onChange={event => { setManual(event.target.checked); setProject(''); }}/> Enter project ID manually</label>}
+        onChange={event => { setManual(event.target.checked); setProject(''); setError(''); }}/> Enter project ID manually</label>}
       {manual && <label>Google Cloud project ID <input value={project} onChange={event => setProject(event.target.value.trim())} disabled={busy}/></label>}
-      <p>Confirm the project before connecting. Access checks do not prove model availability.</p>
+      {(discovery.projects.length > 0 || manual) && <p>Confirm the project before connecting. Access checks do not prove model availability.</p>}
     </div>}
-    {error && <p role="alert">{error}</p>}
+    {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     <div className="session-remove-confirm-actions">
-      {discovery && <button type="button" className="text-view-link" disabled={busy || !canConfirmProject(discovery, project, manual)} onClick={() => void confirm()}>Connect</button>}
+      {discovery && (discovery.projects.length > 0 || manual) && <button type="button" className="text-view-link" disabled={busy || !canConfirmProject(discovery, project, manual)} onClick={() => void confirm()}>Connect</button>}
       {started && !busy && (!discovery || discovery.discovery_status !== 'ready' || !!error) && <button type="button" className="text-view-link" onClick={() => void begin()}>Retry</button>}
       <button type="button" className="text-view-link" disabled={confirming.current || cancelling.current} onClick={() => void cancel()}>Cancel</button>
     </div>
@@ -885,8 +885,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         const next = await transport.waitGemini(result.attempt_id, controller.signal, onPending, result.resumed);
         if (controller.signal.aborted) return;
         attempt.current = { id: next.pending_id, kind: 'pending', provider };
-        setDiscovery(next); setManual(next.projects.length === 0);
-        setProject(preselectedProject(next));
+        setDiscovery(next); setManual(false);
+        setProject(preselectedProject(next)); setError(projectDiscoveryIssue(next) ?? '');
       }
       closeChooser(); setHandoff('');
     } catch (cause) {
@@ -945,6 +945,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   }, [writable, enabled, busy, authorizing, checking, kind, method, changing, personal, personalSupported, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
   const locked = busy || methodSwitching || unresolved || !currentRevision || stale;
   const switchBlocked = locked || authorizing || checking || changing || !!attempt.current;
+  // An empty, settled discovery is not an active authorization transition.
+  // A tab change may explicitly cancel that unused grant before proceeding.
+  const emptyDiscovery = kind === 'gemini' && !!discovery && !discovery.projects.length && !manual;
+  const slotSwitchBlocked = switchBlocked && !(emptyDiscovery && !locked && !authorizing && !checking);
   const swapAllowed = enabled && methodReady && committedDraft && !switchBlocked && !catalogError;
   async function abandonAuthorization() {
     if (committing.current || cancelling.current || !writable) return false;
@@ -967,9 +971,11 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     setChanging(false); setHandoff(''); setError(''); automaticAttempt.current = '';
   }
   function switchSlot(next: PMTSlot) {
-    if (switchBlocked || next === slot || (next === 'secondary' && !master)) return;
+    if (slotSwitchBlocked || next === slot || (next === 'secondary' && !master)) return;
     pendingModelTest.current = null;
-    showSlot(next);
+    if (emptyDiscovery) {
+      void (async () => { if (await abandonAuthorization()) showSlot(next); })();
+    } else showSlot(next);
   }
   const swapReady = !!primaryId && !!secondaryId
     && inventory.connections.some(connection => connection.connection_id === primaryId && connection.availability === 'available')
@@ -1181,8 +1187,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const connectionSummary = !signedIn ? 'Sign in to SIGMA to select a model provider.'
     : !enabled ? slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.'
       : inventory.mode === 'browse' ? 'Model access is disabled.' : 'Choose a provider.'
-    : changing || authorizing ? authorizing && kind === 'chatgpt' ? 'Authorizing account sign-in…'
-      : kind === 'gemini' && checking ? 'Verifying Google Cloud project access…' : 'Completing ' + providerLabels[kind] + ' connection…'
+    : authorizing ? kind === 'chatgpt' ? 'Authorizing account sign-in…' : 'Authorizing ' + providerLabels[kind] + ' account…'
+    : changing ? checking ? 'Verifying project access…'
+      : busy ? 'Completing ' + providerLabels[kind] + ' connection…'
+      : error || !discovery?.projects.length && !manual ? providerLabels[kind] + ' connection not completed.'
+      : verified && stagedModels.length ? 'Choose a model and thinking level.'
+      : 'Choose a project to continue.'
     : requested && !savedConnectionId ? 'The saved ' + slotLabel + ' connection is unavailable.'
     : !committedDraft || !methodReady ? slotLabel + ' is not connected to ' + providerLabels[kind] + '.'
     : (!currentRevision && !methodSwitching) || unresolved ? 'The saved connection needs to be refreshed.'
@@ -1199,10 +1209,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       <DialogDismissButton label="Close model provider" onClick={() => void dismiss()}/>
     </div>
     {opened && dual && <div className="settings-tabs" role="tablist" aria-label="Model configuration">
-      <button type="button" role="tab" id={heading + '-primary'} aria-controls={heading + '-slot'} aria-selected={slot === 'primary'} disabled={switchBlocked}
-        onClick={() => switchSlot('primary')} onKeyDown={event => { if (event.key === 'ArrowRight' && master && !switchBlocked) { event.preventDefault(); switchSlot('secondary'); document.getElementById(heading + '-secondary')?.focus(); } }}>Primary</button>
-      <button type="button" role="tab" data-tooltip="Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If unconfigured, Primary is used." id={heading + '-secondary'} aria-controls={heading + '-slot'} aria-selected={slot === 'secondary'} disabled={!master || switchBlocked}
-        onClick={() => switchSlot('secondary')} onKeyDown={event => { if (event.key === 'ArrowLeft' && !switchBlocked) { event.preventDefault(); switchSlot('primary'); document.getElementById(heading + '-primary')?.focus(); } }}>Secondary</button>
+      <button type="button" role="tab" id={heading + '-primary'} aria-controls={heading + '-slot'} aria-selected={slot === 'primary'} disabled={slotSwitchBlocked}
+        onClick={() => switchSlot('primary')} onKeyDown={event => { if (event.key === 'ArrowRight' && master && !slotSwitchBlocked) { event.preventDefault(); switchSlot('secondary'); document.getElementById(heading + '-secondary')?.focus(); } }}>Primary</button>
+      <button type="button" role="tab" data-tooltip="Used for Skeptic, Supervisor and the second co-investigator in Brainstorm. If unconfigured, Primary is used." id={heading + '-secondary'} aria-controls={heading + '-slot'} aria-selected={slot === 'secondary'} disabled={!master || slotSwitchBlocked}
+        onClick={() => switchSlot('secondary')} onKeyDown={event => { if (event.key === 'ArrowLeft' && !slotSwitchBlocked) { event.preventDefault(); switchSlot('primary'); document.getElementById(heading + '-primary')?.focus(); } }}>Secondary</button>
     </div>}
     <div className="settings-body model-provider-fields" aria-busy={methodSwitching} {...(dual ? {role: 'tabpanel', id: heading + '-slot', 'aria-labelledby': heading + '-' + slot} : {})}>
       {!statusReady ? <p className="settings-hint" role="status">Getting connection status...</p> : <>
@@ -1238,16 +1248,18 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing?.availability === 'available' ? 'Change account' : existing || reconnectAvailable ? 'Reconnect' : 'Connect'}</button>
           {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google sign-in</a>}
         </ProviderStep>
-        {discovery ? <ProviderStep label="Project">
+        {discovery && (discovery.projects.length > 0 || discovery.manual_allowed) ? <ProviderStep label="Project">
           {!!discovery.projects.length && discovery.manual_allowed && <ProviderRadios name={heading + '-project'} label="Project method" value={manual ? 'manual' : 'select'}
             options={[{value:'select', label:'Select project'}, {value:'manual', label:'Enter ID'}]} disabled={locked}
             onChange={value => {setManual(value === 'manual'); updateProject('');}}/>}
-          {!manual ? <SigmaSelect ariaLabel="Google Cloud project" className="sigma-select-compact" value={project}
+          {!manual && discovery.projects.length > 0 && <SigmaSelect ariaLabel="Google Cloud project" className="sigma-select-compact" value={project}
             options={[{ value: '', label: 'Choose a project', disabled: true }, ...discovery.projects.map(p => ({ value: p.project_id, label: p.label + ' (' + p.project_id + ')' }))]}
-            disabled={locked || !discovery.projects.length} onChange={updateProject}/>
-          : <input aria-label="Google Cloud project ID" value={project} disabled={locked} onChange={event => updateProject(event.target.value.trim())}/>}
+            disabled={locked} onChange={updateProject}/>}
+          {!manual && !discovery.projects.length && discovery.manual_allowed && <button type="button" className="text-view-link" disabled={locked}
+            onClick={() => {setManual(true); setError('');}}>Enter project ID manually</button>}
+          {manual && discovery.manual_allowed && <input aria-label="Google Cloud project ID" value={project} disabled={locked} onChange={event => updateProject(event.target.value.trim())}/>}
           {checking && <span className="settings-hint" role="status">Verifying…</span>}
-          {discovery.discovery_status !== 'ready' && <span className="settings-hint" data-tooltip="Project discovery may be incomplete. Enter an authorized project ID manually if available.">Partial project list</span>}
+          {discovery.projects.length > 0 && discovery.discovery_status !== 'ready' && <span className="settings-hint" data-tooltip="Project discovery may be incomplete. Enter an authorized project ID manually if available.">Partial project list</span>}
         </ProviderStep> : !changing && existing && <ProviderStep label="Project"><span className="settings-hint">Google Cloud project: {existing.project_id}.{existing.availability !== 'available' && ' Connection unavailable.'}</span>
           <button className="text-view-link" type="button" disabled={locked || authorizing || checking} onClick={() => void disconnectGemini(existing)}>Disconnect Gemini</button></ProviderStep>}
       </>}

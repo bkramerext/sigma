@@ -511,7 +511,10 @@ def main():
             expect(dialog).to_have_css("width", "702px")
             expect(dialog).to_have_css("height", "680px")
             expect(dialog.locator('[data-provider-step="Provider"]')).to_have_css(
-                "column-gap", "6px"
+                "column-gap", "16px"
+            )
+            expect(dialog.locator('[data-provider-step="Provider"]')).to_have_css(
+                "align-items", "baseline"
             )
             for label in ("Account", "Project"):
                 controls = dialog.locator(

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, secondaryPillVisible, preselectedProject, canConfirmProject, parseProjectDiscovery, projectDiscoveryIssue, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds, providerLabels, dialogInitialConnection, isUnchangedProviderDraft, geminiDisconnectBody, availableModes, modeCompatible, modeForSave, modeLabel, catalogSelectionUsable, connectionMethod, connectionForMethod } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('ChatGPT connection method never substitutes another payer or slot', () => {
@@ -59,6 +59,30 @@ test('singleton preselection is data only; invalid and unauthorized manual IDs r
   assert.equal(canConfirmProject(d, 'other-project', true), false);
   assert.equal(canConfirmProject({ ...d, manual_allowed: true, discovery_status: 'discovery_denied' }, 'other-project', true), true);
   assert.equal(canConfirmProject({ ...d, manual_allowed: true }, '../secret', true), false);
+});
+test('project discovery distinguishes empty and unavailable from selectable projects', () => {
+  const result = (status, projects, manual = true) => parseProjectDiscovery('pending', 'Account', {
+    confirmation_required: true, discovery_status: status, projects, manual_allowed: manual,
+  });
+  const empty = result('complete', []);
+  assert.equal(empty.discovery_status, 'empty');
+  assert.match(projectDiscoveryIssue(empty), /No accessible Google Cloud projects/);
+  assert.match(projectDiscoveryIssue(empty), /enter an authorized project ID manually/);
+  assert.equal(preselectedProject(empty), '');
+  assert.equal(canConfirmProject(empty, '', false), false);
+  assert.equal(canConfirmProject(empty, 'authorized-project', true), true);
+  const denied = result('unavailable', []);
+  assert.equal(denied.discovery_status, 'discovery_denied');
+  assert.match(projectDiscoveryIssue(denied), /could not be listed/);
+  const noManual = result('complete', [], false);
+  assert.doesNotMatch(projectDiscoveryIssue(noManual), /manually/);
+  assert.equal(canConfirmProject(noManual, 'authorized-project', true), false);
+  const one = result('complete', [{project_id: 'authorized-project', display_name: 'Project'}]);
+  assert.equal(projectDiscoveryIssue(one), null);
+  assert.equal(preselectedProject(one), 'authorized-project');
+  assert.equal(canConfirmProject(one, 'authorized-project', false), true);
+  assert.throws(() => result('unexpected', []), /Invalid Google Cloud project list/);
+  assert.throws(() => result('complete', [{project_id: 15, display_name: 'Project'}]));
 });
 test('catalog and thinking capabilities are connection-specific and preserve transient status', () => {
   const m = { id: 'fixture-model', label: 'Fixture', availability: 'available', efforts: [{ id: 'custom', label: 'Custom' }], relative_cost: '$' };

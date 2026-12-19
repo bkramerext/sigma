@@ -230,6 +230,21 @@ def main():
             # remain horizontally aligned as a unit.
             account_radio = method.get_by_role("radio", name="Account sign-in", exact=True)
             key_radio = method.get_by_role("radio", name="API key", exact=True)
+            baseline_delta = dialog.locator('[data-provider-step="Connection"]').evaluate(
+                """row => {
+                    function baseline(el) {
+                        const mark = document.createElement('span');
+                        mark.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+                        el.append(mark);
+                        const y = mark.getBoundingClientRect().top;
+                        mark.remove();
+                        return y;
+                    }
+                    return Math.abs(baseline(row.querySelector('.model-provider-step-label'))
+                        - baseline(row.querySelector('.model-provider-radios label span')));
+                }"""
+            )
+            assert baseline_delta <= 2, baseline_delta
             geometry = [item.bounding_box() for item in (account_radio, key_radio, field, save_key)]
             assert all(geometry), geometry
             account_box, key_box, field_box, save_box = geometry

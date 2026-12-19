@@ -394,12 +394,12 @@
   display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; flex: 0 0 auto;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-radios label {
-  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap;
   font-size: 11px; margin: 0; cursor: pointer; pointer-events: auto;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-radios input[type="radio"] {
   appearance: auto; accent-color: #bd8355; width: 15px; height: 15px;
-  flex: 0 0 15px; padding: 0; margin: 0;
+  flex: 0 0 15px; align-self: center; padding: 0; margin: 0;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-radios input[type="radio"]:focus-visible {
   outline: 2px solid #edbc77; outline-offset: 2px;

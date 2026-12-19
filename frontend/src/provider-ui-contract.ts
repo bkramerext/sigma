@@ -75,6 +75,32 @@ export type ProjectDiscovery = {
   discovery_status: 'ready' | 'empty' | 'discovery_denied' | 'truncated' | 'error';
   manual_allowed: boolean;
 };
+/** Normalize the provider's project-discovery response once for every connection surface.
+ * A successful list request is not evidence that the project can run inference. */
+export function parseProjectDiscovery(pendingId: string, accountLabel: string, value: unknown): ProjectDiscovery {
+  const record = (item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item);
+  if (!record(value) || value.confirmation_required !== true || typeof value.manual_allowed !== 'boolean'
+    || !['complete', 'unavailable', 'truncated'].includes(String(value.discovery_status))
+    || !Array.isArray(value.projects)
+    || !value.projects.every(row => record(row) && typeof row.project_id === 'string' && typeof row.display_name === 'string')) {
+    throw new Error('Invalid Google Cloud project list.');
+  }
+  const projects = value.projects.map(row => ({project_id: row.project_id as string, label: row.display_name as string}));
+  const discoveryStatus: ProjectDiscovery['discovery_status'] = value.discovery_status === 'complete'
+    ? (projects.length ? 'ready' : 'empty') : value.discovery_status === 'truncated' ? 'truncated' : 'discovery_denied';
+  return {pending_id: pendingId, account_label: accountLabel, projects, discovery_status: discoveryStatus, manual_allowed: value.manual_allowed};
+}
+/** Empty discovery is a settled failure to provide selectable projects, not
+ * authorization failure or proof that no manually authorized project exists. */
+export function projectDiscoveryIssue(discovery: ProjectDiscovery): string | null {
+  if (discovery.projects.length) return null;
+  const reason = discovery.discovery_status === 'empty'
+    ? 'No accessible Google Cloud projects were found for this account.'
+    : 'Google Cloud projects could not be listed for this account.';
+  return reason + (discovery.manual_allowed
+    ? ' Choose another account or enter an authorized project ID manually.'
+    : ' Choose another account with an authorized project.');
+}
 export function preselectedProject(discovery: ProjectDiscovery): string {
   return discovery.discovery_status === 'ready' && discovery.projects.length === 1 ? discovery.projects[0].project_id : '';
 }

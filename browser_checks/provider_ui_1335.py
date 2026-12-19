@@ -1006,7 +1006,9 @@ with sync_playwright() as playwright:
 
     state["scenario"] = "manual"
     dialog = open_gemini()
-    expect(dialog.get_by_text("Google Cloud project discovery is not permitted.")).to_be_visible()
+    expect(dialog.get_by_role("alert")).to_contain_text("Google Cloud projects could not be listed")
+    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_count(0)
+    expect(dialog.get_by_role("textbox", name="Google Cloud project ID")).to_have_count(0)
     dialog.get_by_role("checkbox", name="Enter project ID manually").check()
     dialog.get_by_role("textbox", name="Google Cloud project ID").fill("../invalid")
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
@@ -1847,7 +1849,9 @@ with sync_playwright() as playwright:
     method = dialog.get_by_role("radiogroup", name="Connection method", exact=True)
     expect(method.get_by_role("radio", name="Account sign-in", exact=True)).not_to_be_checked()
     assert not state["model_selection_enabled"]
-    method.get_by_role("radio", name="Account sign-in", exact=True).check()
+    account_radio = method.get_by_role("radio", name="Account sign-in", exact=True)
+    account_radio.click()
+    expect(account_radio).to_be_checked()
     expect(
         dialog.get_by_role("region", name="Connection summary").get_by_text(
             re.compile("staged-chatgpt@example.invalid")
