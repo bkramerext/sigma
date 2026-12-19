@@ -21,7 +21,7 @@ class DirectKeySettings(SettingsFixture):
         self.key_revision = "0"
         self.key_writes = 0
         self.test_previews = []
-        self.personal_modes = dict.fromkeys(SLOTS, "standard")
+        self.personal_pro_preferences = dict.fromkeys(SLOTS, None)
         self.connections[DIRECT] = {
             "connection_id": DIRECT,
             "provider": "chatgpt",
@@ -46,31 +46,36 @@ class DirectKeySettings(SettingsFixture):
             for model in result["models"]:
                 model["label"], model["relative_cost"] = labels[model["id"]]
         if connection == PERSONAL:
-            result["selected_mode_id"] = self.personal_modes[slot]
             for model in result["models"]:
                 if model["id"] == "gpt-6-sol":
-                    model["modes"] = [
-                        {"id": "standard", "label": "Standard"},
-                        {"id": "pro", "label": "Pro"},
-                    ]
+                    # Browser-account transport does not advertise Responses API Pro.
+                    model["modes"] = [{"id": "standard", "label": "Standard"}]
                 else:
                     model["efforts"] = [{"id": "low", "label": "Low"}]
+            prefer_pro = self.personal_pro_preferences[slot]
+            if prefer_pro is not None:
+                result["prefer_pro"] = prefer_pro
+            result["selected_mode_id"] = "standard"
         return result
 
     def _preference(self, body, connection):
         if connection != PERSONAL:
             return super()._preference(body, connection)
         body = dict(body)
-        mode = body.pop("mode_id", "standard")
+        mode = body.pop("mode_id", None)
+        prefer_pro = body.pop("prefer_pro", None)
+        slot = body.get("slot", "primary")
         if (
-            mode not in ("standard", "pro")
-            or (mode == "pro" and body["model_id"] != "gpt-6-sol")
+            mode not in (None, "standard")
+            or (prefer_pro is not None and (type(prefer_pro) is not bool or mode is not None))
+            or (prefer_pro is not None and "expected_selection_revision" not in body)
+            or (self.personal_pro_preferences[slot] is True and prefer_pro is None)
             or (body["model_id"] == "gpt-6-luna" and body["thinking_id"] != "low")
         ):
             return "preference_unavailable"
         result = super()._preference(body, connection)
         if result is None:
-            self.personal_modes[body.get("slot", "primary")] = mode
+            self.personal_pro_preferences[slot] = prefer_pro
         return result
 
     def inventory(self):
@@ -362,28 +367,33 @@ def main():
             expect(test_model).to_have_count(0)
             # Exercise actual account capabilities and independent slot state.
             method.get_by_role("radio", name="Account sign-in", exact=True).click()
-            mode = dialog.get_by_role("radiogroup", name="Mode", exact=True)
-            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+            mode = dialog.get_by_role(
+                "checkbox", name="Enable Pro mode when available", exact=True
+            )
+            expect(mode).not_to_be_checked()
             select(thinking, "high")
             expect(thinking).to_have_attribute("data-value", "high")
-            mode.get_by_role("radio", name="Pro", exact=True).check()
-            expect(mode.get_by_role("radio", name="Pro", exact=True)).to_be_checked()
-            model.click()
-            expect(
-                page.get_by_role("option").and_(page.locator('[data-value="gpt-6-luna"]'))
-            ).to_be_disabled()
-            page.keyboard.press("Escape")
-            mode.get_by_role("radio", name="Standard", exact=True).check()
-            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+            mode.click()
+            expect(mode).to_be_checked()
+            summary = dialog.get_by_role("region", name="Connection summary")
+            expect(summary).to_contain_text("Standard mode")
+            assert fixture.personal_pro_preferences["secondary"] is True
             select(model, "gpt-6-luna")
             expect(thinking).to_have_attribute("data-value", "low")
-            expect(mode).to_have_count(0)
+            expect(mode).to_be_checked()
+            expect(summary).to_contain_text("Standard mode")
+            assert fixture.personal_pro_preferences["secondary"] is True
             select(model, "gpt-6-sol")
             expect(dialog.get_by_role("group", name="Confirm higher model cost")).to_have_count(0)
             expect(thinking).to_have_attribute("data-value", "high")
-            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+            expect(mode).to_be_checked()
+            expect(summary).to_contain_text("Standard mode")
+            mode.click()
+            expect(mode).not_to_be_checked()
+            expect(summary).to_contain_text("Standard mode")
+            assert fixture.personal_pro_preferences["secondary"] is False
             assert fixture.selected["primary"] == SPONSORED
-            assert fixture.personal_modes["primary"] == "standard"
+            assert fixture.personal_pro_preferences["primary"] is None
             check_cost_labels()
             assert_swap_edge("Swap with Primary")
             body = dialog.locator(".model-provider-fields")
@@ -421,7 +431,7 @@ def main():
             method.get_by_role("radio", name="API key", exact=True).focus()
             page.keyboard.press("ArrowLeft")
             expect(thinking).to_have_attribute("data-value", "high")
-            expect(mode.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+            expect(mode).not_to_be_checked()
             assert_swap_edge("Swap with Primary")
             assert body.evaluate("(el) => el.scrollHeight > el.clientHeight")
             toast = rejected_native_test()
@@ -461,3 +471,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
