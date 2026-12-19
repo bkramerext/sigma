@@ -829,6 +829,88 @@ def main():
             )
             assert not fixture.mutations and not fixture.errors and not escaped
             close_dialog()
+            # A pre-upgrade attempted record has no PMT fingerprint. Revision
+            # changes alone cannot authorize another physical send. Exercise
+            # both an unavailable original and an authoritative unknown hold.
+            page.close()
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+            fixture = SettingsFixture(configured=True)
+            fixture.selected = {"primary": PERSONAL, "secondary": PERSONAL}
+            fixture.models[PERSONAL] = (("gpt-6.1-sol", "Sol"),)
+            fixture.revision = 3
+            for slot in ("primary", "secondary"):
+                fixture.preferences[slot, PERSONAL] = ("gpt-6.1-sol", "medium", 3)
+            test_ids.clear()
+            execute_ids.clear()
+            original_results.clear()
+            test_scenario = "native_success"
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            primary = dialog.get_by_role("tab", name="Primary", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            test_model = dialog.get_by_role("button", name="Test model", exact=True)
+            toast = dialog.locator(".model-provider-error-toast")
+            legacy_key = "sigma.model-test.dual-pmt-browser-fixture.primary"
+            legacy_id = "12345678-1234-4234-8234-123456789abc"
+            legacy = {
+                "id": legacy_id,
+                "scope": "d" * 64,
+                "budget": "c" * 64,
+                "attempted": True,
+                "selection": "1",
+                "preference": "1",
+                "funding": "personal",
+            }
+            page.evaluate(
+                "([key, value]) => sessionStorage.setItem(key, JSON.stringify(value))",
+                [legacy_key, legacy],
+            )
+            open_dialog()
+            visible_pair(fixture.readback().primary)
+            test_model.click()
+            expect(toast).to_contain_text("original model test outcome is unknown or unavailable")
+            assert not test_ids and not execute_ids
+            assert api_requests[-1][1].endswith("/status/" + legacy_id)
+            assert (
+                page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", legacy_key)
+                == legacy
+            )
+            original_results[legacy_id] = {
+                "operation_id": legacy_id,
+                "slot": "primary",
+                "funding": "personal",
+                "budget_kind": "native_subscription_allowance",
+                "status": "unknown",
+                "http_status": None,
+                "physical_receipt_verified": False,
+            }
+            close_dialog()
+            page.reload()
+            open_dialog()
+            visible_pair(fixture.readback().primary)
+            test_model.click()
+            expect(toast).to_contain_text("original test belongs to different saved model settings")
+            assert not test_ids and not execute_ids
+            assert api_requests[-1][1].endswith("/status/" + legacy_id)
+            assert (
+                page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", legacy_key)
+                == legacy
+            )
+            original_results[legacy_id]["status"] = "not_dispatched"
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            assert len(test_ids) == len(execute_ids) == 1
+            assert execute_ids[0] != legacy_id
+            assert page.evaluate("key => sessionStorage.getItem(key)", legacy_key) is None
+            assert not fixture.mutations and not fixture.errors and not escaped
+            close_dialog()
+
             # A newly committed selection triggers one ordinary test. Opening
             # or reopening a dialog is read-only and never requests inference.
             page.close()

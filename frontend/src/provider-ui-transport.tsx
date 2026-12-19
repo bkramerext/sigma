@@ -221,17 +221,25 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
   function storeDiagnostic(slot: PMTSlot, scope: string, value: Diagnostic) {
     window.sessionStorage.setItem(diagnosticKey(slot, scope), JSON.stringify(value));
   }
-  function migrateDiagnostic(slot: PMTSlot, scope: string, selection: string, preference: string, funding: ModelTestFunding | null): Diagnostic | null {
+  function diagnosticsForStatus(slot: PMTSlot, scope: string, selection: string, preference: string, funding: ModelTestFunding | null) {
+    const entries: { saved: Diagnostic; storageScope?: string }[] = [];
     const scoped = diagnostic(slot, scope);
-    if (scoped) return scoped;
+    if (scoped?.attempted) entries.push({ saved: scoped, storageScope: scope });
     const legacy = diagnostic(slot);
-    if (!legacy || legacy.selection !== selection || legacy.preference !== preference
-      || (legacy.funding ?? 'google_project') !== funding) return null;
-    // Preserve an earlier attempted UUID when upgrading an unchanged saved
-    // configuration. The legacy journal cannot identify a different payer/PMT.
-    storeDiagnostic(slot, scope, legacy);
-    window.sessionStorage.removeItem(diagnosticKey(slot));
-    return legacy;
+    if (!legacy || (legacy.funding ?? 'google_project') !== funding) return entries;
+    const exact = legacy.selection === selection && legacy.preference === preference;
+    if (!scoped && exact) {
+      // Only the exact revision pair establishes a legacy record's scope.
+      storeDiagnostic(slot, scope, legacy);
+      window.sessionStorage.removeItem(diagnosticKey(slot));
+      if (legacy.attempted) entries.push({ saved: legacy, storageScope: scope });
+    } else if (legacy.attempted) {
+      // Revision changes are NOT proof of different payer/PMT. Reconcile
+      // potentially submitted legacy work in place before any fresh preview.
+      // Do not attach an ambiguous old UUID to the current scoped key.
+      entries.push({ saved: legacy });
+    }
+    return entries;
   }
   function modelTestId(slot: PMTSlot, selection: string, preference: string, scope: string): string {
     const saved = diagnostic(slot, scope);
@@ -245,7 +253,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
     storeDiagnostic(slot, scope, { id, attempted: false });
     return id;
   }
-  function finishDiagnostic(slot: PMTSlot, id: string, scope: string) {
+  function finishDiagnostic(slot: PMTSlot, id: string, scope?: string) {
     if (diagnostic(slot, scope)?.id !== id) throw new OperationUnresolved();
     window.sessionStorage.removeItem(diagnosticKey(slot, scope));
   }
@@ -266,7 +274,7 @@ function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
       || (saved.funding ?? 'google_project') !== preview.funding) throw new OperationUnresolved();
     storeDiagnostic(preview.slot, scope, { ...saved, attempted: true, blocked: false });
   }
-  return { pending, reconcile, execute, modelTestId, migrateDiagnostic, bindPreview, markDiagnosticAttempt, finishDiagnostic };
+  return { pending, reconcile, execute, modelTestId, diagnosticsForStatus, bindPreview, markDiagnosticAttempt, finishDiagnostic };
 }
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
 const request = sessionRequest(fence);
@@ -289,21 +297,24 @@ return {
   },
   async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope) {
     return fence.run(signal, async scoped => {
-      const saved = journal.migrateDiagnostic(slot, diagnosticScope, selectionRevision, preferenceRevision, currentFunding);
-      if (!saved?.attempted) return null;
-      // Legacy journals predate the funding discriminator and could only be Gemini.
-      const funding = saved.funding ?? 'google_project';
-      const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
-      scoped.throwIfAborted();
-      const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision && funding === currentFunding;
-      if (modelTestSettled(result)) {
-        // Release only proven settlement. If the saved revisions changed,
-        // continue this authorized test with a fresh UUID, not the old result.
-        journal.finishDiagnostic(slot, saved.id, diagnosticScope);
-        return matches ? result : null;
+      for (const { saved, storageScope } of journal.diagnosticsForStatus(slot, diagnosticScope, selectionRevision, preferenceRevision, currentFunding)) {
+        // Legacy journals predate the funding discriminator and could only be Gemini.
+        const funding = saved.funding ?? 'google_project';
+        const result = modelTestStatusValue(await request('providers/model-test/status/' + encodeURIComponent(saved.id), scoped), slot, saved.id, funding);
+        scoped.throwIfAborted();
+        const matches = saved.selection === selectionRevision && saved.preference === preferenceRevision && funding === currentFunding;
+        if (modelTestSettled(result)) {
+          // Release only proven settlement. If revisions changed, the old
+          // result cannot verify this selection. Check any remaining original
+          // before starting a fresh test.
+          journal.finishDiagnostic(slot, saved.id, storageScope);
+          if (matches) return result;
+          continue;
+        }
+        if (!matches) throw new ModelTestRequestError('previous_selection');
+        return result;
       }
-      if (!matches) throw new ModelTestRequestError('previous_selection');
-      return result;
+      return null;
     });
   },
   async modelTestExecute(preview, signal, diagnosticScope) {
