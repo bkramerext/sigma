@@ -101,8 +101,7 @@ class PersonalCallbackDiagnostics(unittest.IsolatedAsyncioTestCase):
         reader = asyncio.StreamReader()
         reader.feed_data(
             (
-                f"{method} /auth/callback?{query} HTTP/1.1\r\n"
-                f"Host: 127.0.0.1:12345\r\n{origin}\r\n"
+                f"{method} /auth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n{origin}\r\n"
             ).encode("ascii")
         )
         reader.feed_eof()

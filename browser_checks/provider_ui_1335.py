@@ -46,6 +46,7 @@ state = {
     "selection_uncertain": False,
     "explicit_selection": False,
     "personal_staging_available": False,
+    "api_key_configuration_available": False,
     "model_selection_enabled": True,
     "signed_out": False,
     "secondary": None,
@@ -80,6 +81,7 @@ def inventory():
             {
                 "explicit_selection": True,
                 "personal_staging_available": state["personal_staging_available"],
+                "api_key_configuration_available": state["api_key_configuration_available"],
                 "model_selection_enabled": state["model_selection_enabled"],
             }
             if state["explicit_selection"]
@@ -1694,23 +1696,34 @@ with sync_playwright() as playwright:
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt")
     expect(provider).to_be_enabled()
-    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_be_disabled()
     assert state["selected"] == personal["connection_id"]
     assert count("personal/stage/start") == 0
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     state["personal_staging_available"] = True
+    state["api_key_configuration_available"] = True
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     role_pill.click(position={"x": 15, "y": 5})
     # A terminal policy denial is visible, does not commit, and can be cancelled.
     state["personal_policy_denied"] = True
     state["personal_waiting"] = True
-    dialog.get_by_role("button", name="Change account", exact=True).click()
+    dialog.get_by_role("button", name="Connect...", exact=True).click()
     expect(dialog.get_by_text("Authorizing account sign-in…", exact=True)).to_be_visible()
-    expect(dialog.get_by_role("radio", name="API key", exact=True)).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Cancel sign-in", exact=True)).to_be_visible()
+    account_radio = dialog.get_by_role("radio", name="Account sign-in", exact=True)
+    key_radio = dialog.get_by_role("radio", name="API key", exact=True)
+    cancel_signin = dialog.get_by_role("button", name="Cancel sign-in", exact=True)
+    expect(account_radio).to_be_disabled()
+    expect(key_radio).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_have_count(0)
+    expect(cancel_signin).to_be_visible()
+    account_box, key_box, cancel_box = (
+        control.bounding_box() for control in (account_radio, key_radio, cancel_signin)
+    )
+    assert account_box and key_box and cancel_box
+    assert account_box["y"] + account_box["height"] <= key_box["y"]
+    assert key_box["y"] + key_box["height"] <= cancel_box["y"]
     state["personal_waiting"] = False
     expect(dialog.get_by_text(re.compile("organization does not allow"))).to_be_visible()
     expect(dialog.get_by_text("synthetic-provider-text-not-for-display")).to_have_count(0)
@@ -1719,11 +1732,11 @@ with sync_playwright() as playwright:
     assert state["selected"] == personal["connection_id"]
     with page.expect_response(re.compile(r"/api/ai/personal/stage/cancel$")):
         dialog.get_by_role("button", name="Cancel sign-in", exact=True).click()
-    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
+    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_be_enabled()
     state["personal_policy_denied"] = False
-    dialog.get_by_role("button", name="Change account", exact=True).click()
+    dialog.get_by_role("button", name="Connect...", exact=True).click()
     expect(dialog.get_by_text("staged-chatgpt@example.invalid", exact=True)).to_be_visible()
-    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
+    expect(dialog.get_by_role("button", name="Connect...", exact=True)).to_be_enabled()
     assert count("personal/stage/commit-selection") == 1
     assert state["selected"] == personal["connection_id"] and state["model_selection_enabled"]
     expect(dialog).to_be_visible()
@@ -1732,6 +1745,7 @@ with sync_playwright() as playwright:
     assert count("personal/stage/cancel") == 1
     # Hosted visibility is independent of the registered inventory. Preserve
     # the existing selected payer and expose only the supported choices.
+    state["api_key_configuration_available"] = False
     state["hosted"] = True
     before_selection = state["selected"]
     page.reload()
