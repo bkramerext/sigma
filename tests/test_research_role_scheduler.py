@@ -30,7 +30,7 @@ from sigma.inference_adapter import (
 from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError
 from sigma.provider_admission import _binding_json, _digest, _receipt_digest, _schema
-from sigma.provider_job_lifecycle import _confirmed_vertex_rejections
+from sigma.provider_job_lifecycle import _has_unaccounted_research_calls, _retired_research_attempts
 
 
 class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
@@ -1519,6 +1519,7 @@ class GeminiResearchResumeTest(unittest.TestCase):
         self.step = {
             "id": "attempt",
             "attempt_id": "attempt",
+            "inference_admission_version": ingress.VERSION,
             "strategy_id": "strategy",
             "role": "investigator",
             "cycle": 1,
@@ -1554,16 +1555,16 @@ class GeminiResearchResumeTest(unittest.TestCase):
         )
 
     def proof(self):
-        return _confirmed_vertex_rejections(
+        return _retired_research_attempts(
             self.db, "workspace", "owner", "project", "session", self.record
-        )
+        )[0]
 
     def test_confirmed_rejection_reopens_role_and_preserves_hold(self):
         self.receipt(404)
         confirmed = self.proof()
         self.assertEqual(confirmed, {"attempt"})
         self.assertFalse(scheduler._unresolved_roles(self.record, confirmed))
-        scheduler._restore_rejected_role_frontier(self.record, confirmed)
+        scheduler._restore_retired_role_frontier(self.record, confirmed)
         self.assertEqual(self.record["strategy_runs"][0]["cycle"], 0)
         self.assertEqual(self.record["calls_used"], 1)
         self.assertEqual(self.record["steps"], [self.step])
@@ -1576,11 +1577,79 @@ class GeminiResearchResumeTest(unittest.TestCase):
             ("unknown", 1100, 100),
         )
 
-    def test_ambiguous_or_conflicting_evidence_never_authorizes_resume(self):
+    def test_unknown_outcome_reopens_role_without_refunding_original(self):
         self.receipt(None)
+        retired = self.proof()
+        self.assertEqual(retired, {"attempt"})
+        self.assertFalse(scheduler._unresolved_roles(self.record, retired))
+        scheduler._restore_retired_role_frontier(self.record, retired)
+        self.assertEqual(self.record["strategy_runs"][0]["cycle"], 0)
+        self.assertEqual(self.record["calls_used"], 1)
+        self.assertEqual(
+            tuple(
+                self.db.execute(
+                    "SELECT state,token_hold,held_units,charged_units FROM provider_attempts_v1"
+                ).fetchone()
+            ),
+            ("unknown", 1100, 100, None),
+        )
+
+    def test_orphan_without_receipt_can_resume(self):
+        self.step.pop("inference_observation")
+        self.assertEqual(self.proof(), {"attempt"})
+        self.assertFalse(
+            _has_unaccounted_research_calls(
+                self.db,
+                "workspace",
+                "owner",
+                "project",
+                "session",
+                "locator",
+                self.record,
+                self.proof(),
+            )
+        )
+        self.db.execute(
+            "INSERT INTO calls VALUES (?,?,?,?,?)",
+            ("unmatched", "workspace", "session", "unknown", 1100),
+        )
+        self.assertTrue(
+            _has_unaccounted_research_calls(
+                self.db,
+                "workspace",
+                "owner",
+                "project",
+                "session",
+                "locator",
+                self.record,
+                self.proof(),
+            )
+        )
+
+    def test_conflicting_or_live_ledger_never_authorizes_resume(self):
+        self.db.execute("UPDATE provider_attempts_v1 SET conflict=1")
         self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
-        self.receipt(404)
+        self.db.execute("UPDATE provider_attempts_v1 SET conflict=0,state='intent'")
+        self.db.execute("UPDATE calls SET status='reserved'")
         self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
+
+    def test_preclaim_checkpoint_can_resume_but_missing_observed_claim_cannot(self):
+        self.db.execute("DELETE FROM provider_attempts_v1")
+        self.db.execute("DELETE FROM calls")
+        self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
+        self.step.pop("inference_observation")
+        self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
+        self.db.execute("DELETE FROM provider_binding_evidence_v1")
+        self.assertFalse(scheduler._unresolved_roles(self.record, self.proof()))
+
+    def test_accepted_pair_is_never_rewound_by_older_abandoned_attempt(self):
+        self.step.pop("inference_observation")
+        accepted = {**self.step, "id": "fresh", "attempt_id": "fresh", "status": "completed"}
+        self.record["steps"].append(accepted)
+        self.record["strategy_runs"][0]["cycle"] = 2
+        scheduler._restore_retired_role_frontier(self.record, self.proof())
+        self.assertEqual(self.record["strategy_runs"][0]["cycle"], 2)
+        self.assertEqual(self.record["steps"][1], accepted)
 
     def test_wrong_claim_never_authorizes_resume(self):
         self.receipt(404)

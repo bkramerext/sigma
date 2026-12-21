@@ -67,6 +67,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
     async def test_vertex_compiler_once_then_successful_resume(self):
         await self._exercise_compiler()
 
+    async def test_gemini_role_unknown_outcome_resumes_same_session(self):
+        await self._exercise_compiler(bounded=True, role_failure=True)
+
     async def test_fresh_vertex_compiler_settled_invalid_guidance_stops(self):
         await self._exercise_compiler(compiler_failure="invalid_guidance")
 
@@ -1541,7 +1544,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             event_kinds = [event["kind"] for event in saved["events"]]
                             self.assertIn("call.recovery_paused", event_kinds)
                             self.assertNotIn("research.context_blocked", event_kinds)
-                            self.assertIn("The provider did not return a usable response", saved["message"])
+                            self.assertIn(
+                                "The provider did not return a usable response", saved["message"]
+                            )
                             await self._assert_original_interrupted_attempt(
                                 client, endpoint, run_id, path, saved, row, read
                             )
@@ -1888,7 +1893,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     identity,
                 )
 
-    async def _exercise_compiler(self, *, compiler_failure=None, bounded=False):
+    async def _exercise_compiler(self, *, compiler_failure=None, bounded=False, role_failure=False):
         fixture = make_gemini_fixture()
         if bounded:
             fixture.bounded_first_call = True
@@ -1979,11 +1984,18 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
             resolve = original(browser, trusted_budget)
 
             async def gated(identity):
-                if identity.role == "investigator" and identity.cycle == 2 and not resumed:
+                if (
+                    identity.role == "investigator"
+                    and identity.cycle == 2
+                    and not resumed
+                    and not role_failure
+                ):
                     reached_second_pair.set()
                     await asyncio.Event().wait()
                 route = await resolve(identity)
-                self.assertEqual(route.binding.family, "openai" if resumed else "vertex")
+                self.assertEqual(
+                    route.binding.family, "openai" if resumed and not role_failure else "vertex"
+                )
                 roles[identity.attempt_id] = identity
                 return route
 
@@ -1991,7 +2003,9 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
 
         async def adapter(binding, **kwargs):
             async def handler(request):
-                self.assertFalse(resumed, "Historical Vertex must not be contacted on Resume")
+                self.assertFalse(
+                    resumed and not role_failure, "Historical Vertex must not be contacted on Resume"
+                )
                 body = json.loads(request.content)
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
@@ -2072,6 +2086,11 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(guidance, input_text)
                         cycle = json.loads(input_text)["cycle"]
                         self.assertEqual(cycle, identity.cycle)
+                        if role_failure and not resumed and role == "investigator" and cycle == 2:
+                            sends.append((binding.attempt_id, name, wire_sha))
+                            return httpx2.Response(
+                                503, json={"error": {"code": 503, "status": "UNAVAILABLE"}}
+                            )
                         result = investigation(cycle) if role == "investigator" else skeptic(cycle)
                         result["context_requests"] = []
                     elif role == "supervisor":
@@ -2490,6 +2509,44 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len(sends), 1)
                         self.assertFalse(roles)
                         self.assertFalse(transport_failures)
+                        return
+                    if role_failure:
+                        task = rs._tasks.get(run_id)
+                        if task is not None:
+                            await asyncio.wait_for(task, timeout=30)
+                        stopped = read(run_id)
+                        self.assertIn(stopped["status"], ("paused", "stopped"))
+                        self.assertEqual(len(stopped["artifacts"]), 1)
+                        failed = stopped["steps"][-1]
+                        self.assertEqual(failed["status"], "interrupted")
+                        self.assertEqual((failed["role"], failed["cycle"]), ("investigator", 2))
+                        before = ledger()
+                        original_cap = cap(run_id)
+                        self.assertEqual(before[-1][0:2], (failed["id"], "unknown"))
+                        resumed = True
+                        response = await client.post(
+                            f"{endpoint}/{run_id}/control", json={"path": path, "action": "resume"}
+                        )
+                        self.assertEqual(response.status_code, 200, response.text)
+                        task = rs._tasks.get(run_id)
+                        if task is not None:
+                            await asyncio.wait_for(task, timeout=30)
+                        final = read(run_id)
+                        self.assertFalse(transport_failures)
+                        self.assertEqual(final["artifacts"][:1], stopped["artifacts"])
+                        self.assertEqual(len(final["artifacts"]), 2, final.get("message"))
+                        self.assertEqual(final["steps"][: len(stopped["steps"])], stopped["steps"])
+                        self.assertEqual(cap(run_id), original_cap)
+                        self.assertEqual(ledger()[: len(before)], before)
+                        self.assertEqual(len({attempt for attempt, _, _ in sends}), len(sends))
+                        replacements = final["steps"][len(stopped["steps"]) :]
+                        self.assertEqual(
+                            [(step["role"], step["status"]) for step in replacements],
+                            [("investigator", "completed"), ("skeptic", "completed")],
+                        )
+                        self.assertTrue(
+                            all(step["provenance"]["provider"] == "vertex" for step in replacements)
+                        )
                         return
                     task = rs._tasks[run_id]
                     waiter = asyncio.create_task(reached_second_pair.wait())
