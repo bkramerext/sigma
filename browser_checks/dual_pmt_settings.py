@@ -278,6 +278,10 @@ def main():
                                 "routine_success",
                                 "routine_lost_success",
                             )
+                            or (
+                                test_scenario == "routine_recovery"
+                                and consent["model"] != "gemini-3.6-flash"
+                            )
                             else 404
                         )
                         result = {
@@ -286,7 +290,7 @@ def main():
                                 "model_responded"
                                 if http == 200
                                 else "provider_rejected"
-                                if test_scenario == "routine_rejected"
+                                if test_scenario in ("routine_rejected", "routine_recovery")
                                 else "unknown_held"
                             ),
                             "http_status": http,
@@ -1083,19 +1087,15 @@ def main():
                 expect(test_model).to_be_enabled()
                 assert len(execute_ids) == count
             assert len(set(execute_ids)) == 2 and one_shot_spent
-            # A known 404 is not an ambiguous lost response. Keep the original
-            # server record but allow a fresh explicitly requested operation.
-            test_scenario = "routine_rejected"
+            # A confirmed 404 triggers discovery in the same interaction.
+            # The compatible fallback is actually tested and retained.
+            test_scenario = "routine_recovery"
             test_model.click()
-            expect(toast).to_contain_text("configured Google Cloud project (404)")
-            expect(toast).not_to_contain_text("no new model request")
-            expect(test_model).to_be_enabled()
-            assert len(set(execute_ids)) == 3
-            test_scenario = "routine_success"
-            test_model.click()
-            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            expect(dialog.get_by_text("Succeeded — Neon verified.", exact=True)).to_be_visible()
             expect(test_model).to_be_enabled()
             assert len(set(execute_ids)) == 4
+            assert fixture.readback().primary.model_id == "gemini-4-neon"
+            expect(toast).to_have_count(0)
             # Reconcile a lost execution response automatically; no second send.
             test_scenario = "routine_lost_success"
             test_model.click()

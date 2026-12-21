@@ -8,7 +8,7 @@ import { windowAuthUrl } from './window-auth';
 import { accountAdapterFor, cancelStagedAttempt, safeGoogleChooserUrl, type StagedAttempt } from './provider-account-adapters';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable, modelTestRequestFailure, personalAuthorizationFailure } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, preferredMode, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, geminiConnectionCheckMatches, geminiConnectionCheckOutcome, type GeminiConnectionCheck, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, projectDiscoveryIssue, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, secondaryPillVisible, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, missingModelDefaults, catalogMatches, availableModes, modeCompatible, modeForSave, preferredMode, catalogSelectionUsable, setupConnectionId, modelTestPreviewMatches, geminiConnectionCheckMatches, geminiConnectionCheckOutcome, type GeminiConnectionCheck, modelTestFunding, type ModelTestFunding, modelTestCanExecute, modelTestOutcome, modelTestRejected, discoverGeminiModel, modelTestBlockedMessage, connectionMethod, connectionForMethod, type ConnectionMethod, type ApiKeyStatus, type ModelTestPreview, type ModelTestStatus, type ReasoningMode, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import { modelDisplayLabel } from './model-pill-label';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
@@ -386,9 +386,24 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   </dialog>;
 }
 
-function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled, automatic, claimAutomatic, onTesting }: {
+async function diagnosticScopeFor(inventory: Inventory, slot: PMTSlot, catalog: Catalog, routine: boolean) {
+  const funding = modelTestFunding(inventory, slot);
+  const scopeBytes = new TextEncoder().encode(JSON.stringify([
+    setupConnectionId(inventory, slot), funding, catalog.selected_model_id,
+    catalog.selected_thinking_id, catalog.selected_mode_id ?? 'standard',
+    funding === null ? inventory.api_key_revision : null,
+    ...(routine ? ['routine-v1'] : []),
+  ]));
+  const digest = await crypto.subtle.digest('SHA-256', scopeBytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled, automatic, automaticDiscovery, claimAutomatic, onTesting, onRecoverGemini, recoveredOutcome, clearRecoveredOutcome }: {
   inventory: Inventory; slot: PMTSlot; catalog: Catalog | undefined; transport: ProviderUiTransport; disabled: boolean;
-  automatic: boolean; claimAutomatic: () => boolean; onTesting: (testing: boolean) => void;
+  automatic: boolean; automaticDiscovery: boolean; claimAutomatic: () => boolean; onTesting: (testing: boolean) => void;
+  onRecoverGemini: () => Promise<void>;
+  recoveredOutcome?: {succeeded: boolean; message: string};
+  clearRecoveredOutcome: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState('');
@@ -418,7 +433,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
     if (!automaticTest) claimAutomatic();
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
-    request.current = controller; setBusy(true); onTesting(true); setSuccess(''); setError('');
+    request.current = controller; setBusy(true); onTesting(true); setSuccess(''); setError(''); clearRecoveredOutcome();
     let phase: 'status' | 'preview' | 'execute' | 'check' = 'status';
     async function checkConnection() {
       const check = await transport.geminiConnectionCheck!(slot, signal);
@@ -435,23 +450,15 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       // A diagnostic belongs to the exact payer and PMT, not just its role.
       // Hash the noncredential configuration before using it as a journal key.
       const funding = modelTestFunding(inventory, slot);
-      const scopeBytes = new TextEncoder().encode(JSON.stringify([
-        setupConnectionId(inventory, slot), funding, catalog.selected_model_id,
-        catalog.selected_thinking_id, catalog.selected_mode_id ?? 'standard',
-        funding === null ? inventory.api_key_revision : null,
-        // The structured routine is a distinct diagnostic from historical
-        // one-shot/text probes; their accounting holds stay intact.
-        ...(!automaticTest && funding === 'google_project' ? ['routine-v1'] : []),
-      ]));
-      const digest = await crypto.subtle.digest('SHA-256', scopeBytes);
-      const diagnosticScope = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      const routine = funding === 'google_project' && (!automaticTest || automaticDiscovery);
+      const diagnosticScope = await diagnosticScopeFor(inventory, slot, catalog, routine);
       signal.throwIfAborted();
       // A prior possible physical send for this configuration is reconciled, never repeated.
       let result;
       try {
-        result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest, !automaticTest);
+        result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest && !routine, !automaticTest);
       } catch (cause) {
-        if (!automaticTest || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
+        if (!automaticTest || routine || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
         phase = 'check';
         await checkConnection();
         return;
@@ -461,9 +468,9 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
         phase = 'preview';
         let preview;
         try {
-          preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope, !automaticTest && funding === 'google_project');
+          preview = await transport.modelTestPreview(slot, signal, inventory.revision, catalog.revision, diagnosticScope, routine);
         } catch (cause) {
-          if (!automaticTest || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
+          if (!automaticTest || routine || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
           phase = 'check';
           await checkConnection();
           return;
@@ -472,14 +479,14 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
           if (!controller.signal.aborted) setError('Saved model settings changed. Reopen the dialog and test the current model.');
           return;
         }
-        if (preview.transport === 'gemini' && preview.routine !== true && (!modelTestCanExecute(preview) || preview.one_shot === true)
+        if (preview.transport === 'gemini' && preview.routine !== true && (routine || !modelTestCanExecute(preview) || preview.one_shot === true)
           && transport.geminiConnectionCheck) {
           phase = 'check';
           await checkConnection();
           return;
         }
-        if (!modelTestCanExecute(preview) || preview.one_shot === true || (automaticTest && preview.transport === 'gemini' && preview.routine === true)) {
-          if (!automaticTest && !controller.signal.aborted) setError(modelTestBlockedMessage(preview));
+        if (!modelTestCanExecute(preview) || preview.one_shot === true || (automaticTest && !routine && preview.transport === 'gemini' && preview.routine === true)) {
+          if ((!automaticTest || routine) && !controller.signal.aborted) setError(modelTestBlockedMessage(preview));
           return;
         }
         signal.throwIfAborted();
@@ -497,12 +504,16 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
         }
       }
       if (!controller.signal.aborted) {
+        if (routine && modelTestRejected(result)) {
+          await onRecoverGemini();
+          return;
+        }
         const next = modelTestOutcome(result);
         if (next.succeeded) setSuccess(recovered ? 'Succeeded (original test)' : 'Succeeded');
         else setError(next.message);
       }
     } catch (cause) {
-      if (!controller.signal.aborted && (!automaticTest || phase === 'execute')) {
+      if (!controller.signal.aborted && (!automaticTest || automaticDiscovery || phase === 'execute')) {
         setError(modelTestRequestFailure(cause) ?? (phase === 'check'
           ? 'Google project access could not be verified.' : phase === 'preview'
           ? 'Model test unavailable for this saved provider. No model request was sent.'
@@ -523,7 +534,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
   const gemini = inventory.connections.some(connection => connection.connection_id === setupConnectionId(inventory, slot)
     && connection.provider === 'gemini');
   const testHelp = gemini
-    ? 'Checks whether the selected model can generate structured responses through SIGMA’s inference pipeline. Uses ordinary project billing and budget controls.'
+    ? 'Checks generation through SIGMA’s inference pipeline. If the selected model is unavailable, SIGMA tries compatible alternatives in the same project using ordinary billing and budget controls.'
     : modelTestFunding(inventory, slot) === 'sponsored'
       ? 'Checks the original test result first. For Sponsored ChatGPT plan access, one short request uses the designated Sponsored account’s ordinary subscription allowance. No API key or billing fallback is used.'
       : modelTestFunding(inventory, slot) === 'personal'
@@ -534,10 +545,10 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       <button type="button" className="text-view-link" data-tooltip={testHelp} disabled={disabled || busy || !catalog
         || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
         onClick={() => void test()}>Test model</button>
-      {success && <p className="settings-hint" role="status">{success}</p>}
+      {(success || recoveredOutcome?.succeeded) && <p className="settings-hint" role="status">{success || recoveredOutcome?.message}</p>}
     </div>
     <div ref={outcome}>
-      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
+      {(error || (recoveredOutcome && !recoveredOutcome.succeeded)) && <ProviderErrorToast message={error || recoveredOutcome!.message} dismiss={() => {setError(''); clearRecoveredOutcome();}}/>}
     </div>
   </div>;
 }
@@ -609,7 +620,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const mounted = useRef(true);
   const automaticAttempt = useRef('');
   const defaultAttempts = useRef(new Set<string>());
-  const pendingModelTest = useRef<{ slot: PMTSlot; revision: string } | null>(null);
+  const pendingModelTest = useRef<{ slot: PMTSlot; revision: string; discover?: boolean } | null>(null);
   const [slot, setSlot] = useState<PMTSlot>(initialSlot);
   const dual = !!inventory.secondary && !!transport.swap;
   const master = inventory.model_selection_enabled !== false && inventory.mode !== 'browse';
@@ -628,6 +639,9 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [methodChosen, setMethodChosen] = useState(!!initial);
   const [methodSwitching, setMethodSwitching] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [recoveringGemini, setRecoveringGemini] = useState(false);
+  const [recoveryOutcome, setRecoveryOutcome] = useState<{slot: PMTSlot; connectionId: string; revision: string; succeeded: boolean; message: string} | null>(null);
+
   const [pendingPro, setPendingPro] = useState<boolean | undefined>();
   const methodSwitch = useRef(false);
   const rememberedEfforts = useRef(new Map<string, string>());
@@ -778,7 +792,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       element?.close();
     };
   }, [transport]);
-  async function applySelection(action: (revision: string, signal: AbortSignal) => Promise<Inventory>, verify = false, publish?: (next: Inventory) => void, afterRead?: () => void) {
+  async function applySelection(action: (revision: string, signal: AbortSignal) => Promise<Inventory>, verify = false, publish?: (next: Inventory) => void, afterRead?: () => void, discover = false) {
     if (!mounted.current || committing.current || !writable) return false;
     committing.current = true; setBusy(true); setError('');
     let deferred: Inventory | undefined;
@@ -786,7 +800,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     try {
       await runMutation(async signal => {
         const next = await action(inventoryRef.current.revision, signal);
-        pendingModelTest.current = verify ? {slot, revision: next.revision} : null;
+        pendingModelTest.current = verify ? {slot, revision: next.revision, discover} : null;
         inventoryRef.current = next;
         deferred = next;
         // Keep the previous complete snapshot visible until the destination
@@ -958,7 +972,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         completed.current = true; attempt.current = null;
         setChanging(false); setPersonal(null); setDiscovery(null); setVerified(''); setChecking(false);
         setReconnectAvailable(false);
-      });
+      }, kind === 'gemini');
     })();
   }, [writable, enabled, busy, authorizing, checking, kind, method, methodReady, changing, personal, personalSupported, allowGemini, discovery, verified, project, transport, slot, stagedModels, stagedModel, stagedThinking]);
   const locked = busy || methodSwitching || unresolved || !currentRevision || stale;
@@ -1135,6 +1149,68 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (committedCatalog) setCatalogs(old => ({ ...old, [slot]: {catalog: committedCatalog!, keyRevision: selectedKeyRevision, selectionRevision: confirmed.revision} }));
     });
   }
+  // Recovery is a single UI mutation while each candidate gets its own
+  // server-authorized diagnostic and receipt. Do not expose intermediate catalogs.
+  async function recoverGemini() {
+    if (!activeCatalog || !savedConnectionId || kind !== 'gemini' || !transport.modelTestPreview
+      || !transport.modelTestExecute || !transport.modelTestStatus) return;
+    const original = activeCatalog;
+    const connectionId = savedConnectionId;
+    let current = original;
+    let snapshot = inventory;
+    let outcome: {succeeded: boolean; message: string} = {succeeded: false, message: 'No compatible Gemini model could generate a response in this project.'};
+    setRecoveringGemini(true);
+    const applied = await applySelection(async (revision, signal) => {
+      if (revision !== snapshot.revision) throw new Error('Selection changed');
+      // Every write is fenced to the current saved selection and preference.
+      async function selectCandidate(model: string, thinking: string) {
+        signal.throwIfAborted();
+        const next = await transport.saveModel(connectionId, current.revision, model, thinking, signal, slot, snapshot.revision,
+          modeForSave(current.models.find(m => m.id === model)!, current.selected_mode_id));
+        const observed = await transport.inventory(signal);
+        if (setupConnectionId(observed, slot) !== connectionId || modelTestFunding(observed, slot) !== 'google_project'
+          || next.connection_id !== connectionId || next.selected_model_id !== model || next.selected_thinking_id !== thinking) throw new Error('Selection changed');
+        current = next; snapshot = observed;
+      }
+      const result = await discoverGeminiModel(original, async (model, thinking) => {
+        await selectCandidate(model.id, thinking);
+        const scope = await diagnosticScopeFor(snapshot, slot, current, true);
+        let result = await transport.modelTestStatus!(slot, signal, snapshot.revision, current.revision, 'google_project', scope);
+        if (result) return result;
+        const preview = await transport.modelTestPreview!(slot, signal, snapshot.revision, current.revision, scope, true);
+        if (!modelTestPreviewMatches(preview, snapshot, slot, current) || preview.transport !== 'gemini' || !preview.routine || !modelTestCanExecute(preview) || preview.one_shot) {
+          // A blocked preview did not dispatch. Stop rather than bypass admission.
+          return {slot, status: 'not_dispatched', http_status: null, physical_receipt_verified: false, execution_available: false};
+        }
+        try { result = await transport.modelTestExecute!(preview, signal, scope); }
+        catch (cause) {
+          signal.throwIfAborted();
+          result = await transport.modelTestStatus!(slot, signal, snapshot.revision, current.revision, 'google_project', scope);
+          if (!result) throw cause;
+        }
+        return result;
+      });
+      if (result) {
+        outcome = modelTestOutcome(result);
+        if (outcome.succeeded) outcome.message = 'Succeeded — ' + (current.models.find(m => m.id === current.selected_model_id)?.label ?? current.selected_model_id) + ' verified.';
+      }
+      // Restore the original preference if all attempts were conclusively
+      // rejected, or admission never sent a candidate request. Unknown
+      // outcomes keep the exact candidate selected for receipt reconciliation.
+      if ((!result || result.status === 'not_dispatched') && current.selected_model_id !== original.selected_model_id
+        && original.selected_model_id && original.selected_thinking_id) {
+        await selectCandidate(original.selected_model_id, original.selected_thinking_id);
+      }
+      return snapshot;
+    }, false, confirmed => {
+      setCatalogs(old => ({...old, [slot]: {catalog: current, keyRevision: selectedKeyRevision, selectionRevision: confirmed.revision}}));
+      setRecoveryOutcome({slot, connectionId, revision: current.revision, ...outcome});
+    });
+    if (mounted.current) {
+      setRecoveringGemini(false);
+      if (!applied) setRecoveryOutcome(null);
+    }
+  }
   // Only the selected, available payer's freshly read catalog can initialize
   // missing preferences. The same CAS/receipt path as an explicit edit applies.
   const defaultPair = activeCatalog ? missingModelDefaults(activeCatalog) : null;
@@ -1207,6 +1283,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     : !enabled ? slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.'
       : inventory.mode === 'browse' ? 'Model access is disabled.' : 'Choose a provider.'
     : authorizing ? kind === 'chatgpt' ? 'Authorizing account sign-in…' : 'Authorizing ' + providerLabels[kind] + ' account…'
+    : recoveringGemini ? 'Finding a working Gemini model…'
     : busy || methodSwitching ? 'Updating model configuration…'
     : changing ? checking ? 'Verifying project access…'
       : busy ? 'Completing ' + providerLabels[kind] + ' connection…'
@@ -1311,7 +1388,10 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         {enabled && methodReady && !changing && !error && !catalogError && activeCatalog && completeConnection && <ProviderModelTestPanel
         key={JSON.stringify(['model-test', slot, selectedKeyRevision, setupConnectionId(inventory, slot), activeCatalog.selected_model_id, activeCatalog.selected_thinking_id, activeCatalog.selected_mode_id ?? 'standard'])}
         inventory={inventory} slot={slot} catalog={activeCatalog} transport={transport}
-        automatic={automaticTestReady} claimAutomatic={claimAutomaticTest} onTesting={setTesting}
+        automatic={automaticTestReady} automaticDiscovery={pendingModelTest.current?.discover === true} claimAutomatic={claimAutomaticTest} onTesting={setTesting}
+        onRecoverGemini={recoverGemini}
+        recoveredOutcome={recoveryOutcome?.slot === slot && recoveryOutcome.connectionId === savedConnectionId && recoveryOutcome.revision === activeCatalog.revision ? recoveryOutcome : undefined}
+        clearRecoveredOutcome={() => setRecoveryOutcome(null)}
         disabled={!writable || switchBlocked || !enabled || !master || !setupConnectionId(inventory, slot)
           || existing?.connection_id !== setupConnectionId(inventory, slot)
           || (!!savedConnectionId && (!activeCatalog || !!catalogError)) || (kind === 'gemini' && !allowGemini)}/>}

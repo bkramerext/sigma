@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from copy import deepcopy
@@ -51,6 +52,7 @@ from sigma.projects import ProjectError
 from sigma.provider_accounting import settlement_cache_tokens
 
 T = TypeVar("T", bound=BaseModel)
+_LOG = logging.getLogger("sigma.lifecycle.vertex")
 
 
 def _unique_response_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -663,7 +665,21 @@ async def _dispatch_vertex_text(
                     model_request_parameters=parameters,
                     instrument=False,
                 )
-    except Exception:
+    except Exception as exc:
+        # The research session deliberately does not expose raw provider
+        # messages. Record safe transport facts for automatic diagnosis.
+        _LOG.warning(
+            "vertex dispatch failed: model=%s effort=%s stream=%s structured=%s "
+            "admission_started=%s admitted=%s http_status=%s exception_class=%s",
+            capability.model,
+            capability.effort,
+            stream,
+            output_object is not None,
+            capture.admission_started,
+            capture.admitted,
+            capture.status,
+            type(exc).__name__,
+        )
         # Only a response captured after the durable claim establishes 429.
         # CancelledError is not caught; settlement runs in the finally below.
         if capture.admitted and capture.status == 429:
@@ -699,6 +715,21 @@ async def _dispatch_vertex_text(
         or response.state != "complete"
         or response.finish_reason != "stop"
     ):
+        _LOG.warning(
+            "vertex response not accepted: model=%s effort=%s stream=%s structured=%s "
+            "http_status=%s receipt_terminal=%s stop=%s model_matches=%s sdk_complete=%s "
+            "sdk_stop=%s",
+            capability.model,
+            capability.effort,
+            stream,
+            output_object is not None,
+            receipt.http_status,
+            receipt.state == "terminal",
+            reason == "STOP",
+            actual_model in capability.response_models,
+            response.state == "complete",
+            response.finish_reason == "stop",
+        )
         raise ProjectError("Vertex response did not complete for the selected model.")
     text = _text(response)
     if not text.strip():

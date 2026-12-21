@@ -755,3 +755,29 @@ test('confirmed routine 404 allows a fresh explicit test without claiming settle
     assert.throws(() => modelTestStatusValue({...rejection, ...patch}, 'primary'));
   }
 });
+
+test('Gemini discovery tries only compatible project candidates and stops at verified generation', async () => {
+  const { geminiRecoveryCandidates, discoverGeminiModel } = await import('../src/provider-ui-contract.ts');
+  const model = (id, cost, efforts = ['low'], availability = 'available') => ({
+    id, label: id, relative_cost: cost, availability, efforts: efforts.map(id => ({id, label: id})),
+  });
+  const catalog = {connection_id: 'project', revision: '1', selected_model_id: 'missing', selected_thinking_id: 'high',
+    models: [model('missing', '$'), model('expensive', '$$$'), model('cheap', '$'), model('middle', '$$', ['low','high']), model('disabled', '$', ['low'], 'unavailable')]};
+  assert.deepEqual(geminiRecoveryCandidates(catalog).map(({model, thinking}) => [model.id, thinking]), [
+    ['cheap','low'], ['middle','high'], ['expensive','low'],
+  ]);
+  const rejected = {slot:'primary', status:'provider_rejected', http_status:404, physical_receipt_verified:false, execution_available:false};
+  const success = {...rejected, status:'model_responded', http_status:200, physical_receipt_verified:true};
+  const unknown = {...rejected, status:'unknown_held', http_status:null};
+  const attempts = [];
+  assert.equal(await discoverGeminiModel(catalog, async (model, thinking) => {
+    attempts.push([model.id, thinking]); return model.id === 'middle' ? success : rejected;
+  }), success);
+  assert.deepEqual(attempts, [['cheap','low'], ['middle','high']]);
+  attempts.length = 0;
+  assert.equal(await discoverGeminiModel(catalog, async model => {attempts.push(model.id); return unknown;}), unknown);
+  assert.deepEqual(attempts, ['cheap']);
+  attempts.length = 0;
+  assert.equal(await discoverGeminiModel(catalog, async model => {attempts.push(model.id); return rejected;}), null);
+  assert.deepEqual(attempts, ['cheap','middle','expensive']);
+});

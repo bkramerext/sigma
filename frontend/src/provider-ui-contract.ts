@@ -135,6 +135,33 @@ function lowestEffort(model: Model): string | null {
 export function compatibleEffort(model: Model, current: string | null): string | null {
   return model.efforts.find(e => e.id === current)?.id ?? lowestEffort(model);
 }
+/** Project catalog metadata is only a candidate list, not proof of generation.
+ * Try the cheapest reviewed compatible alternatives, retaining Thinking where possible. */
+export function geminiRecoveryCandidates(catalog: Catalog): {model: Model; thinking: string}[] {
+  const price = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
+  return eligibleModels(catalog)
+    .filter(model => model.id !== catalog.selected_model_id && modeCompatible(model, catalog.selected_mode_id))
+    .sort((a, b) => Number(b.generation_verified === true) - Number(a.generation_verified === true)
+      || price(a) - price(b) || a.label.localeCompare(b.label))
+    .flatMap(model => {
+      const thinking = compatibleEffort(model, catalog.selected_thinking_id);
+      return thinking ? [{model, thinking}] : [];
+    });
+}
+
+/** Only a definite provider rejection authorizes trying another model.
+ * The caller owns the exact-scope CAS and ordinary diagnostic admission. */
+export async function discoverGeminiModel(
+  catalog: Catalog,
+  probe: (model: Model, thinking: string) => Promise<ModelTestStatus>,
+): Promise<ModelTestStatus | null> {
+  for (const {model, thinking} of geminiRecoveryCandidates(catalog)) {
+    const result = await probe(model, thinking);
+    if (!modelTestRejected(result)) return result;
+  }
+  return null;
+}
+
 /** Fill absent preferences only; never replace an explicit unavailable choice. */
 export function missingModelDefaults(catalog: Catalog): {model: Model; thinking: string} | null {
   if (catalog.selected_model_id && catalog.selected_thinking_id) return null;
