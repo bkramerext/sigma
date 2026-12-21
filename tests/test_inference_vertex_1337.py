@@ -32,6 +32,7 @@ from sigma.inference_vertex import (
     semantic_messages,
 )
 from sigma.projects import ProjectError
+from sigma.provider_vertex_json import VertexDomainJSON
 
 
 class Answer(BaseModel):
@@ -727,10 +728,15 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         async def handle(request):
             body = json.loads(request.content)
             config = body["generationConfig"]
-            native = config.get("responseJsonSchema") or config.get("responseSchema")
-            self.assertEqual(native["required"], ["result"])
-            self.assertEqual(native["properties"]["result"]["type"].lower(), "string")
+            self.assertNotIn("responseJsonSchema", config)
+            self.assertNotIn("responseSchema", config)
             self.assertEqual(config["responseMimeType"], "application/json")
+            self.assertEqual(
+                body["systemInstruction"]["parts"],
+                [{"text": VertexDomainJSON(schema).instructions(None)}],
+            )
+            self.assertEqual(request.content, authority.before_dispatch.await_args.args[0].body)
+            authority.before_dispatch.assert_awaited_once()
             return httpx2.Response(
                 200,
                 headers={"x-request-id": "req-vertex"},

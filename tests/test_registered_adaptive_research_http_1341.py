@@ -228,7 +228,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 identity = routes[binding.attempt_id]
                 self.assertEqual(binding.funding, "sponsored")
                 self.assertEqual(identity.session_id, run_id)
-                self.assertGreaterEqual(identity.cycle, 2)
+                self.assertGreaterEqual(identity.cycle, 1 if scenario == "process_unknown" else 2)
                 self.assertNotIn("previous_response_id", request.content.decode())
                 self.assertNotIn(binding.attempt_id, sends)
                 sends.append(binding.attempt_id)
@@ -376,8 +376,9 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(selected.status_code, 200, selected.text)
                 self.assertEqual(selected.json()["status"], "applied")
+                retired_step = None
                 if scenario == "process_unknown":
-                    self.assertTrue(recovered["admitted_orphan_recovery_blocked"])
+                    self.assertFalse(recovered.get("admitted_orphan_recovery_blocked"))
                     self.assertEqual(recovered["steps"][-1]["status"], "interrupted")
                     self.assertEqual(recovered["steps"][-1]["attempt_status"], "unknown")
                     self.assertEqual(before[-1][2], "intent")
@@ -385,14 +386,13 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(retired_rows[-1][6], "unknown")
                     self.assertEqual(retired_rows[-1][3:6], before[-1][3:6])
                     self.assertEqual(retired_rows[-1][7:], before[-1][7:])
-                    denied = await client.post(control, json={"path": path, "action": "resume"})
-                    self.assertIn(denied.status_code, (400, 409, 503), denied.text)
-                    self.assertEqual(rs._read(path, run_id), recovered)
-                    self.assertEqual(ledger(), (retired, cap, retired_rows))
                     self.assertEqual(sends, [])
-                    return
-                self.assertEqual(retired_rows, before)
-                self.assertEqual(recovered["steps"], saved["steps"])
+                    retired_step = recovered["steps"][-1]
+                    self.assertEqual(retired_step["id"], retired_rows[-1][0])
+                    self.assertNotIn("output", retired_step)
+                else:
+                    self.assertEqual(retired_rows, before)
+                    self.assertEqual(recovered["steps"], saved["steps"])
                 self.assertEqual(recovered["supervisor_reviews"], saved["supervisor_reviews"])
                 budget = replace(original_budget, call_limit=19)
                 denied = await client.post(control, json={"path": path, "action": "resume"})
@@ -413,7 +413,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(final["status"], "ended", final.get("message"))
                 self.assertGreater(len(final["artifacts"]), len(saved["artifacts"]))
                 self.assertEqual(final["artifacts"][: len(saved["artifacts"])], saved["artifacts"])
-                self.assertEqual(final["steps"][: len(saved["steps"])], saved["steps"])
+                self.assertEqual(final["steps"][: len(recovered["steps"])], recovered["steps"])
                 self.assertEqual(
                     final["supervisor_reviews"][: len(saved["supervisor_reviews"])],
                     saved["supervisor_reviews"],
@@ -421,12 +421,30 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 job, final_cap, after = ledger()
                 self.assertEqual(job, ("terminal", cloud_research._PROCESS_EPOCH))
                 self.assertEqual(final_cap, cap)
-                self.assertEqual(after[: len(before)], before)
-                self.assertGreaterEqual(len(sends), 2)
-                self.assertEqual([row[0] for row in after[len(before) :]], sends)
+                self.assertEqual(after[: len(retired_rows)], retired_rows)
+                self.assertGreaterEqual(len(sends), 1 if scenario == "process_unknown" else 2)
+                self.assertEqual([row[0] for row in after[len(retired_rows) :]], sends)
+                self.assertTrue(set(sends).isdisjoint(row[0] for row in retired_rows))
                 self.assertTrue(
-                    all(row[1:3] == ("sponsored", "settled") for row in after[len(before) :])
+                    all(row[1:3] == ("sponsored", "settled") for row in after[len(retired_rows) :])
                 )
+                if scenario == "process_unknown":
+                    assert retired_step is not None
+                    self.assertTrue(
+                        any(
+                            (
+                                routes[attempt].strategy_id,
+                                routes[attempt].role,
+                                routes[attempt].cycle,
+                            )
+                            == (
+                                retired_step["strategy_id"],
+                                retired_step["role"],
+                                retired_step["cycle"],
+                            )
+                            for attempt in sends
+                        )
+                    )
 
     async def _exercise_adaptive_recovery(
         self, scenario, *, process_ready_path: Path | None = None
@@ -572,13 +590,19 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             cycle = context["cycle"]
             slot = (lane, role, cycle)
             self.assertIn(lane, (first.id, peer.id))
-            self.assertNotIn(slot, seen)
+            if not (scenario == "cancel" and resumed and slot == (first.id, "skeptic", 1)):
+                self.assertNotIn(slot, seen)
             if role == "skeptic":
                 self.assertIn((lane, "investigator", cycle), seen)
             seen[slot] = hashlib.sha256(request.content).hexdigest()
             output = investigation(cycle) if role == "investigator" else skeptic(cycle)
             output["next_opportunities"] = []
             output["context_requests"] = []
+            if scenario == "cancel" and resumed:
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = ""
+                return output
             if role == "investigator":
                 output["claim"] = "A finite recurrence boundary has an independent test."
                 output["method"] = "Check the finite recurrence boundary."
@@ -925,10 +949,66 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         skeptic_claim = next(row for row in before if row[0] == review["id"])
                         self.assertEqual(skeptic_claim[1:3], ("google_project", "unknown"))
                         await select(client, sponsored, "gpt-6.1-sol")
-                        denied = await client.post(control, json={"path": path, "action": "resume"})
-                        self.assertIn(denied.status_code, (400, 409, 503), denied.text)
-                        self.assertEqual(liability(), before)
-                        self.assertEqual(len(seen), 2)
+                        if scenario != "cancel":
+                            denied = await client.post(
+                                control, json={"path": path, "action": "resume"}
+                            )
+                            self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                            self.assertEqual(liability(), before)
+                            self.assertEqual(len(seen), 2)
+                            return
+
+                        def cap_snapshot():
+                            with cloud_research._connect() as db:
+                                cap = db.execute(
+                                    "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                                    "FROM provider_job_caps_v1 WHERE job_id=?",
+                                    (run_id,),
+                                ).fetchone()
+                                assert cap is not None
+                                return tuple(cap)
+
+                        original_cap = cap_snapshot()
+                        original_sends = list(sends)
+                        resumed = True
+                        result = await client.post(control, json={"path": path, "action": "resume"})
+                        self.assertEqual(result.status_code, 200, result.text)
+                        task = rs._tasks[run_id]
+                        await asyncio.wait_for(task, timeout=30)
+                        after = liability()
+                        self.assertEqual(cap_snapshot(), original_cap)
+                        self.assertEqual(after[: len(before)], before)
+                        self.assertEqual(sends[: len(original_sends)], original_sends)
+                        new_sends = sends[len(original_sends) :]
+                        self.assertTrue(new_sends)
+                        self.assertEqual(len({attempt for attempt, _, _ in sends}), len(sends))
+                        self.assertEqual(
+                            [row[0] for row in after[len(before) :]],
+                            [attempt for attempt, _, _ in new_sends],
+                        )
+                        self.assertTrue(
+                            all(
+                                row[1:3] == ("sponsored", "settled") for row in after[len(before) :]
+                            )
+                        )
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                        try:
+                            final = rs._read(path, run_id)
+                            self.assertGreater(len(final["artifacts"]), 0)
+                            self.assertEqual(
+                                final["steps"][: len(failed["steps"])], failed["steps"]
+                            )
+                            fresh = next(
+                                step
+                                for step in final["steps"][len(failed["steps"]) :]
+                                if step["role"] == "skeptic"
+                                and step["strategy_id"] == review["strategy_id"]
+                                and step["cycle"] == review["cycle"]
+                                and step["status"] == "completed"
+                            )
+                            self.assertNotEqual(fresh["id"], review["id"])
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
                         return
                     await asyncio.wait_for(restart.wait(), timeout=30)
                     stopped = await client.post(control, json={"path": path, "action": "stop"})

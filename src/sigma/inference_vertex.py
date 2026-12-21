@@ -50,6 +50,7 @@ from sigma.inference_adapter import (
 )
 from sigma.projects import ProjectError
 from sigma.provider_accounting import settlement_cache_tokens
+from sigma.provider_vertex_json import VertexDomainJSON, rejection_category
 
 T = TypeVar("T", bound=BaseModel)
 _LOG = logging.getLogger("sigma.lifecycle.vertex")
@@ -172,7 +173,9 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         claim_id: str,
         structured: bool,
         system_instruction: str | None,
+        raw_contract: VertexDomainJSON | None = None,
     ) -> None:
+        self.raw_contract = raw_contract
         self.binding = binding
         self.lease = lease
         self.authority = authority
@@ -250,6 +253,13 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         normalized = "thinking_level" in thinking
         if normalized:
             thinking["thinkingLevel"] = thinking.pop("thinking_level")
+        if self.raw_contract is not None:
+            # The raw/domain-validated adapter preserves the complete schema
+            # in the already-verified system instruction, not the native
+            # constrained-decoding grammar. Claim the final bytes below.
+            self.raw_contract.normalize_config(config)
+            normalized = True
+        if normalized:
             wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         if normalized or request.url != stable_url:
             headers = dict(request.headers)
@@ -526,7 +536,7 @@ async def dispatch_vertex_raw(
     system_instruction: str | None = None,
     on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> str:
-    """Native structured wire; caller must normalize and validate before acceptance."""
+    """Domain-validated JSON wire; caller must validate the full schema before acceptance."""
     if not isinstance(json_schema, dict) or not json_schema or not schema_name.strip():
         raise ProjectError("Invalid native structured output schema.")
     return await _dispatch_vertex_text(
@@ -534,6 +544,7 @@ async def dispatch_vertex_raw(
         capability=capability,
         messages=messages,
         output_object=OutputObjectDefinition(json_schema=deepcopy(json_schema), name=schema_name),
+        raw_contract=VertexDomainJSON(deepcopy(json_schema)),
         limits=limits,
         authority=authority,
         stream=stream,
@@ -557,6 +568,7 @@ async def _dispatch_vertex_text(
     transport: httpx2.AsyncBaseTransport | None,
     system_instruction: str | None,
     on_observation: Callable[[InferenceObservation], None] | None,
+    raw_contract: VertexDomainJSON | None = None,
 ) -> str:
     """One physical Vertex attempt, settling independent wire usage before validation."""
     thinking = capability.validate(binding, stream, structured=output_object is not None)
@@ -585,6 +597,8 @@ async def _dispatch_vertex_text(
                 request_messages.append(message)
     else:
         request_messages = list(messages)
+    if raw_contract is not None:
+        system_instruction = raw_contract.instructions(system_instruction)
     if system_instruction is not None:
         request_messages.insert(0, ModelRequest(parts=[SystemPromptPart(system_instruction)]))
     deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
@@ -607,6 +621,7 @@ async def _dispatch_vertex_text(
         claim_id,
         output_object is not None,
         system_instruction,
+        raw_contract,
     )
     response: ModelResponse
     try:
@@ -669,16 +684,22 @@ async def _dispatch_vertex_text(
         # The research session deliberately does not expose raw provider
         # messages. Record safe transport facts for automatic diagnosis.
         _LOG.warning(
-            "vertex dispatch failed: model=%s effort=%s stream=%s structured=%s "
-            "admission_started=%s admitted=%s http_status=%s exception_class=%s",
+            "vertex dispatch failed: model=%s effort=%s stream=%s structured=%s schema_mode=%s "
+            "admission_started=%s admitted=%s http_status=%s exception_class=%s rejection_category=%s",
             capability.model,
             capability.effort,
             stream,
             output_object is not None,
+            "domain_json"
+            if raw_contract is not None
+            else "native"
+            if output_object is not None
+            else "text",
             capture.admission_started,
             capture.admitted,
             capture.status,
             type(exc).__name__,
+            rejection_category(capture.body, capture.status),
         )
         # Only a response captured after the durable claim establishes 429.
         # CancelledError is not caught; settlement runs in the finally below.

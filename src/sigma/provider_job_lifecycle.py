@@ -86,9 +86,9 @@ def _retired_research_attempts(
     ).fetchone()
     steps = record.get("steps", [])
     supervisor = record.get("supervisor_reviews", [])
-    for step, destination in (
-        [(step, roles) for step in steps] + [(review, reviews) for review in supervisor]
-    ):
+    for step, destination in [(step, roles) for step in steps] + [
+        (review, reviews) for review in supervisor
+    ]:
         attempt_id = step.get("id")
         observation = step.get("inference_observation")
         if (
@@ -530,9 +530,7 @@ class FundedResearchJobs:
                     raise projects.ProjectError("Research budget is not durably registered.")
                 self._check_budget(db, workspace_id, identity[0])
 
-    def retired_research_attempts(
-        self, path: str, record: dict[str, Any]
-    ) -> tuple[set[str], bool]:
+    def retired_research_attempts(self, path: str, record: dict[str, Any]) -> tuple[set[str], bool]:
         """Read closed attempts and whether older orphaned work remains unaccounted."""
         identity = self._identity(path, record)
         with role_fence(self.browser) as live:

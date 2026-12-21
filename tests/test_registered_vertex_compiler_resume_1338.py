@@ -2004,7 +2004,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         async def adapter(binding, **kwargs):
             async def handler(request):
                 self.assertFalse(
-                    resumed and not role_failure, "Historical Vertex must not be contacted on Resume"
+                    resumed and not role_failure,
+                    "Historical Vertex must not be contacted on Resume",
                 )
                 body = json.loads(request.content)
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
