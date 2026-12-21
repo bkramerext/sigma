@@ -364,9 +364,10 @@ export function modelTestConsentBody(preview: ModelTestPreview) {
 export function modelTestStatusValue(value: unknown, slot: PMTSlot, id?: string, funding: ModelTestFunding = 'google_project'): ModelTestStatus {
   if (funding === 'personal' || funding === 'sponsored') return nativePersonalStatusValue(value, slot, id ?? '', funding);
   if (!modelTestRecord(value) || value.slot !== slot || value.funding !== undefined || value.budget_kind !== undefined
-    || !['dispatch_disabled', 'not_dispatched', 'settled_response_not_verified', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held'].includes(String(value.status))
+    || !['dispatch_disabled', 'not_dispatched', 'settled_response_not_verified', 'receipt_conflict', 'response_not_verified', 'model_responded', 'response_not_accepted', 'incomplete', 'unknown_held', 'provider_rejected'].includes(String(value.status))
     || typeof value.physical_receipt_verified !== 'boolean' || typeof value.execution_available !== 'boolean'
     || (value.http_status !== null && (!Number.isInteger(value.http_status) || Number(value.http_status) < 100 || Number(value.http_status) > 599))
+    || (value.status === 'provider_rejected' && (value.http_status !== 404 || value.physical_receipt_verified || value.execution_available))
     || (value.status === 'model_responded' && (!value.physical_receipt_verified || value.http_status !== 200))) {
     throw new Error('Original model test status unavailable.');
   }
@@ -387,6 +388,13 @@ export function modelTestSettled(status: ModelTestStatus): boolean {
   if (status.status === 'settled_response_not_verified') return !status.physical_receipt_verified;
   return status.physical_receipt_verified === true && status.http_status === 200
     && ['model_responded', 'response_not_accepted', 'incomplete'].includes(status.status);
+}
+
+/** A rejected routine operation can retire the browser journal, not the
+ * server's historical accounting hold. Never classify it as settlement. */
+export function modelTestRejected(status: ModelTestStatus): boolean {
+  return !('budget_kind' in status) && status.status === 'provider_rejected'
+    && status.http_status === 404 && !status.physical_receipt_verified && !status.execution_available;
 }
 
 /** Only original physical receipt evidence can make the entitlement test succeed. */

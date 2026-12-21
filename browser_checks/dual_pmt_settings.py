@@ -282,7 +282,13 @@ def main():
                         )
                         result = {
                             "slot": consent["slot"],
-                            "status": "model_responded" if http == 200 else "unknown_held",
+                            "status": (
+                                "model_responded"
+                                if http == 200
+                                else "provider_rejected"
+                                if test_scenario == "routine_rejected"
+                                else "unknown_held"
+                            ),
                             "http_status": http,
                             "physical_receipt_verified": http == 200,
                             "execution_available": False,
@@ -1077,12 +1083,25 @@ def main():
                 expect(test_model).to_be_enabled()
                 assert len(execute_ids) == count
             assert len(set(execute_ids)) == 2 and one_shot_spent
+            # A known 404 is not an ambiguous lost response. Keep the original
+            # server record but allow a fresh explicitly requested operation.
+            test_scenario = "routine_rejected"
+            test_model.click()
+            expect(toast).to_contain_text("configured Google Cloud project (404)")
+            expect(toast).not_to_contain_text("no new model request")
+            expect(test_model).to_be_enabled()
+            assert len(set(execute_ids)) == 3
+            test_scenario = "routine_success"
+            test_model.click()
+            expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
+            expect(test_model).to_be_enabled()
+            assert len(set(execute_ids)) == 4
             # Reconcile a lost execution response automatically; no second send.
             test_scenario = "routine_lost_success"
             test_model.click()
             expect(dialog.get_by_text("Succeeded", exact=True)).to_be_visible()
             expect(test_model).to_be_enabled()
-            assert len(set(execute_ids)) == 3
+            assert len(set(execute_ids)) == 5
             expect(toast).to_have_count(0)
             assert not fixture.errors and not escaped
             close_dialog()

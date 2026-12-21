@@ -20,7 +20,7 @@ export type ProviderUiTransport = {
   geminiConnectionCheck?: (slot: PMTSlot, signal: AbortSignal) => Promise<GeminiConnectionCheck>;
   modelTestPreview?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, diagnosticScope: string, routine?: boolean) => Promise<ModelTestPreview>;
   modelTestExecute?: (preview: ModelTestPreview, signal: AbortSignal, diagnosticScope: string) => Promise<ModelTestStatus>;
-  modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, funding: ModelTestFunding | null, diagnosticScope: string, automatic?: boolean) => Promise<ModelTestStatus | null>;
+  modelTestStatus?: (slot: PMTSlot, signal: AbortSignal, selectionRevision: string, preferenceRevision: string, funding: ModelTestFunding | null, diagnosticScope: string, automatic?: boolean, freshRejected?: boolean) => Promise<ModelTestStatus | null>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   apiKeyStatus?: (signal: AbortSignal) => Promise<ApiKeyStatus>;
   configureApiKey?: (key: string | null, revision: string, keyRevision: string, signal: AbortSignal) => Promise<ApiKeyStatus>;
@@ -449,7 +449,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       // A prior possible physical send for this configuration is reconciled, never repeated.
       let result;
       try {
-        result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest);
+        result = await transport.modelTestStatus(slot, signal, inventory.revision, catalog.revision, funding, diagnosticScope, automaticTest, !automaticTest);
       } catch (cause) {
         if (!automaticTest || funding !== 'google_project' || !transport.geminiConnectionCheck || signal.aborted) throw cause;
         phase = 'check';

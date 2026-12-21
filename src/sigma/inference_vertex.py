@@ -240,16 +240,21 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             or body.get("tools")
         ):
             raise ProjectError("Vertex SDK wire policy changed.")
-        # Normalize only the known nested SDK spelling to documented REST JSON.
-        # The transformed bytes, not the original SDK bytes, are admitted/sent.
-        if "thinking_level" in thinking:
+        # Ordinary reviewed Gemini generation uses the documented stable v1
+        # endpoint, even when the SDK defaults to the beta API. Validate the
+        # original endpoint above before normalizing only the version segment.
+        # Keep the exact project, location, model, method and query unchanged.
+        stable_url = request.url.copy_with(path="/v1" + suffix)
+        normalized = "thinking_level" in thinking
+        if normalized:
             thinking["thinkingLevel"] = thinking.pop("thinking_level")
             wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        if normalized or request.url != stable_url:
             headers = dict(request.headers)
             headers.pop("content-length", None)
             request = httpx2.Request(
                 request.method,
-                request.url,
+                stable_url,
                 headers=headers,
                 content=wire,
                 extensions=request.extensions,

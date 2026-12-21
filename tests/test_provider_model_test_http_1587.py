@@ -299,7 +299,13 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             on_observation=observations.append,
         )
         self.assertEqual(answer.answer, "OK")
-        self.assertEqual(len(sends), 1)
+        self.assertEqual(
+            sends,
+            [
+                "/v1/projects/fixture-project/locations/global/publishers/google/models/"
+                "gemini-3.6-flash:generateContent"
+            ],
+        )
         self.assertEqual(authority.before_dispatch.await_count, 1)
         self.assertEqual(authority.finish.await_count, 1)
         self.assertEqual(len(observations), 1)

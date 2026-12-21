@@ -2,7 +2,7 @@ import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, preferredMode, modelTestPreviewValue, geminiConnectionCheckValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
+import { geminiDisconnectBody, parseProjectDiscovery, explicitProviderKinds, preferredMode, modelTestPreviewValue, geminiConnectionCheckValue, modelTestStatusValue, modelTestConsentBody, modelTestCanExecute, modelTestSettled, modelTestRejected, ONE_SHOT_USED_MESSAGE, type ModelTestPreview, type ModelTestFunding, type Inventory, type Catalog, type Connection, type PMTSlot, type ApiKeyStatus, personalAuthorizationMessage } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 class PersonalAuthorizationError extends Error {}
@@ -330,7 +330,7 @@ return {
       return journal.bindPreview(modelTestPreviewValue(value, slot, id), scoped, diagnosticScope);
     });
   },
-  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope, automatic = false) {
+  async modelTestStatus(slot, signal, selectionRevision, preferenceRevision, currentFunding, diagnosticScope, automatic = false, freshRejected = false) {
     return fence.run(signal, async scoped => {
       for (const { saved, storageScope } of journal.diagnosticsForStatus(slot, diagnosticScope, selectionRevision, preferenceRevision, currentFunding)) {
         // Legacy journals predate the funding discriminator and could only be Gemini.
@@ -359,6 +359,13 @@ return {
           if (matches) return result;
           continue;
         }
+        if (saved.routine && modelTestRejected(result)) {
+          // The server retains the original liability. Retire only this
+          // client record; another explicit click is a separate operation.
+          journal.finishDiagnostic(slot, saved.id, storageScope);
+          if (matches && !freshRejected) return result;
+          continue;
+        }
         if (!matches) {
           if (!automatic && storageScope === undefined) continue;
           throw new ModelTestRequestError('previous_selection');
@@ -378,7 +385,7 @@ return {
       scoped.throwIfAborted();
       // A received, verified terminal result is settled, not an unresolved
       // attempt. Another explicit Test model click must test present access.
-      if (modelTestSettled(result)) journal.finishDiagnostic(preview.slot, preview.operation_id, diagnosticScope);
+      if (modelTestSettled(result) || (preview.transport === 'gemini' && preview.routine && modelTestRejected(result))) journal.finishDiagnostic(preview.slot, preview.operation_id, diagnosticScope);
       return result;
     });
   },

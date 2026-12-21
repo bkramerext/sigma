@@ -1015,7 +1015,11 @@ def _original_status(db, tables, row, operation, marker, *, job_terminal=False):
         or calls[0]["status"] != ("reserved" if attempt["state"] == "intent" else "unknown")
     ):
         raise unavailable
-    return {**result, "status": "unknown_held", "http_status": http}
+    # A known provider rejection is distinct from an ambiguous transport
+    # loss. Preserve the original unknown ledger hold, but a fresh explicit
+    # diagnostic may be requested after the rejected operation.
+    status = "provider_rejected" if routine and http == 404 else "unknown_held"
+    return {**result, "status": status, "http_status": http}
 
 
 def _operation(

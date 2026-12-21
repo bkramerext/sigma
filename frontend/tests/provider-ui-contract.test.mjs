@@ -369,7 +369,7 @@ test('setup checks distinct slot preferences on one connection without inventing
   assert.equal(c.cutoffWarning, true);
 });
 
-import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody, modelTestOutcome, modelTestSettled, modelTestBlockedMessage } from '../src/provider-ui-contract.ts';
+import { modelTestPreviewValue, modelTestPreviewMatches, modelTestStatusValue, modelTestCanExecute, modelTestConsentBody, modelTestOutcome, modelTestSettled, modelTestRejected, modelTestBlockedMessage } from '../src/provider-ui-contract.ts';
 test('model test preview binds to original UUID, exact saved slot and PMT; status cannot invent success', () => {
   const id = 'a0000000-0000-4000-8000-000000000001';
   const preview = {operation_id: id, slot: 'secondary', model: 'gemini-3.6-flash', effort: 'high', mode: 'standard', transport: 'gemini', funding: 'google_project', region: 'global', selection_revision: '1', preference_revision: 'p1', budget_commitment: 'a'.repeat(64), scope_commitment: 'b'.repeat(64), maximum_reviewed_liability_usd: '1.576704', maximum_test_liability_usd: '0.01', total_token_bound: 1049088, output_token_bound: 512, execution_available: false, status: 'cost_bound_unavailable'};
@@ -739,5 +739,19 @@ test('routine Gemini diagnostic accepts the server-reviewed ordinary envelope, n
   assert.equal('maximum_reviewed_liability_usd' in body, false);
   for (const patch of [{one_shot:true}, {routine: undefined}, {maximum_test_liability_usd:'1.58'}]) {
     assert.throws(() => modelTestPreviewValue({...preview, ...patch}, 'primary', id));
+  }
+});
+
+test('confirmed routine 404 allows a fresh explicit test without claiming settlement', () => {
+  const rejection = {slot: 'primary', status: 'provider_rejected', http_status: 404,
+    physical_receipt_verified: false, execution_available: false};
+  const status = modelTestStatusValue(rejection, 'primary');
+  assert.equal(modelTestRejected(status), true);
+  assert.equal(modelTestSettled(status), false);
+  assert.equal(modelTestOutcome(status).succeeded, false);
+  assert.doesNotMatch(modelTestOutcome(status).message, /no new model request/);
+  assert.equal(modelTestRejected({...status, status: 'unknown_held'}), false);
+  for (const patch of [{http_status: 200}, {physical_receipt_verified: true}, {execution_available: true}]) {
+    assert.throws(() => modelTestStatusValue({...rejection, ...patch}, 'primary'));
   }
 });
