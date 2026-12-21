@@ -466,6 +466,12 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["steps"], [])
 
     async def test_actual_scheduler_switches_and_commits_saved_roles(self):
+        await self._exercise_scheduler_roles(invalid_vertex=False)
+
+    async def test_vertex_terminal_invalid_domain_response_reports_exact_phase(self):
+        await self._exercise_scheduler_roles(invalid_vertex=True)
+
+    async def _exercise_scheduler_roles(self, *, invalid_vertex: bool):
         path, session_id = await self._start_fixture()
         routes = []
         authorities = []
@@ -556,7 +562,17 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                             {
                                 "content": {
                                     "role": "model",
-                                    "parts": [{"text": json.dumps(skeptic(1))}],
+                                    "parts": [
+                                        {
+                                            "text": json.dumps(
+                                                {
+                                                    "response": "fixture-private-response-not-for-logs"
+                                                }
+                                                if invalid_vertex
+                                                else skeptic(1)
+                                            )
+                                        }
+                                    ],
                                 },
                                 "finishReason": "STOP",
                             }
@@ -580,8 +596,34 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             patch.object(rs, "auth_context", side_effect=ProjectError("Old provider unavailable")),
             patch.object(rs, "configuration", side_effect=ProjectError("Old model unavailable")),
         ):
-            await scheduler.run_admitted_portfolio(path, session_id, resolve)
+            if invalid_vertex:
+                with self.assertLogs("sigma.lifecycle.research", level="WARNING") as captured:
+                    await scheduler.run_admitted_portfolio(path, session_id, resolve)
+                summary = "\n".join(captured.output)
+                self.assertIn("research role not accepted", summary)
+                self.assertIn("phase=domain_validation", summary)
+                self.assertIn("http_status=200", summary)
+                self.assertIn("receipt_state=terminal", summary)
+                self.assertIn("missing", summary)
+                self.assertNotIn("fixture-private-response-not-for-logs", summary)
+            else:
+                await scheduler.run_admitted_portfolio(path, session_id, resolve)
         finished = rs._read(path, session_id)
+        if invalid_vertex:
+            self.assertEqual(finished["status"], "paused")
+            self.assertEqual(len(finished["artifacts"]), 0)
+            self.assertEqual(len(physical), 2)
+            failed = finished["steps"][-1]
+            self.assertEqual(failed["role"], "skeptic")
+            self.assertEqual(failed["failure_kind"], "admitted_attempt_not_accepted")
+            self.assertEqual(failed["failure_stage"], "domain_validation")
+            self.assertIn("HTTP 200", failed["reason"])
+            self.assertIn("Schema validation:", failed["reason"])
+            self.assertNotIn("fixture-private-response-not-for-logs", failed["reason"])
+            self.assertNotIn("output", failed)
+            self.assertEqual(failed["inference_observation"]["receipt_state"], "terminal")
+            authorities[-1].finish.assert_awaited_once()
+            return
         self.assertEqual(len(finished["artifacts"]), 2, finished.get("message"))
         self.assertEqual(
             [step["role"] for step in finished["steps"]],

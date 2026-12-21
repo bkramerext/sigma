@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
@@ -35,6 +36,7 @@ from sigma.inference_adapter import (
 from sigma.projects import ProjectError, inspect_project, project_write_lock
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_pmt import pmt_for_binding
+from sigma.research_attempt_diagnostics import RoleAttemptDiagnostics
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
 
 
 TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
+_LOG = logging.getLogger("sigma.lifecycle.research")
 
 
 @dataclass(frozen=True)
@@ -1800,6 +1803,7 @@ async def _admitted_role_with_capacity(
             rs._save(path, record)
 
     observations: list[InferenceObservation] = []
+    diagnostics = RoleAttemptDiagnostics()
     try:
         result = await ingress.dispatch_saved_role(
             path,
@@ -1812,8 +1816,34 @@ async def _admitted_role_with_capacity(
                 ),
             ),
             on_observation=observations.append,
+            diagnostics=diagnostics,
         )
     except (Exception, asyncio.CancelledError) as exc:
+        # Only the exact original observation may describe HTTP/receipt facts.
+        receipt = (
+            observations[0].receipt
+            if len(observations) == 1 and observations[0].binding == binding
+            else None
+        )
+        http_status = receipt.http_status if receipt is not None else None
+        receipt_state = receipt.state if receipt is not None else None
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        failure_summary = diagnostics.summary(http_status, receipt_state)
+        if not cancelled:
+            _LOG.warning(
+                "research role not accepted: session_id=%s attempt_id=%s role=%s model=%s "
+                "effort=%s phase=%s http_status=%s receipt_state=%s exception_class=%s schema_issues=%s",
+                session_id,
+                identity.attempt_id,
+                role,
+                binding.model,
+                binding.effort,
+                diagnostics.phase,
+                http_status,
+                receipt_state,
+                type(exc).__name__,
+                ",".join(diagnostics.validation_issues) or "none",
+            )
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
@@ -1834,6 +1864,8 @@ async def _admitted_role_with_capacity(
                         failure_kind="admitted_attempt_not_accepted",
                         token_usage_status="unavailable",
                     )
+                    if not cancelled:
+                        saved.update(failure_stage=diagnostics.phase, reason=failure_summary)
                     if isinstance(exc, IncompleteInference):
                         saved["incomplete_reason"] = "max_output_tokens"
                     rs._record_guidance_interruption(record, saved, "interrupted")

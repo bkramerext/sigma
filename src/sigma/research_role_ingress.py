@@ -34,6 +34,7 @@ from sigma.inference_adapter import (
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError, inspect_project
+from sigma.research_attempt_diagnostics import RoleAttemptDiagnostics
 
 VERSION = 1
 
@@ -118,6 +119,7 @@ class _RoleAuthority:
     wire_evidence: list[dict[str, Any]]
     prepared: optimization.AdmittedInput
     peer_lineage: dict[str, Any] | None = None
+    diagnostics: RoleAttemptDiagnostics | None = None
 
     def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
         source = json.loads(self.semantic["input"])
@@ -133,6 +135,8 @@ class _RoleAuthority:
                 raise ProjectError("Research input contains credential material; nothing was sent.")
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        if self.diagnostics is not None:
+            self.diagnostics.phase = "credential_resolution"
         lease = await self.inner.resolve(binding)
         self._check(lease)
         return lease
@@ -140,6 +144,8 @@ class _RoleAuthority:
     async def before_dispatch(
         self, wire: WireAdmission, lease: CredentialLease, claim_id: str
     ) -> None:
+        if self.diagnostics is not None:
+            self.diagnostics.phase = "admission"
         self._check(lease, wire.body)
         projection = admitted_evidence.observe_wire(
             wire.body,
@@ -151,11 +157,17 @@ class _RoleAuthority:
         )
         await self.inner.before_dispatch(wire, lease, claim_id)
         self.wire_evidence.append(projection)
+        if self.diagnostics is not None:
+            self.diagnostics.phase = "provider_dispatch"
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
     ) -> None:
+        if self.diagnostics is not None:
+            self.diagnostics.phase = "settlement"
         await self.inner.finish(binding, receipt, claim_id)
+        if self.diagnostics is not None:
+            self.diagnostics.phase = "provider_response"
 
 
 def _usage_status(
@@ -242,6 +254,7 @@ async def dispatch_saved_role(
     route: ResearchRoleRoute,
     *,
     on_observation: Callable[[InferenceObservation], None] | None = None,
+    diagnostics: RoleAttemptDiagnostics | None = None,
 ) -> ResearchRoleResult:
     """Dispatch a newly prepared saved step exactly through its trusted authority.
 
@@ -250,6 +263,7 @@ async def dispatch_saved_role(
     must never be accepted as a completed role.
     The scheduler remains responsible for persisting validated domain output.
     """
+    diagnostics = diagnostics if diagnostics is not None else RoleAttemptDiagnostics()
     binding = route.binding
     record, step = _saved_step(path, binding, role)
     semantic = _semantic_request(record, role, context)
@@ -272,6 +286,7 @@ async def dispatch_saved_role(
         max_response_bytes=min(rs.MAX_RESEARCH_RESPONSE_BYTES, route.limits.max_response_bytes),
     )
     config = frozen_optimization_config(record)
+    diagnostics.phase = "context_optimization"
     prepared_input = await optimization.prepare(semantic["input"], config, binding.model)
     remaining = rs._call_timeout_seconds(record)
     if remaining <= 0:
@@ -297,7 +312,10 @@ async def dispatch_saved_role(
             record, step["strategy_id"], record.get("artifacts", [])
         )
         lineage = {key: row for key, row in snapshot.items() if current.get(key) == row}
-    authority = _RoleAuthority(route.authority, semantic, wire_evidence, prepared_input, lineage)
+    diagnostics.phase = "provider_preparation"
+    authority = _RoleAuthority(
+        route.authority, semantic, wire_evidence, prepared_input, lineage, diagnostics
+    )
     transcript_digest = None
     try:
         if binding.family == "vertex":
@@ -367,6 +385,7 @@ async def dispatch_saved_role(
             "Research provider returned invalid output; no role was accepted."
         ) from None
 
+    diagnostics.phase = "receipt_validation"
     # Settlement has already occurred. Missing/foreign/ambiguous observation
     # cannot be represented as accepted output or zero cost.
     if (
@@ -378,6 +397,7 @@ async def dispatch_saved_role(
     observation = observations[0]
     if len(wire_evidence) != 1 or wire_evidence[0]["wire_sha256"] != observation.request_sha256:
         raise ProjectError("Research accepted wire evidence is unavailable.")
+    diagnostics.phase = "checkpoint_validation"
     latest, current_step = _saved_step(path, binding, role)
     if (
         current_step != step
@@ -385,16 +405,24 @@ async def dispatch_saved_role(
         or frozen_optimization_config(latest) != config
     ):
         raise ProjectError("Research semantic checkpoint changed during dispatch.")
+    diagnostics.phase = "json_decode"
     try:
         data = json.loads(text)
     except ValueError:
         raise ProjectError("Research provider response was not valid JSON.") from None
     if not isinstance(data, dict):
         raise ProjectError("Research provider JSON must be an object.")
-    output = rs._validate_role_domain_response(
-        record, role, context, data, rs._role_schema_model(role, context)
-    )
+    diagnostics.phase = "domain_validation"
+    try:
+        output = rs._validate_role_domain_response(
+            record, role, context, data, rs._role_schema_model(role, context)
+        )
+    except Exception as exc:
+        diagnostics.domain_failure(exc, semantic["text"]["format"]["schema"])
+        raise
+    diagnostics.phase = "guidance_validation"
     rs._validate_guidance_acknowledgments(context.get("human_guidance", []), output)
+    diagnostics.phase = "complete"
     usage = observation.receipt.usage
     return ResearchRoleResult(
         output=output,
