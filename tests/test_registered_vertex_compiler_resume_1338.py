@@ -1541,7 +1541,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             event_kinds = [event["kind"] for event in saved["events"]]
                             self.assertIn("call.recovery_paused", event_kinds)
                             self.assertNotIn("research.context_blocked", event_kinds)
-                            self.assertIn("Provider attempt was not accepted", saved["message"])
+                            self.assertIn("The provider did not return a usable response", saved["message"])
                             await self._assert_original_interrupted_attempt(
                                 client, endpoint, run_id, path, saved, row, read
                             )

@@ -17,7 +17,7 @@ from sigma import (
     projects,
     research_role_ingress,
 )
-from sigma.inference_adapter import InferenceBinding, UNKNOWN_USAGE
+from sigma.inference_adapter import UNKNOWN_USAGE, InferenceBinding
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_admission import (
     _binding_json,

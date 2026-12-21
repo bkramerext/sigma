@@ -1332,7 +1332,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stopped["status"], "stopped")
                 with self.assertRaises(asyncio.CancelledError):
                     await worker
-                with self.assertRaisesRegex(ProjectError, "earlier provider request has an unknown"):
+                with self.assertRaisesRegex(
+                    ProjectError, "earlier provider request has an unknown"
+                ):
                     await scheduler.run_admitted_portfolio(path, session_id, resolve)
             finally:
                 if not worker.done():
