@@ -288,7 +288,11 @@ def main():
                             "execution_available": False,
                         }
                         original_results[operation_id] = result
-                        if test_scenario in ("lost_success", "one_shot_lost", "routine_lost_success"):
+                        if test_scenario in (
+                            "lost_success",
+                            "one_shot_lost",
+                            "routine_lost_success",
+                        ):
                             route.abort()
                         else:
                             route.fulfill(json=result)

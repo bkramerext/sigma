@@ -8,6 +8,7 @@ import time
 import unittest
 from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -28,11 +29,16 @@ from sigma import (
     login_sessions,
     openai_connection,
 )
-from sigma.inference_adapter import CredentialLease, InferenceBinding, dispatch_openai
+from sigma.inference_adapter import (
+    AttemptAuthority,
+    CredentialLease,
+    InferenceBinding,
+    dispatch_openai,
+)
 from sigma.inference_vertex import dispatch_vertex
 from sigma.projects import ProjectError
-from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_inventory import reviewed_vertex_capability
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_model_test import (
     ROUTINE_LIMITS,
     ROUTINE_PROMPT,
@@ -288,7 +294,7 @@ class SavedModelTestHTTP(unittest.IsolatedAsyncioTestCase):
             messages=[ModelRequest(parts=[UserPromptPart(ROUTINE_PROMPT)])],
             schema=DiagnosticResponse,
             limits=ROUTINE_LIMITS,
-            authority=authority,
+            authority=cast(AttemptAuthority, authority),
             transport=httpx2.MockTransport(upstream),
             on_observation=observations.append,
         )
