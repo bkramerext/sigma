@@ -479,7 +479,7 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
           if (!controller.signal.aborted) setError('Saved model settings changed. Reopen the dialog and test the current model.');
           return;
         }
-        if (preview.transport === 'gemini' && preview.routine !== true && (routine || !modelTestCanExecute(preview) || preview.one_shot === true)
+        if (preview.transport === 'gemini' && preview.routine !== true && (!modelTestCanExecute(preview) || preview.one_shot === true)
           && transport.geminiConnectionCheck) {
           phase = 'check';
           await checkConnection();

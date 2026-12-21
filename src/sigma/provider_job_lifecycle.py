@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, closing
@@ -16,8 +17,17 @@ from sigma import (
     projects,
     research_role_ingress,
 )
+from sigma.inference_adapter import InferenceBinding, UNKNOWN_USAGE
 from sigma.provider_accounting import covers_requested_cost
-from sigma.provider_admission import _freeze_input_cap, _read_frozen_input_policy, _units
+from sigma.provider_admission import (
+    _binding_json,
+    _digest,
+    _freeze_input_cap,
+    _read_frozen_input_policy,
+    _receipt_digest,
+    _receipt_from_row,
+    _units,
+)
 from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import (
@@ -48,6 +58,99 @@ def require_cumulative_input_limit(expected: int | None, requested: object) -> N
         or requested != expected
     ):
         raise projects.ProjectError("Registered research input cap changed.")
+
+
+def _confirmed_vertex_rejections(
+    db: sqlite3.Connection,
+    workspace_id: str,
+    owner: str,
+    project_id: str,
+    session_id: str,
+    record: dict[str, Any],
+) -> set[str]:
+    """Identify closed role requests with durable, uncontradicted HTTP 404 evidence.
+
+    The original unknown usage liability remains fully reserved; this proof is
+    for continuing the role protocol with a new attempt, not settling the old one.
+    """
+    result = set()
+    for step in record.get("steps", []):
+        observation = step.get("inference_observation")
+        attempt_id = step.get("id")
+        if (
+            step.get("status") != "interrupted"
+            or step.get("failure_kind") != "admitted_attempt_not_accepted"
+            or step.get("role") not in ("investigator", "skeptic")
+            or step.get("attempt_id") != attempt_id
+            or not isinstance(attempt_id, str)
+            or not isinstance(observation, dict)
+            or observation.get("attempt_id") != attempt_id
+            or observation.get("receipt_state") != "unknown"
+            or observation.get("provider") != "vertex"
+            or observation.get("funding") != "google_project"
+        ):
+            continue
+        row = db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=? AND workspace_id=? "
+            "AND job_id=? AND operation_id=?",
+            (attempt_id, workspace_id, session_id, session_id),
+        ).fetchone()
+        snapshot = db.execute(
+            "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 "
+            "WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        receipts = db.execute(
+            "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
+        ).fetchall()
+        call = db.execute(
+            "SELECT status,token_reservation FROM calls WHERE call_id=? AND workspace_id=? "
+            "AND session_id=?",
+            (attempt_id, workspace_id, session_id),
+        ).fetchone()
+        if (
+            row is None
+            or snapshot is None
+            or not snapshot["session_generation"]
+            or len(receipts) != 1
+            or call is None
+            or row["conflict"]
+            or row["state"] != "unknown"
+            or row["family"] != "vertex"
+            or row["funding"] != "google_project"
+            or row["kind"] != "gemini"
+            or row["claim_id"] != observation.get("claim_id")
+            or row["wire_sha"] != observation.get("request_sha256")
+            or row["wire_bytes"] != observation.get("request_bytes")
+            or row["model"] != observation.get("model")
+            or row["effort"] != observation.get("reasoning_effort")
+            or row["charged_units"] is not None
+            or row["receipt_digest"] is not None
+            or row["token_hold"] != row["input_bound"] + row["output_bound"]
+            or tuple(call) != ("unknown", row["token_hold"])
+        ):
+            continue
+        try:
+            binding = InferenceBinding(**json.loads(snapshot["binding_json"]))
+            receipt = _receipt_from_row(receipts[0])
+        except (TypeError, ValueError, projects.ProjectError):
+            continue
+        if (
+            _binding_json(binding) != snapshot["binding_json"]
+            or _digest(binding) != row["binding_digest"]
+            or (binding.owner, binding.project, binding.operation_id, binding.attempt_id)
+            != (owner, project_id, session_id, attempt_id)
+            or (binding.family, binding.kind, binding.funding, binding.model, binding.effort)
+            != (row["family"], row["kind"], row["funding"], row["model"], row["effort"])
+            or binding.connection_id != observation.get("connection_id")
+            or receipt.state != "unknown"
+            or receipt.http_status != 404
+            or receipt.usage != UNKNOWN_USAGE
+            or _receipt_digest(receipt) != receipts[0]["digest"]
+        ):
+            continue
+        result.add(attempt_id)
+    return result
 
 
 class FundedResearchJobs:
@@ -326,6 +429,22 @@ class FundedResearchJobs:
                 if self._check_job(db, identity, self.browser.owner, workspace_id) is None:
                     raise projects.ProjectError("Research budget is not durably registered.")
                 self._check_budget(db, workspace_id, identity[0])
+
+    def confirmed_vertex_rejections(self, path: str, record: dict[str, Any]) -> set[str]:
+        identity = self._identity(path, record)
+        with role_fence(self.browser) as live:
+            workspace_id = locked_job_quota(
+                live, self.browser.owner, self.funding
+            ).workspace.workspace_id
+            with cloud_research._transaction() as db:
+                self._schema(db)
+                if self._check_job(db, identity, self.browser.owner, workspace_id) is None:
+                    return set()
+                _admission_schema(db)
+                self._check_budget(db, workspace_id, identity[0])
+                return _confirmed_vertex_rejections(
+                    db, workspace_id, self.browser.owner, identity[1], identity[0], record
+                )
 
     def _identity(self, path: str, record: dict[str, Any]) -> tuple[str, str, str, str]:
         return self._identity_for(self.browser, path, record)
@@ -669,6 +788,9 @@ def recover_registered_orphan_job(
                     )
                 }
                 unknown -= curation & proven_curation
+            unknown -= _confirmed_vertex_rejections(
+                db, workspace.workspace_id, browser.owner, project_id, run_id, record
+            )
             if job["status"] != "interrupted":
                 db.execute(
                     "UPDATE jobs SET status='interrupted',updated_at=? "

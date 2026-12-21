@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import unittest
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -18,9 +19,18 @@ from sigma import research_role_ingress as ingress
 from sigma import research_role_scheduler as scheduler
 from sigma import research_sessions as rs
 from sigma.context_optimization import OptimizationConfig
-from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, dispatch_openai
+from sigma.inference_adapter import (
+    UNKNOWN_USAGE,
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    Limits,
+    dispatch_openai,
+)
 from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError
+from sigma.provider_admission import _binding_json, _digest, _receipt_digest, _schema
+from sigma.provider_job_lifecycle import _confirmed_vertex_rejections
 
 
 class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
@@ -380,7 +390,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         # Use a saved checkpoint representing an uncertain physical attempt.
         record["steps"].append({"id": str(uuid4()), "status": "interrupted"})
         rs._save(path, record)
-        with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
+        with self.assertRaisesRegex(ProjectError, "earlier provider request has an unknown"):
             await scheduler.prepare_admitted_resume(path, session_id)
         self.assertEqual(rs._read(path, session_id)["status"], "stopped")
 
@@ -592,7 +602,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(step["status"], "completed")
         self.assertIsNone(finished["estimated_cost_usd"])
-        with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
+        with self.assertRaisesRegex(ProjectError, "earlier provider request has an unknown"):
             await scheduler.run_admitted_portfolio(path, session_id, resolve)
         self.assertEqual(len(physical), 4)
 
@@ -1322,7 +1332,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stopped["status"], "stopped")
                 with self.assertRaises(asyncio.CancelledError):
                     await worker
-                with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
+                with self.assertRaisesRegex(ProjectError, "earlier provider request has an unknown"):
                     await scheduler.run_admitted_portfolio(path, session_id, resolve)
             finally:
                 if not worker.done():
@@ -1441,6 +1451,139 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["artifacts"], [])
         self.assertEqual(record["steps"][0]["status"], "incomplete")
         self.assertNotIn("output", record["steps"][0])
+
+
+class GeminiResearchResumeTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        _schema(self.db)
+        self.db.execute(
+            "CREATE TABLE calls(call_id TEXT,workspace_id TEXT,session_id TEXT,"
+            "status TEXT,token_reservation INTEGER)"
+        )
+        self.binding = InferenceBinding(
+            owner="owner",
+            project="project",
+            operation_id="session",
+            attempt_id="attempt",
+            connection_id="connection",
+            family="vertex",
+            kind="gemini",
+            funding="google_project",
+            inference_principal="principal",
+            billing_project="cloud-project",
+            location="global",
+            authorization_generation="credential",
+            model="gemini-3.6-flash",
+            effort="low",
+        )
+        self.db.execute(
+            "INSERT INTO provider_attempts_v1 "
+            "(attempt_id,workspace_id,job_id,operation_id,binding_digest,claim_id,"
+            "family,kind,funding,model,effort,wire_sha,wire_bytes,input_bound,"
+            "output_bound,held_units,token_hold,state) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "attempt",
+                "workspace",
+                "session",
+                "session",
+                _digest(self.binding),
+                "claim",
+                "vertex",
+                "gemini",
+                "google_project",
+                self.binding.model,
+                self.binding.effort,
+                "wire",
+                100,
+                1000,
+                100,
+                100,
+                1100,
+                "unknown",
+            ),
+        )
+        self.db.execute(
+            "INSERT INTO provider_binding_evidence_v1 VALUES (?,?,?)",
+            ("attempt", _binding_json(self.binding), "generation"),
+        )
+        self.db.execute(
+            "INSERT INTO calls VALUES (?,?,?,?,?)",
+            ("attempt", "workspace", "session", "unknown", 1100),
+        )
+        self.step = {
+            "id": "attempt",
+            "attempt_id": "attempt",
+            "strategy_id": "strategy",
+            "role": "investigator",
+            "cycle": 1,
+            "status": "interrupted",
+            "failure_kind": "admitted_attempt_not_accepted",
+            "inference_observation": {
+                "attempt_id": "attempt",
+                "provider": "vertex",
+                "funding": "google_project",
+                "connection_id": "connection",
+                "claim_id": "claim",
+                "request_sha256": "wire",
+                "request_bytes": 100,
+                "model": self.binding.model,
+                "reasoning_effort": self.binding.effort,
+                "receipt_state": "unknown",
+            },
+        }
+        self.record = {
+            "steps": [self.step],
+            "strategy_runs": [
+                {"strategy_id": "strategy", "cycle": 1, "pending_investigation": None}
+            ],
+            "calls_used": 1,
+        }
+
+    def receipt(self, status):
+        receipt = AttemptReceipt("unknown", UNKNOWN_USAGE, status)
+        self.db.execute(
+            "INSERT INTO provider_receipt_evidence_v1 "
+            "(attempt_id,digest,state,http_status,invalid) VALUES (?,?,?,?,?)",
+            ("attempt", _receipt_digest(receipt), "unknown", status, 0),
+        )
+
+    def proof(self):
+        return _confirmed_vertex_rejections(
+            self.db, "workspace", "owner", "project", "session", self.record
+        )
+
+    def test_confirmed_rejection_reopens_role_and_preserves_hold(self):
+        self.receipt(404)
+        confirmed = self.proof()
+        self.assertEqual(confirmed, {"attempt"})
+        self.assertFalse(scheduler._unresolved_roles(self.record, confirmed))
+        scheduler._restore_rejected_role_frontier(self.record, confirmed)
+        self.assertEqual(self.record["strategy_runs"][0]["cycle"], 0)
+        self.assertEqual(self.record["calls_used"], 1)
+        self.assertEqual(self.record["steps"], [self.step])
+        self.assertEqual(
+            tuple(
+                self.db.execute(
+                    "SELECT state,token_hold,held_units FROM provider_attempts_v1"
+                ).fetchone()
+            ),
+            ("unknown", 1100, 100),
+        )
+
+    def test_ambiguous_or_conflicting_evidence_never_authorizes_resume(self):
+        self.receipt(None)
+        self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
+        self.receipt(404)
+        self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
+
+    def test_wrong_claim_never_authorizes_resume(self):
+        self.receipt(404)
+        self.step["inference_observation"]["claim_id"] = "other"
+        self.assertTrue(scheduler._unresolved_roles(self.record, self.proof()))
 
 
 if __name__ == "__main__":

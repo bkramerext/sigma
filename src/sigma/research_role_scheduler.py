@@ -234,11 +234,63 @@ def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
     return any(review.get("status") == "running" for review in record.get("supervisor_reviews", []))
 
 
+def _rejected_role_ids(
+    record: dict[str, Any], path: str, lifecycle: FundedLifecycle | None
+) -> set[str]:
+    from sigma.provider_job_lifecycle import FundedResearchJobs
+
+    if not isinstance(lifecycle, FundedResearchJobs) or not any(
+        step.get("status") != "completed" for step in record["steps"]
+    ):
+        return set()
+    return lifecycle.confirmed_vertex_rejections(path, record)
+
+
+def _unresolved_roles(record: dict[str, Any], confirmed: set[str]) -> bool:
+    return any(
+        step.get("status") != "completed" and step.get("id") not in confirmed
+        for step in record["steps"]
+    )
+
+
+def _restore_rejected_role_frontier(record: dict[str, Any], confirmed: set[str]) -> None:
+    """Return only the unaccepted role slot to the frontier; keep attempt history.
+
+    The Investigator advances the lane's cycle when it starts, so a rejected
+    Investigator must restore that counter. A rejected Skeptic retains the
+    accepted Investigator and its pending evidence unchanged.
+    """
+    for step in record["steps"]:
+        if step.get("id") not in confirmed:
+            continue
+        strategy_id, role, cycle = step["strategy_id"], step["role"], step["cycle"]
+        if rs._accepted_role_slot(record, strategy_id, role, cycle):
+            continue
+        branch = _branch(record, strategy_id)
+        if role == "investigator":
+            if (
+                branch["cycle"] not in (cycle - 1, cycle)
+                or branch.get("pending_investigation") is not None
+                or branch.get("pending_skeptic") is not None
+            ):
+                raise ProjectError("Saved research cannot safely resume the unfinished step.")
+            branch["cycle"] = cycle - 1
+        elif (
+            branch["cycle"] != cycle
+            or branch.get("pending_investigation") is None
+            or branch.get("pending_skeptic") is not None
+        ):
+            raise ProjectError("Saved research cannot safely resume the unfinished step.")
+
+
 def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # Unsupported auxiliary/provider paths must not silently spend using a
     # historical connection. Preserve frozen policies; fail before any I/O.
     if record.get("admitted_orphan_recovery_blocked"):
-        raise ProjectError("Research restart requires explicit attempt reconciliation.")
+        raise ProjectError(
+            "Research is paused because an earlier provider request has an unknown "
+            "outcome. Saved findings are intact."
+        )
     settings = record.get("session_settings") or {}
     compiler = record.get("reference_compilation") or {}
     attention = record.get("obligation_attention") or {}
@@ -384,9 +436,12 @@ async def run_admitted_portfolio(
             if (
                 record["status"] not in {"queued", "running"}
                 or _unreconciled_supervisor(record)
-                or any(step.get("status") != "completed" for step in record["steps"])
+                or _unresolved_roles(record, _rejected_role_ids(record, path, lifecycle))
             ):
-                raise ProjectError("Research restart requires explicit attempt reconciliation.")
+                raise ProjectError(
+                    "Research is paused because an earlier provider request has an unknown "
+                    "outcome. Saved findings are intact."
+                )
             rs._tasks[session_id] = task
         await rs._worker(session_id, path)
     finally:
@@ -417,9 +472,12 @@ async def _launch_owned_worker(
         if (
             record["status"] != "queued"
             or _unreconciled_supervisor(record)
-            or any(step.get("status") != "completed" for step in record["steps"])
+            or _unresolved_roles(record, _rejected_role_ids(record, path, lifecycle))
         ):
-            raise ProjectError("Research restart requires explicit attempt reconciliation.")
+            raise ProjectError(
+                "Research is paused because an earlier provider request has an unknown "
+                "outcome. Saved findings are intact."
+            )
         from sigma.provider_job_lifecycle import (
             FundedResearchJobs,
             require_cumulative_input_limit,
@@ -906,10 +964,12 @@ async def prepare_admitted_resume(
             task = rs._tasks.get(session_id)
             if task is not None and not task.done():
                 raise ProjectError("Research worker is still releasing resources.")
-            if _unreconciled_supervisor(record) or any(
-                step.get("status") != "completed" for step in record["steps"]
-            ):
-                raise ProjectError("Research restart requires explicit attempt reconciliation.")
+            confirmed = _rejected_role_ids(record, path, lifecycle)
+            if _unreconciled_supervisor(record) or _unresolved_roles(record, confirmed):
+                raise ProjectError(
+                    "Research is paused because an earlier provider request has an unknown "
+                    "outcome. Saved findings are intact."
+                )
             if record["calls_used"] >= record["call_limit"]:
                 raise ProjectError("No remaining research call budget.")
             if not any(
@@ -947,11 +1007,12 @@ async def prepare_admitted_resume(
                     or not any(branch["status"] == "queued" for branch in record["strategy_runs"])
                     or rs._call_timeout_seconds(record) <= 0
                 ):
-                    raise ProjectError("Queued research requires explicit attempt reconciliation.")
+                    raise ProjectError("Saved research is not ready to resume safely.")
                 if presence_changed:
                     rs._save(path, record)
                     project_collaboration.advance_checkpoint_revision(path)
                 return rs._public(record)
+            _restore_rejected_role_frontier(record, confirmed)
             # Preserve the original remaining active-time window; do not grant
             # more time or calls automatically. Missing pause time fails closed.
             now = datetime.now(UTC)
@@ -1775,7 +1836,7 @@ async def _admitted_role_with_capacity(
                             status="paused",
                             current_action="Paused · provider attempt",
                             reason=(
-                                "Provider attempt was not accepted; explicit recovery is required."
+                                "The provider did not return a usable response. Saved findings are intact."
                             ),
                         )
                     _finish_step(record)
