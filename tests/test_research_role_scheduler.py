@@ -613,6 +613,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         await self._exercise_supervisor_checkpoint(modern=True)
 
     def test_admitted_history_requires_exact_terminal_wire_and_dependency_identity(self):
+        from sigma.provider_vertex_json import VertexDomainJSON
         from sigma.research_adaptive_iteration_records import (
             _committed_pairs,
             _retrieval_dependencies,
@@ -639,7 +640,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             semantic = {
                 "instructions": "Fixture role",
                 "input": json.dumps({"context_retrieval_results": rows}),
-                "text": {"format": {"name": f"research_{role}"}},
+                "text": {"format": {"name": f"research_{role}", "schema": {"type": "object"}}},
             }
             family = "openai" if index == 0 else "vertex"
             payload = (
@@ -647,7 +648,16 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 if index == 0
                 else {
                     "contents": [{"role": "user", "parts": [{"text": semantic["input"]}]}],
-                    "systemInstruction": {"parts": [{"text": semantic["instructions"]}]},
+                    "systemInstruction": {
+                        "parts": [
+                            {
+                                "text": VertexDomainJSON(
+                                    semantic["text"]["format"]["schema"]
+                                ).instructions(semantic["instructions"])
+                            }
+                        ]
+                    },
+                    "generationConfig": {"responseMimeType": "application/json"},
                 }
             )
             evidence = observe_wire(json.dumps(payload).encode(), family, semantic, identifier)
