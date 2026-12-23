@@ -1643,7 +1643,9 @@ async def admitted_supervisor_call(
         _trace(
             path, session_id, "supervisor_finished", attempt_id=identity.attempt_id,
             role="supervisor", cycle=cycle, family=binding.family, model=binding.model,
-            status="completed" if result is not None and not cancelled else "failed",
+            status="completed"
+            if review is not None and review.get("status") == "completed"
+            else "failed",
         )
         if cancelled:
             raise asyncio.CancelledError
