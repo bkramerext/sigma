@@ -51,6 +51,7 @@ def _schema_fields(node: Any) -> set[str]:
 class RoleAttemptDiagnostics:
     phase: Phase = "preparation"
     validation_issues: tuple[str, ...] = ()
+    adapter_failure: Literal["deadline", "provider_rejected", "connection_failed", "response_not_accepted"] | None = None
     on_phase: Callable[[Phase], None] | None = field(default=None, repr=False)
 
     def mark(self, phase: Phase) -> None:
@@ -98,6 +99,8 @@ class RoleAttemptDiagnostics:
             details.append(f"Provider receipt: {receipt_state}.")
         else:
             details.append("Provider receipt not established.")
+        if self.adapter_failure is not None:
+            details.append(f"Provider adapter failure category: {self.adapter_failure}.")
         if self.validation_issues:
             details.append("Schema validation: " + "; ".join(self.validation_issues) + ".")
         return " ".join(details)
