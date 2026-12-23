@@ -457,10 +457,17 @@ async def ensure_admitted_compilation(
                     rs._save(path, record)
         assert intent is not None
         _trace(
-            path, session_id, "compiler_intent_ready", attempt_id=intent.attempt_id,
-            role="reference_compiler", status=(
-                "interrupted" if closed_attempt else "completed"
-                if replay_observation is not None else "pending"
+            path,
+            session_id,
+            "compiler_intent_ready",
+            attempt_id=intent.attempt_id,
+            role="reference_compiler",
+            status=(
+                "interrupted"
+                if closed_attempt
+                else "completed"
+                if replay_observation is not None
+                else "pending"
             ),
         )
         if replay_observation is not None:
@@ -527,8 +534,13 @@ async def ensure_admitted_compilation(
             ):
                 raise ProjectError("Reference compilation route identity changed.")
             _trace(
-                path, session_id, "compiler_route_ready", attempt_id=intent.attempt_id,
-                role="reference_compiler", family=binding.family, model=binding.model,
+                path,
+                session_id,
+                "compiler_route_ready",
+                attempt_id=intent.attempt_id,
+                role="reference_compiler",
+                family=binding.family,
+                model=binding.model,
             )
             output = await dispatch_auxiliary(
                 selected,
@@ -541,8 +553,13 @@ async def ensure_admitted_compilation(
                 on_observation=observations.append,
             )
             _trace(
-                path, session_id, "compiler_dispatch_returned", attempt_id=intent.attempt_id,
-                role="reference_compiler", family=binding.family, model=binding.model,
+                path,
+                session_id,
+                "compiler_dispatch_returned",
+                attempt_id=intent.attempt_id,
+                role="reference_compiler",
+                family=binding.family,
+                model=binding.model,
             )
     except asyncio.CancelledError as exc:
         dispatch_error = exc
@@ -576,12 +593,18 @@ async def ensure_admitted_compilation(
             failure = "response_not_accepted"
 
     _trace(
-        path, session_id, "compiler_receipt_checked", attempt_id=intent.attempt_id,
-        role="reference_compiler", family=binding.family if binding else None,
+        path,
+        session_id,
+        "compiler_receipt_checked",
+        attempt_id=intent.attempt_id,
+        role="reference_compiler",
+        family=binding.family if binding else None,
         model=binding.model if binding else None,
         receipt_state=event.receipt.state if event else None,
-        http_status=http_status, status="settled" if proved else "unknown",
-        failure=failure, error=dispatch_error,
+        http_status=http_status,
+        status="settled" if proved else "unknown",
+        failure=failure,
+        error=dispatch_error,
     )
     if failure is None:
         if not proved:
@@ -652,10 +675,16 @@ async def ensure_admitted_compilation(
             if accepted and on_verified is not None:
                 on_verified(_result_digest(stage))
     _trace(
-        path, session_id, "compiler_final", attempt_id=intent.attempt_id,
-        role="reference_compiler", family=binding.family if binding else None,
-        model=binding.model if binding else None, receipt_state=event.receipt.state if event else None,
-        http_status=http_status, status="completed" if accepted else "interrupted",
+        path,
+        session_id,
+        "compiler_final",
+        attempt_id=intent.attempt_id,
+        role="reference_compiler",
+        family=binding.family if binding else None,
+        model=binding.model if binding else None,
+        receipt_state=event.receipt.state if event else None,
+        http_status=http_status,
+        status="completed" if accepted else "interrupted",
         failure=failure,
     )
     if cancelled:

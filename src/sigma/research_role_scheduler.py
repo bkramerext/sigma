@@ -750,7 +750,9 @@ async def control_admitted_session(
             raise ProjectError(blocker)
     try:
         await prepare_admitted_resume(
-            path, session_id, browser_presence_required=browser_presence_required,
+            path,
+            session_id,
+            browser_presence_required=browser_presence_required,
             lifecycle=lifecycle,
         )
         result = await _launch_owned_worker(path, session_id, resolver, lifecycle)
@@ -1527,9 +1529,16 @@ async def admitted_supervisor_call(
             cancelled = True
         except Exception as exc:  # noqa: BLE001 — optional review cannot fail accepted research
             _trace(
-                path, session_id, "supervisor_failed", attempt_id=identity.attempt_id,
-                role="supervisor", cycle=cycle, family=binding.family, model=binding.model,
-                error=exc, status="failed",
+                path,
+                session_id,
+                "supervisor_failed",
+                attempt_id=identity.attempt_id,
+                role="supervisor",
+                cycle=cycle,
+                family=binding.family,
+                model=binding.model,
+                error=exc,
+                status="failed",
             )
             rs.logging.getLogger("sigma.lifecycle").warning(
                 "session.admitted_supervisor_failed session_id=%s error_type=%s",
@@ -1641,8 +1650,14 @@ async def admitted_supervisor_call(
                     )
                     rs._save(path, record)
         _trace(
-            path, session_id, "supervisor_finished", attempt_id=identity.attempt_id,
-            role="supervisor", cycle=cycle, family=binding.family, model=binding.model,
+            path,
+            session_id,
+            "supervisor_finished",
+            attempt_id=identity.attempt_id,
+            role="supervisor",
+            cycle=cycle,
+            family=binding.family,
+            model=binding.model,
             status="completed"
             if review is not None and review.get("status") == "completed"
             else "failed",
@@ -1725,17 +1740,39 @@ async def _admitted_role_with_capacity(
                 path, record["project_id"], session_id, strategy_id, role, cycle, str(uuid4())
             )
     # Resolve fresh provider/model and explicit limits for each physical role.
-    _trace(path, session_id, "role_route_requested", attempt_id=identity.attempt_id,
-           role=role, cycle=cycle)
+    _trace(
+        path,
+        session_id,
+        "role_route_requested",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+    )
     try:
         route = await execution.resolver(identity)
     except Exception as exc:
-        _trace(path, session_id, "role_route_failed", attempt_id=identity.attempt_id,
-               role=role, cycle=cycle, error=exc, status="rejected")
+        _trace(
+            path,
+            session_id,
+            "role_route_failed",
+            attempt_id=identity.attempt_id,
+            role=role,
+            cycle=cycle,
+            error=exc,
+            status="rejected",
+        )
         raise
     binding = route.binding
-    _trace(path, session_id, "role_route_ready", attempt_id=identity.attempt_id,
-           role=role, cycle=cycle, family=binding.family, model=binding.model)
+    _trace(
+        path,
+        session_id,
+        "role_route_ready",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+        family=binding.family,
+        model=binding.model,
+    )
     if (
         binding.project != identity.project_id
         or binding.operation_id != session_id
@@ -1854,14 +1891,28 @@ async def _admitted_role_with_capacity(
             rs._event(record, "call.started", record["message"], role)
             rs._save(path, record)
 
-    _trace(path, session_id, "role_reserved", attempt_id=identity.attempt_id,
-           role=role, cycle=cycle, family=binding.family, model=binding.model,
-           status="running")
+    _trace(
+        path,
+        session_id,
+        "role_reserved",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+        family=binding.family,
+        model=binding.model,
+        status="running",
+    )
     observations: list[InferenceObservation] = []
     diagnostics = RoleAttemptDiagnostics(
         on_phase=lambda phase: _trace(
-            path, session_id, "role_phase", attempt_id=identity.attempt_id,
-            role=role, cycle=cycle, family=binding.family, model=binding.model,
+            path,
+            session_id,
+            "role_phase",
+            attempt_id=identity.attempt_id,
+            role=role,
+            cycle=cycle,
+            family=binding.family,
+            model=binding.model,
             phase=phase,
         ),
     )
@@ -1892,10 +1943,20 @@ async def _admitted_role_with_capacity(
         cancelled = isinstance(exc, asyncio.CancelledError)
         failure_summary = diagnostics.summary(http_status, receipt_state)
         _trace(
-            path, session_id, "role_failed", attempt_id=identity.attempt_id,
-            role=role, cycle=cycle, phase=diagnostics.phase, family=binding.family,
-            model=binding.model, receipt_state=receipt_state, http_status=http_status,
-            failure=diagnostics.adapter_failure, error=exc, status="cancelled" if cancelled else "interrupted",
+            path,
+            session_id,
+            "role_failed",
+            attempt_id=identity.attempt_id,
+            role=role,
+            cycle=cycle,
+            phase=diagnostics.phase,
+            family=binding.family,
+            model=binding.model,
+            receipt_state=receipt_state,
+            http_status=http_status,
+            failure=diagnostics.adapter_failure,
+            error=exc,
+            status="cancelled" if cancelled else "interrupted",
         )
         if not cancelled:
             _LOG.warning(
@@ -2022,9 +2083,16 @@ async def _admitted_role_with_capacity(
             rs._event(record, "call.completed", f"{role.title()} output saved.", role)
             rs._save(path, record)
     _trace(
-        path, session_id, "role_completed", attempt_id=identity.attempt_id,
-        role=role, cycle=cycle, family=binding.family, model=binding.model,
+        path,
+        session_id,
+        "role_completed",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+        family=binding.family,
+        model=binding.model,
         receipt_state=result.observation.receipt.state,
-        http_status=result.observation.receipt.http_status, status="completed",
+        http_status=result.observation.receipt.http_status,
+        status="completed",
     )
     return True

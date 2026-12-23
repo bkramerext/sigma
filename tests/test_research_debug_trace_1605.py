@@ -1,4 +1,5 @@
 """Offline tests for temporary research trace; no inference."""
+
 import os
 import unittest
 from unittest.mock import patch
@@ -14,10 +15,18 @@ class ResearchDebugTraceTests(unittest.TestCase):
             patch.object(research_debug_trace.project_diagnostics, "append") as append,
         ):
             research_debug_trace.emit(
-                "/private/path", "session-123", "role_failed",
-                attempt_id="attempt-456", role="investigator", cycle=1,
-                phase="json_decode", family="vertex", model="gemini-3.8-flash",
-                http_status=400, receipt_state="terminal", status="interrupted",
+                "/private/path",
+                "session-123",
+                "role_failed",
+                attempt_id="attempt-456",
+                role="investigator",
+                cycle=1,
+                phase="json_decode",
+                family="vertex",
+                model="gemini-3.8-flash",
+                http_status=400,
+                receipt_state="terminal",
+                status="interrupted",
                 error=ValueError("Bearer secret-password"),
             )
         row = append.call_args.kwargs
@@ -36,9 +45,16 @@ class ResearchDebugTraceTests(unittest.TestCase):
             patch.object(research_debug_trace.project_diagnostics, "append") as append,
         ):
             research_debug_trace.emit(
-                "path", "session", "route_failed", role="role SECRET",
-                phase="phase SECRET", family="bearer SECRET", status="charged",
-                failure="token SECRET", http_status=999, error=RuntimeError("SECRET"),
+                "path",
+                "session",
+                "route_failed",
+                role="role SECRET",
+                phase="phase SECRET",
+                family="bearer SECRET",
+                status="charged",
+                failure="token SECRET",
+                http_status=999,
+                error=RuntimeError("SECRET"),
             )
         row = append.call_args.kwargs
         self.assertIsNone(row["http_status"])
@@ -56,7 +72,8 @@ class ResearchDebugTraceTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"SIGMA_RESEARCH_TRACE": "1"}),
             patch.object(
-                research_debug_trace.project_diagnostics, "append",
+                research_debug_trace.project_diagnostics,
+                "append",
                 side_effect=OSError("disk failed"),
             ),
         ):

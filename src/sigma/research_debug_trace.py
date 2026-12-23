@@ -3,13 +3,13 @@
 Enabled by default ONLY in this temporary branch; SIGMA_RESEARCH_TRACE=0
 disables it. Delete this module and instrumentation after the field incident.
 """
+
 from __future__ import annotations
 
 import hashlib
 import logging
 import os
 import re
-from typing import Any
 
 from sigma import project_diagnostics
 
@@ -17,20 +17,47 @@ _LOG = logging.getLogger("sigma.lifecycle.research.trace")
 _ROLES = frozenset({"investigator", "skeptic", "supervisor", "reference_compiler"})
 _FAMILIES = frozenset({"vertex", "openai"})
 _RECEIPTS = frozenset({"terminal", "unknown", "not_dispatched"})
-_STATES = frozenset({
-    "queued", "running", "paused", "stopped", "ended", "completed", "failed",
-    "interrupted", "cancelled", "accepted", "rejected", "unknown", "settled",
-    "not_accepted", "invalid_guidance", "response_not_accepted",
-    "provider_rate_limited", "provider_rejected", "settlement_unknown",
-    "deadline", "pending", "no_send", "skipped", "connection_failed",
-})
+_STATES = frozenset(
+    {
+        "queued",
+        "running",
+        "paused",
+        "stopped",
+        "ended",
+        "completed",
+        "failed",
+        "interrupted",
+        "cancelled",
+        "accepted",
+        "rejected",
+        "unknown",
+        "settled",
+        "not_accepted",
+        "invalid_guidance",
+        "response_not_accepted",
+        "provider_rate_limited",
+        "provider_rejected",
+        "settlement_unknown",
+        "deadline",
+        "pending",
+        "no_send",
+        "skipped",
+        "stop",
+        "resume",
+        "pause",
+        "connection_failed",
+    }
+)
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 def enabled() -> bool:
     return os.environ.get("SIGMA_RESEARCH_TRACE", "1").lower() not in {
-        "0", "false", "off", "no",
+        "0",
+        "false",
+        "off",
+        "no",
     }
 
 
@@ -80,11 +107,17 @@ def emit(
     http = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
     try:
         project_diagnostics.append(
-            path, stage="research_trace", code=code, message="; ".join(parts),
-            session_id=session_id, correlation_id=attempt_id, http_status=http,
+            path,
+            stage="research_trace",
+            code=code,
+            message="; ".join(parts),
+            session_id=session_id,
+            correlation_id=attempt_id,
+            http_status=http,
         )
     except Exception as exc:  # noqa: BLE001 - trace must never change research
         _LOG.warning(
             "research.trace_write_failed event=%s error_class=%s",
-            code, type(exc).__name__,
+            code,
+            type(exc).__name__,
         )
