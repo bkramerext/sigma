@@ -1500,6 +1500,17 @@ async def admitted_supervisor_call(
                 rs._save(path, record)
                 timeout = rs._call_timeout_seconds(record)
 
+        _trace(
+            path,
+            session_id,
+            "supervisor_reserved",
+            attempt_id=identity.attempt_id,
+            role="supervisor",
+            cycle=cycle,
+            family=binding.family,
+            model=binding.model,
+            status="running",
+        )
         observations: list[InferenceObservation] = []
         result: chat.AdmittedSupervisorResult | None = None
         cancelled = False

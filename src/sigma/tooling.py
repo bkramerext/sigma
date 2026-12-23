@@ -158,6 +158,7 @@ def run_tooling(command: str) -> int:
             [*python, "python", "tests/reference_source_readiness.py"],
             [*python, "python", "tests/research_batch.py"],
             [*python, "python", "tests/session_log.py"],
+            [*python, "python", "tests/test_research_debug_trace_1605.py"],
             [*python, "python", "tests/epistemic_continuity.py"],
             [*python, "python", "tests/provider_replay.py"],
             [*python, "python", "tests/provider_replay_recovery.py"],
