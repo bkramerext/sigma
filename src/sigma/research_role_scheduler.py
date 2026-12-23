@@ -1895,7 +1895,7 @@ async def _admitted_role_with_capacity(
             path, session_id, "role_failed", attempt_id=identity.attempt_id,
             role=role, cycle=cycle, phase=diagnostics.phase, family=binding.family,
             model=binding.model, receipt_state=receipt_state, http_status=http_status,
-            error=exc, status="cancelled" if cancelled else "interrupted",
+            failure=diagnostics.adapter_failure, error=exc, status="cancelled" if cancelled else "interrupted",
         )
         if not cancelled:
             _LOG.warning(
