@@ -30,9 +30,16 @@ class VertexDomainJSON:
         )
 
     def normalize_config(self, config: dict[str, Any]) -> None:
-        """Called only after the SDK's native JSON wire policy has been verified."""
-        config.pop("responseJsonSchema", None)
-        config.pop("responseSchema", None)
+        """Upgrade an SDK text request to JSON MIME without a native grammar.
+
+        Never hand the domain schema to the SDK: its native schema translator
+        can reject or duplicate the contract before the transport sees it.
+        """
+        if config.get("responseMimeType") not in (None, "text/plain") or (
+            {"responseJsonSchema", "responseSchema"} & config.keys()
+        ):
+            raise ValueError("Expected a Vertex text request without a native grammar.")
+        config["responseMimeType"] = "application/json"
 
     def matches_wire(self, payload: Mapping[str, Any], text: str, instructions: str) -> bool:
         """Verify the actual admitted request against the provider-neutral contract."""

@@ -139,6 +139,8 @@ class _RoleAuthority:
             self.diagnostics.phase = "credential_resolution"
         lease = await self.inner.resolve(binding)
         self._check(lease)
+        if self.diagnostics is not None:
+            self.diagnostics.phase = "provider_preparation"
         return lease
 
     async def before_dispatch(
@@ -259,8 +261,8 @@ async def dispatch_saved_role(
     """Dispatch a newly prepared saved step exactly through its trusted authority.
 
     Never consult a historical connection or change the saved checkpoint.
-    Use the native provider schema and terminal observation; partial output
-    must never be accepted as a completed role.
+    Use the full domain schema and terminal observation; partial output must
+    never be accepted as a completed role.
     The scheduler remains responsible for persisting validated domain output.
     """
     diagnostics = diagnostics if diagnostics is not None else RoleAttemptDiagnostics()

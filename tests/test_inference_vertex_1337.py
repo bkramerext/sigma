@@ -5,7 +5,7 @@ import json
 import unittest
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import httpx2
@@ -14,6 +14,7 @@ from pydantic_ai import ModelRequest
 from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import SystemPromptPart
 
+from sigma import inference_vertex
 from sigma.inference_adapter import (
     CredentialLease,
     IncompleteInference,
@@ -752,17 +753,23 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        raw = await dispatch_vertex_raw(
-            BINDING,
-            capability=CAPABILITY,
-            messages=semantic_messages(HISTORY),
-            json_schema=schema,
-            schema_name="Answer",
-            limits=LIMITS,
-            authority=authority,
-            transport=httpx2.MockTransport(handle),
-            on_observation=observe,
-        )
+        with patch.object(
+            inference_vertex, "model_request", wraps=inference_vertex.model_request
+        ) as sdk_request:
+            raw = await dispatch_vertex_raw(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                json_schema=schema,
+                schema_name="Answer",
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx2.MockTransport(handle),
+                on_observation=observe,
+            )
+        parameters = sdk_request.await_args.kwargs["model_request_parameters"]
+        self.assertIsNone(parameters.output_object)
+        self.assertNotEqual(parameters.output_mode, "native")
         with self.assertRaises(ValidationError):
             Answer.model_validate_json(raw)
         normalized = Answer.model_validate({"result": str(json.loads(raw)["result"])})
@@ -772,6 +779,75 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             observed[0].request_sha256, authority.before_dispatch.await_args.args[0].body_sha256
         )
         self.assertIsNone(observed[0].response_bytes)
+
+    async def test_domain_json_large_schema_uses_one_copy_and_selected_thinking(self):
+        binding = replace(BINDING, model="gemini-3.8-flash", effort="medium")
+        capability = replace(
+            CAPABILITY,
+            model=binding.model,
+            effort=binding.effort,
+            thinking_level="MEDIUM",
+            response_models=(binding.model,),
+        )
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(binding, {"access_token": "synthetic"})
+        marker = "contract description " * 300
+        schema = {
+            "type": "object",
+            "properties": {"result": {"type": "string", "description": marker}},
+            "required": ["result"],
+            "additionalProperties": False,
+        }
+        # The final request fits, but two copies of the schema description
+        # alone would exceed this guard before the old adapter could strip one.
+        limits = replace(LIMITS, max_request_bytes=10_000)
+        self.assertGreater(2 * len(marker), limits.max_request_bytes)
+
+        async def handle(request):
+            body = json.loads(request.content)
+            config = body["generationConfig"]
+            self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "MEDIUM")
+            self.assertEqual(config["responseMimeType"], "application/json")
+            self.assertEqual(config["maxOutputTokens"], limits.output_tokens)
+            self.assertNotIn("responseSchema", config)
+            self.assertNotIn("responseJsonSchema", config)
+            self.assertEqual(request.content.count(marker.encode()), 1)
+            self.assertLessEqual(len(request.content), limits.max_request_bytes)
+            self.assertEqual(request.content, authority.before_dispatch.await_args.args[0].body)
+            return httpx2.Response(
+                200,
+                json={
+                    "responseId": "domain-json-receipt",
+                    "modelVersion": binding.model,
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": '{"result":"ok"}'}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 1800,
+                        "candidatesTokenCount": 10,
+                        "thoughtsTokenCount": 20,
+                        "totalTokenCount": 1830,
+                    },
+                },
+            )
+
+        result = await dispatch_vertex_raw(
+            binding,
+            capability=capability,
+            messages=[ModelRequest.user_text_prompt("Research question")],
+            json_schema=schema,
+            schema_name="research_fixture",
+            limits=limits,
+            authority=authority,
+            transport=httpx2.MockTransport(handle),
+        )
+        self.assertEqual(Answer.model_validate_json(result).result, "ok")
+        authority.before_dispatch.assert_awaited_once()
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "terminal")
 
     async def test_vertex_denied_claim_has_no_observation(self):
         authority = AsyncMock()

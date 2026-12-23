@@ -275,6 +275,36 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             denied.resolve.assert_awaited_once()
             denied.before_dispatch.assert_not_awaited()
             denied.finish.assert_not_awaited()
+            # An SDK preparation failure after a valid lease is not an
+            # account-sign-in failure or an admitted physical attempt.
+            preparing = replace(second, attempt_id=str(uuid4()))
+            preparing_authority = AsyncMock()
+            preparing_authority.resolve.return_value = CredentialLease(
+                preparing, {"access_token": "fixture-vertex-preparation-token"}
+            )
+            preparing_step = add_step(preparing, "skeptic", review_context)
+            diagnostics = ingress.RoleAttemptDiagnostics()
+            with (
+                patch(
+                    "sigma.inference_vertex.model_request",
+                    side_effect=ProjectError("Synthetic SDK preparation failure"),
+                ),
+                self.assertRaises(ProjectError),
+            ):
+                await ingress.dispatch_saved_role(
+                    view.path,
+                    "skeptic",
+                    review_context,
+                    ingress.ResearchRoleRoute(
+                        preparing, preparing_authority, limits, vertex_capability=capability
+                    ),
+                    diagnostics=diagnostics,
+                )
+            self.assertEqual(diagnostics.phase, "provider_preparation")
+            preparing_authority.resolve.assert_awaited_once()
+            preparing_authority.before_dispatch.assert_not_awaited()
+            preparing_authority.finish.assert_not_awaited()
+            self.assertEqual(rs._read(view.path, operation)["steps"][-1], preparing_step)
             # A proven partial terminal is settled but cannot become output.
             partial = replace(second, attempt_id=str(uuid4()))
             partial_authority = AsyncMock()

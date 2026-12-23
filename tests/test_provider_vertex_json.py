@@ -19,8 +19,6 @@ class VertexDomainJSONTests(unittest.TestCase):
         }
         contract = VertexDomainJSON(schema)
         native = {
-            "responseMimeType": "application/json",
-            "responseJsonSchema": schema,
             "maxOutputTokens": 4000,
             "thinkingConfig": {"thinkingLevel": "MEDIUM"},
         }
@@ -45,6 +43,19 @@ class VertexDomainJSONTests(unittest.TestCase):
         self.assertFalse(contract.matches_wire(payload, "context", "other instructions"))
         native["responseSchema"] = schema
         self.assertFalse(contract.matches_wire(payload, "context", "role instructions"))
+
+    def test_json_mode_requires_schema_free_sdk_text_request(self):
+        contract = VertexDomainJSON({"type": "object"})
+        for config in (
+            {"responseMimeType": "application/json"},
+            {"responseJsonSchema": {}},
+            {"responseSchema": None},
+        ):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                contract.normalize_config(config)
+        config = {"responseMimeType": "text/plain"}
+        contract.normalize_config(config)
+        self.assertEqual(config, {"responseMimeType": "application/json"})
 
     def test_rejection_categories_do_not_emit_remote_text(self):
         def error(message, details=None):

@@ -228,6 +228,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         levels = [thinking[k] for k in ("thinkingLevel", "thinking_level") if k in thinking]
         wire_schema = config.get("responseJsonSchema") or config.get("responseSchema")
         mime = config.get("responseMimeType")
+        sdk_structured = self.structured and self.raw_contract is None
         system = body.get("systemInstruction")
         if self.system_instruction is not None:
             if not isinstance(system, dict) or system.get("parts") != [
@@ -240,8 +241,14 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             levels != [self.capability.thinking_level]
             or {"thinkingBudget", "thinking_budget"} & thinking.keys()
             or config.get("maxOutputTokens") != self.limits.output_tokens
-            or (self.structured and (mime != "application/json" or not wire_schema))
-            or (not self.structured and (mime not in (None, "text/plain") or wire_schema))
+            or (sdk_structured and (mime != "application/json" or not wire_schema))
+            or (
+                not sdk_structured
+                and (
+                    mime not in (None, "text/plain")
+                    or {"responseJsonSchema", "responseSchema"} & config.keys()
+                )
+            )
             or body.get("tools")
         ):
             raise ProjectError("Vertex SDK wire policy changed.")
@@ -254,9 +261,9 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         if normalized:
             thinking["thinkingLevel"] = thinking.pop("thinking_level")
         if self.raw_contract is not None:
-            # The raw/domain-validated adapter preserves the complete schema
-            # in the already-verified system instruction, not the native
-            # constrained-decoding grammar. Claim the final bytes below.
+            # The SDK serialized a text request, without processing the
+            # domain schema. Request JSON MIME on the actual admitted wire;
+            # the full contract is in the verified system instruction.
             self.raw_contract.normalize_config(config)
             normalized = True
         if normalized:
@@ -543,7 +550,7 @@ async def dispatch_vertex_raw(
         binding,
         capability=capability,
         messages=messages,
-        output_object=OutputObjectDefinition(json_schema=deepcopy(json_schema), name=schema_name),
+        output_object=None,
         raw_contract=VertexDomainJSON(deepcopy(json_schema)),
         limits=limits,
         authority=authority,
@@ -571,7 +578,8 @@ async def _dispatch_vertex_text(
     raw_contract: VertexDomainJSON | None = None,
 ) -> str:
     """One physical Vertex attempt, settling independent wire usage before validation."""
-    thinking = capability.validate(binding, stream, structured=output_object is not None)
+    structured = output_object is not None or raw_contract is not None
+    thinking = capability.validate(binding, stream, structured=structured)
     if system_instruction is not None and not system_instruction.strip():
         raise ProjectError("Empty Vertex system instruction.")
     # Support the previously published messages contract as well as the
@@ -619,7 +627,7 @@ async def _dispatch_vertex_text(
         token,
         inner,
         claim_id,
-        output_object is not None,
+        structured,
         system_instruction,
         raw_contract,
     )
@@ -689,7 +697,7 @@ async def _dispatch_vertex_text(
             capability.model,
             capability.effort,
             stream,
-            output_object is not None,
+            structured,
             "domain_json"
             if raw_contract is not None
             else "native"
@@ -743,7 +751,7 @@ async def _dispatch_vertex_text(
             capability.model,
             capability.effort,
             stream,
-            output_object is not None,
+            structured,
             receipt.http_status,
             receipt.state == "terminal",
             reason == "STOP",
