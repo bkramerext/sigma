@@ -78,3 +78,9 @@ jobs:
             PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
             SIGMA_REFERENCE_COMPILATION_ENABLED=false \
             "$PWD/.venv/bin/python" tests/saved_role_checkpoint_1341.py
+      - name: Temporary research trace metadata and redaction regressions
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/test_research_debug_trace_1605.py
