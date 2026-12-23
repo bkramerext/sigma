@@ -767,7 +767,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 transport=httpx2.MockTransport(handle),
                 on_observation=observe,
             )
-        parameters = sdk_request.await_args.kwargs["model_request_parameters"]
+        call = sdk_request.await_args
+        assert call is not None
+        parameters = call.kwargs["model_request_parameters"]
         self.assertIsNone(parameters.output_object)
         self.assertNotEqual(parameters.output_mode, "native")
         with self.assertRaises(ValidationError):
