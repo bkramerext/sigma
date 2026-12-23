@@ -458,7 +458,10 @@ async def ensure_admitted_compilation(
         assert intent is not None
         _trace(
             path, session_id, "compiler_intent_ready", attempt_id=intent.attempt_id,
-            role="reference_compiler", status="interrupted" if closed_attempt else "pending",
+            role="reference_compiler", status=(
+                "interrupted" if closed_attempt else "completed"
+                if replay_observation is not None else "pending"
+            ),
         )
         if replay_observation is not None:
             # Historical settlement enters the authorization fence. Never read
