@@ -22,7 +22,7 @@ _STATES = frozenset({
     "interrupted", "cancelled", "accepted", "rejected", "unknown", "settled",
     "not_accepted", "invalid_guidance", "response_not_accepted",
     "provider_rate_limited", "provider_rejected", "settlement_unknown",
-    "deadline", "pending", "no_send", "skipped",
+    "deadline", "pending", "no_send", "skipped", "connection_failed",
 })
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
