@@ -59,21 +59,21 @@ def emit(
     if not enabled() or not isinstance(code, str) or not _CODE.fullmatch(code):
         return
     parts = ["trace=v1", f"event={code}"]
-    if role in _ROLES:
+    if isinstance(role, str) and role in _ROLES:
         parts.append(f"role={role}")
     if type(cycle) is int and 0 <= cycle <= 100000:
         parts.append(f"cycle={cycle}")
     if isinstance(phase, str) and _CODE.fullmatch(phase):
         parts.append(f"phase={phase}")
-    if family in _FAMILIES:
+    if isinstance(family, str) and family in _FAMILIES:
         parts.append(f"provider={family}")
     if isinstance(model, str) and model:
         parts.append("model_fp=" + hashlib.sha256(model.encode("utf-8")).hexdigest()[:12])
-    if receipt_state in _RECEIPTS:
+    if isinstance(receipt_state, str) and receipt_state in _RECEIPTS:
         parts.append(f"receipt={receipt_state}")
-    if status in _STATES:
+    if isinstance(status, str) and status in _STATES:
         parts.append(f"status={status}")
-    if failure in _STATES:
+    if isinstance(failure, str) and failure in _STATES:
         parts.append(f"failure={failure}")
     if error is not None and _NAME.fullmatch(type(error).__name__):
         parts.append(f"exception_class={type(error).__name__}")
