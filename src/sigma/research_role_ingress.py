@@ -371,18 +371,26 @@ async def dispatch_saved_role(
             text = texts[0]
             transcript_digest = rs.session_log.transcript_accepted_response_digest(raw, text)
     except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException):
+        diagnostics.adapter_failure = "deadline"
         raise ProjectError("Research provider timed out; no role was accepted.") from None
     except ModelConnectionError as exc:
         if isinstance(exc.__cause__, (TimeoutError, httpx2.TimeoutException)):
+            diagnostics.adapter_failure = "deadline"
             raise ProjectError("Research provider timed out; no role was accepted.") from None
+        diagnostics.adapter_failure = "connection_failed"
         raise ProjectError("Research provider connection failed; no role was accepted.") from None
     except ModelHTTPError:
+        diagnostics.adapter_failure = "provider_rejected"
+        diagnostics.mark("provider_response")
         raise ProjectError(
             "Research provider rejected the request; no role was accepted."
         ) from None
     except (httpx.HTTPError, httpx2.HTTPError):
+        diagnostics.adapter_failure = "connection_failed"
         raise ProjectError("Research provider connection failed; no role was accepted.") from None
     except UnexpectedModelBehavior:
+        diagnostics.adapter_failure = "response_not_accepted"
+        diagnostics.mark("provider_response")
         raise ProjectError(
             "Research provider returned invalid output; no role was accepted."
         ) from None
