@@ -71,6 +71,38 @@ with sync_playwright() as playwright:
         "The session is stopped and has not saved a complete Investigator/Skeptic finding. No answer to the project question is established yet."
     )
     assert project_id == created["body"]["project"]["id"]
+
+    # On the real Session page, Download is directly after Play and uses
+    # exactly the same 28px hit target and button-to-button gap.
+    page.goto(
+        ui + "/session?session_log=" + quote(session_id, safe="")
+        + "&path=" + quote(path, safe="")
+    )
+    toolbar = page.locator("#session-page-controls .session-heading-actions")
+    play = toolbar.get_by_role("button", name="Resume Session 1")
+    download = toolbar.get_by_role("link", name="Download session log")
+    settings = toolbar.get_by_role("button", name="Session 1 settings")
+    expect(play).to_be_visible(timeout=15000)
+    expect(download).to_be_visible()
+    expect(settings).to_be_visible()
+    assert toolbar.evaluate(
+        """node => [...node.querySelectorAll('button, a')]
+           .map(el => el.getAttribute('aria-label'))"""
+    ) == ["Resume Session 1", "Download session log", "Session 1 settings"]
+    boxes = toolbar.evaluate(
+        """node => [...node.querySelectorAll('button, a')].map(el => {
+            const r = el.getBoundingClientRect();
+            return {left: r.left, right: r.right, top: r.top, height: r.height, width: r.width};
+        })"""
+    )
+    assert all(abs(box["width"] - 28) < 1 and abs(box["height"] - 28) < 1 for box in boxes), boxes
+    assert max(box["top"] for box in boxes) - min(box["top"] for box in boxes) < 1, boxes
+    gaps = [boxes[i + 1]["left"] - boxes[i]["right"] for i in range(2)]
+    assert abs(gaps[0] - gaps[1]) < 1 and all(gap >= 8 for gap in gaps), gaps
+
+    page.goto(url)
+    row = page.locator(f"li[data-session-id='{session_id}']")
+    expect(row.locator(".session-status")).to_have_text("stopped", timeout=15000)
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     row.get_by_role("button", name="Resume", exact=True).click()
