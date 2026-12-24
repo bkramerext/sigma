@@ -377,7 +377,7 @@
 }
 .session-workspace .session-title-activity .research-running-indicator { margin: 0; }
 /* Download and Play/Settings share an identical 28px hover target. */
-.session-workspace .session-page-header-actions :is(button, a.session-page-download-log) {
+.session-workspace .session-page-header-actions .session-heading-actions :is(button, a.session-page-download-log) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -391,6 +391,7 @@
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
+  box-shadow: none;
   color: var(--sigma-copper-foreground);
   text-decoration: none;
   cursor: pointer;
