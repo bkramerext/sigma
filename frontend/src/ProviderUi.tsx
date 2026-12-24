@@ -542,8 +542,9 @@ function ProviderModelTestPanel({ inventory, slot, catalog, transport, disabled,
       : 'Checks the original test result first. If authorized, sends a short real request to the saved model to verify it responds. Provider usage charges may apply; ordinary tests are limited to $0.01. An attempted request is never automatically retried.';
   return <div className="model-provider-verification">
     <div className="model-provider-verification-action" ref={actionRow}>
-      <button type="button" className="text-view-link" data-tooltip={testHelp} disabled={disabled || busy || !catalog
-        || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
+      <button type="button" className="text-view-link" data-tooltip={testHelp} aria-busy={busy}
+        disabled={disabled || busy || !catalog
+          || !transport.modelTestPreview || !transport.modelTestExecute || !transport.modelTestStatus}
         onClick={() => void test()}>Test model</button>
       {(success || recoveredOutcome?.succeeded) && <p className="settings-hint" role="status">{success || recoveredOutcome?.message}</p>}
     </div>
