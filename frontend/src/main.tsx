@@ -10652,7 +10652,16 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
   return <ProjectDisclosureResetContext.Provider value={projectDisclosureGeneration}><WorkspaceFrame {...frame} projectTitle={project.title} projectType={project.investigation_type} projectView={view!} onProjectUpdated={setView}
     sessionPage={!!sessionPageId} homeHref={sessionPageId ? projectUrl(path) : '/'}
     sessionTitle={sessionPageState ? `Session ${sessionPageState.number}${sessionPageState.session_settings?.name ? ' · ' + sessionPageState.session_settings.name : ''}` : 'Session'}
-    sessionActions={sessionPageId ? <span id="session-page-controls" className="session-page-header-actions"/> : undefined}
+    sessionActions={sessionPageId ? <span id="session-page-controls" className="session-page-header-actions">
+      {!guest && <a
+        href={`/api/projects/research-sessions/${encodeURIComponent(sessionPageId)}/log/download?${new URLSearchParams({ path })}`}
+        className="text-view-link text-view-icon workspace-icon-button session-page-download-log"
+        aria-label="Download session log" data-tooltip="Download full session log, including diagnostics">
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 2.5v9m0 0 3.5-3.5M10 11.5 6.5 8M3.5 13v3.5h13V13"/>
+        </svg>
+      </a>}
+    </span> : undefined}
     sessionActivityStatus={sessionPageState?.status}
     sessionActivityHref={sessionPageId ? `${projectUrl(path)}${projectUrl(path).includes("?") ? "&" : "?"}reveal_session=${encodeURIComponent(sessionPageId)}` : undefined}
     onSessionTitleClick={sessionPageId ? () => setTranscriptResetSignal(current => current + 1) : undefined}>
