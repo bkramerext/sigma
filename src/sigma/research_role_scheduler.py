@@ -301,25 +301,38 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     attention = record.get("obligation_attention") or {}
     context_version = record.get("research_context_version")
     contract = record.get("iteration_contract_version")
-    if (
-        not record.get("strategy_runs")
-        or context_version not in {None, 1, 2, 3}
-        or (context_version != 3 and contract is not None)
-        or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
-        or record.get("iteration_policy_version", LEGACY_VERSION)
-        not in {LEGACY_VERSION, rs.ADAPTIVE_POLICY_VERSION}
-        or record.get("adaptive_schedule_version") not in {None, rs.ADAPTIVE_SCHEDULE_VERSION}
-        or record.get("verification_dependency_version") is not None
-        or record.get("hard_budget_ledger") is not None
-        or record.get("cloud_sponsored") is True
-        or record.get("maximum_input_tokens_per_session") is not None
-        or record.get("pending_source_material")
-        or settings.get("unlimited_turns")
-        or attention.get("model_curation_enabled") not in {None, False, True}
-        or compiler.get("status") not in {None, "disabled", "not_needed", "pending", "completed"}
-        or rs.rq_bounded_admission.KEY in record
-    ):
-        raise ProjectError("This research configuration requires its existing execution path.")
+    # Report the configuration *feature*, not its sensitive saved value.
+    # Brainstorm mode is supported on this path; it is deliberately not a
+    # blocker. These checks must remain identical to the old admission fence.
+    blockers = (
+        ("no selected strategy", not record.get("strategy_runs")),
+        ("unsupported research context version", context_version not in {None, 1, 2, 3}),
+        ("research context/iteration contract mismatch", (
+            (context_version != 3 and contract is not None)
+            or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
+        )),
+        ("unsupported iteration policy", record.get("iteration_policy_version", LEGACY_VERSION)
+         not in {LEGACY_VERSION, rs.ADAPTIVE_POLICY_VERSION}),
+        ("unsupported adaptive schedule version", record.get("adaptive_schedule_version")
+         not in {None, rs.ADAPTIVE_SCHEDULE_VERSION}),
+        ("verification dependencies", record.get("verification_dependency_version") is not None),
+        ("hard budget ledger", record.get("hard_budget_ledger") is not None),
+        ("sponsored-cloud execution", record.get("cloud_sponsored") is True),
+        ("maximum input-token cap", record.get("maximum_input_tokens_per_session") is not None),
+        ("pending source material", bool(record.get("pending_source_material"))),
+        ("Unlimited turns", bool(settings.get("unlimited_turns"))),
+        ("invalid model-curation setting", attention.get("model_curation_enabled")
+         not in {None, False, True}),
+        ("unsupported reference compilation state", compiler.get("status")
+         not in {None, "disabled", "not_needed", "pending", "completed"}),
+        ("bounded-arm research checkpoint", rs.rq_bounded_admission.KEY in record),
+    )
+    rejected = [name for name, incompatible in blockers if incompatible]
+    if rejected:
+        raise ProjectError(
+            "This research configuration requires its existing execution path. "
+            "Unsupported by the selected execution route: " + "; ".join(rejected) + "."
+        )
     if attention.get("model_curation_enabled") is True:
         from sigma.research_admitted_curation import validate_registered_curation
 
