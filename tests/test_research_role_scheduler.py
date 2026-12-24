@@ -14,6 +14,7 @@ import httpx
 import httpx2
 from research_sessions_part1 import investigation, provider_response, setup, skeptic
 
+from sigma import brainstorm_messages as bm
 from sigma import chat
 from sigma import research_role_ingress as ingress
 from sigma import research_role_scheduler as scheduler
@@ -34,12 +35,20 @@ from sigma.provider_job_lifecycle import _has_unaccounted_research_calls, _retir
 
 
 class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
-    async def _start_fixture(self, session_settings=None):
+    async def _start_fixture(self, session_settings=None, *, modern=False):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         view, strategy, credential, config = await setup(Path(directory.name) / "fixture.sigma")
         path = view.path
-        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
+        rs.save_limits(
+            path,
+            {
+                **(rs.NEW_DEFAULT_LIMITS if modern else rs.DEFAULT_LIMITS),
+                "research_rounds": 2,
+                "turns_per_round": 1,
+                "model_calls": 4,
+            } if modern else {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4},
+        )
         selection = scheduler.AdmittedSelection(
             credential["identity"], config["model"], config["reasoning_effort"]
         )
@@ -91,10 +100,21 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 "supervisor_mode": "none",
                 "turn_limit": 2,
                 "unlimited_turns": False,
-            }
+            },
+            modern=True,
         )
         record = rs._read(path, session_id)
+        self.assertEqual(record["research_context_version"], 3)
+        self.assertEqual(record[bm.KEY], bm.VERSION)
+        self.assertNotIn("iteration_contract_version", record)
         scheduler.validate_admitted_configuration(record, path)
+        for malformed in (
+            {**record, "iteration_contract_version": rs.CONTRACT_VERSION},
+            {**record, bm.KEY: None},
+            {**record, "session_settings": {**record["session_settings"], "brainstorm_mode": False}},
+        ):
+            with self.assertRaisesRegex(ProjectError, "research context/iteration contract mismatch"):
+                scheduler.validate_admitted_configuration(malformed, path)
 
         changed = {
             **record,

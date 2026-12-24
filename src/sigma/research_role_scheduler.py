@@ -301,6 +301,29 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     attention = record.get("obligation_attention") or {}
     context_version = record.get("research_context_version")
     contract = record.get("iteration_contract_version")
+    from sigma import brainstorm_messages
+
+    brainstorm_requested = settings.get("brainstorm_mode") is True
+    brainstorm_marker = record.get(brainstorm_messages.KEY)
+    # Paired v3 Brainstorm intentionally uses the message protocol instead
+    # of iteration_contract_version. Require the exact versioned marker
+    # before accepting that alternative; mismatched settings stay blocked.
+    if context_version == 3:
+        contract_incompatible = (
+            (
+                brainstorm_requested
+                and (contract is not None or not brainstorm_messages.enabled(record))
+            )
+            or (
+                not brainstorm_requested
+                and (
+                    brainstorm_marker is not None
+                    or contract not in {CONTRACT_VERSION, LEGACY_VERSION}
+                )
+            )
+        )
+    else:
+        contract_incompatible = contract is not None or brainstorm_marker is not None
     # Report the configuration *feature*, not its sensitive saved value.
     # Brainstorm mode is supported on this path; it is deliberately not a
     # blocker. These checks must remain identical to the old admission fence.
@@ -309,10 +332,7 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         ("unsupported research context version", context_version not in {None, 1, 2, 3}),
         (
             "research context/iteration contract mismatch",
-            (
-                (context_version != 3 and contract is not None)
-                or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
-            ),
+            contract_incompatible,
         ),
         (
             "unsupported iteration policy",
