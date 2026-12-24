@@ -1082,9 +1082,11 @@ def _gemini_token_evidence(session: dict[str, Any]) -> list[str]:
     return [
         "## Gemini token evidence (saved attempts)",
         "",
-        "These counts come from saved provider observations; they are not a Google Cloud "
-        "quota report or proof of billing settlement. Output includes thinking tokens; "
-        "visible output excludes known thinking tokens only. Missing counts remain unknown.",
+        (
+            "These counts come from saved provider observations; they are not a Google Cloud "
+            "quota report or proof of billing settlement. Output includes thinking tokens; "
+            "visible output excludes known thinking tokens only. Missing counts remain unknown."
+        ),
         "",
         "Session output-token setting at export: "
         + count(cap)
