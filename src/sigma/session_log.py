@@ -1061,7 +1061,9 @@ def _gemini_token_evidence(session: dict[str, Any]) -> list[str]:
         role = step.get("role")
         role_label = role if role in {"investigator", "skeptic"} else "other"
         status = step.get("status")
-        status_label = status if status in {"completed", "incomplete", "interrupted", "failed"} else "unknown"
+        status_label = (
+            status if status in {"completed", "incomplete", "interrupted", "failed"} else "unknown"
+        )
         receipt = observation.get("receipt_state")
         receipt_label = receipt if receipt in {"terminal", "unknown"} else "unknown"
         terminal = observation.get("terminal_reason")

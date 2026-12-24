@@ -312,12 +312,23 @@ def test_saved_gemini_token_evidence_handles_incomplete_and_unknown_attempts() -
     assert "## Gemini token evidence (saved attempts)" in exported
     assert "Session output-token setting at export: 4,000" in exported
     assert "historical per-attempt wire cap is not established" in exported
-    assert "| 1 / investigator | gemini-4-neon | completed | terminal / STOP | 1,000 | 3,500 | 3,100 | 400 | unverified |" in exported
-    assert "| 1 / skeptic | gemini-4-neon | incomplete | terminal / MAX_TOKENS | 1,900 | 4,000 | 3,950 | 50 | unverified |" in exported
-    assert "| 2 / skeptic | gemini-4-neon | interrupted | unknown / other/unknown | unknown | unknown | unknown | unknown | invalid |" in exported
+    assert (
+        "| 1 / investigator | gemini-4-neon | completed | terminal / STOP | 1,000 | 3,500 | 3,100 | 400 | unverified |"
+        in exported
+    )
+    assert (
+        "| 1 / skeptic | gemini-4-neon | incomplete | terminal / MAX_TOKENS | 1,900 | 4,000 | 3,950 | 50 | unverified |"
+        in exported
+    )
+    assert (
+        "| 2 / skeptic | gemini-4-neon | interrupted | unknown / other/unknown | unknown | unknown | unknown | unknown | invalid |"
+        in exported
+    )
     assert "SECRET" not in exported
     assert "POTENTIALLY_PRIVATE" not in exported
-    assert "## Gemini token evidence" not in session_log.markdown_export([], {"number": 1}, "No Gemini")
+    assert "## Gemini token evidence" not in session_log.markdown_export(
+        [], {"number": 1}, "No Gemini"
+    )
 
 
 def test_legacy_and_markdown_frames_can_be_read_from_the_same_append_only_file(tmp_path: Path):
