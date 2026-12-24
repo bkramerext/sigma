@@ -99,6 +99,16 @@ with sync_playwright() as playwright:
     assert max(box["top"] for box in boxes) - min(box["top"] for box in boxes) < 1, boxes
     gaps = [boxes[i + 1]["left"] - boxes[i]["right"] for i in range(2)]
     assert abs(gaps[0] - gaps[1]) < 1 and all(gap >= 8 for gap in gaps), gaps
+    hover_style = """el => {
+        const style = getComputedStyle(el);
+        return [style.backgroundColor, style.backgroundImage,
+                style.borderColor, style.borderRadius];
+    }"""
+    play.hover()
+    play_hover = play.evaluate(hover_style)
+    download.hover()
+    download_hover = download.evaluate(hover_style)
+    assert play_hover == download_hover, (play_hover, download_hover)
 
     page.goto(url)
     row = page.locator(f"li[data-session-id='{session_id}']")
