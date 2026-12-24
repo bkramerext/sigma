@@ -310,16 +310,12 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # before accepting that alternative; mismatched settings stay blocked.
     if context_version == 3:
         contract_incompatible = (
-            (
-                brainstorm_requested
-                and (contract is not None or not brainstorm_messages.enabled(record))
-            )
-            or (
-                not brainstorm_requested
-                and (
-                    brainstorm_marker is not None
-                    or contract not in {CONTRACT_VERSION, LEGACY_VERSION}
-                )
+            brainstorm_requested
+            and (contract is not None or not brainstorm_messages.enabled(record))
+        ) or (
+            not brainstorm_requested
+            and (
+                brainstorm_marker is not None or contract not in {CONTRACT_VERSION, LEGACY_VERSION}
             )
         )
     else:

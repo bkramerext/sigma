@@ -47,7 +47,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 "research_rounds": 2,
                 "turns_per_round": 1,
                 "model_calls": 4,
-            } if modern else {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4},
+            }
+            if modern
+            else {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4},
         )
         selection = scheduler.AdmittedSelection(
             credential["identity"], config["model"], config["reasoning_effort"]
@@ -111,9 +113,14 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         for malformed in (
             {**record, "iteration_contract_version": rs.CONTRACT_VERSION},
             {**record, bm.KEY: None},
-            {**record, "session_settings": {**record["session_settings"], "brainstorm_mode": False}},
+            {
+                **record,
+                "session_settings": {**record["session_settings"], "brainstorm_mode": False},
+            },
         ):
-            with self.assertRaisesRegex(ProjectError, "research context/iteration contract mismatch"):
+            with self.assertRaisesRegex(
+                ProjectError, "research context/iteration contract mismatch"
+            ):
                 scheduler.validate_admitted_configuration(malformed, path)
 
         changed = {
