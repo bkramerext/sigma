@@ -399,8 +399,11 @@
   width: 18px;
   height: 18px;
 }
-.session-workspace .session-page-header-actions :is(button, a.session-page-download-log):is(:hover, :focus-visible) {
+/* Win over generic process-control hover rules so Play, Download and Settings
+   render the same highlighted rectangle regardless of stylesheet load order. */
+.session-workspace .session-page-header-actions .session-heading-actions :is(button, a.session-page-download-log):is(:hover, :focus-visible) {
   background: #302418;
+  background-image: none;
   border-color: #82694b;
   color: #ffe0ae;
   text-decoration: none;
