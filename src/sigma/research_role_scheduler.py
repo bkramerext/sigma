@@ -307,24 +307,36 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     blockers = (
         ("no selected strategy", not record.get("strategy_runs")),
         ("unsupported research context version", context_version not in {None, 1, 2, 3}),
-        ("research context/iteration contract mismatch", (
-            (context_version != 3 and contract is not None)
-            or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
-        )),
-        ("unsupported iteration policy", record.get("iteration_policy_version", LEGACY_VERSION)
-         not in {LEGACY_VERSION, rs.ADAPTIVE_POLICY_VERSION}),
-        ("unsupported adaptive schedule version", record.get("adaptive_schedule_version")
-         not in {None, rs.ADAPTIVE_SCHEDULE_VERSION}),
+        (
+            "research context/iteration contract mismatch",
+            (
+                (context_version != 3 and contract is not None)
+                or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
+            ),
+        ),
+        (
+            "unsupported iteration policy",
+            record.get("iteration_policy_version", LEGACY_VERSION)
+            not in {LEGACY_VERSION, rs.ADAPTIVE_POLICY_VERSION},
+        ),
+        (
+            "unsupported adaptive schedule version",
+            record.get("adaptive_schedule_version") not in {None, rs.ADAPTIVE_SCHEDULE_VERSION},
+        ),
         ("verification dependencies", record.get("verification_dependency_version") is not None),
         ("hard budget ledger", record.get("hard_budget_ledger") is not None),
         ("sponsored-cloud execution", record.get("cloud_sponsored") is True),
         ("maximum input-token cap", record.get("maximum_input_tokens_per_session") is not None),
         ("pending source material", bool(record.get("pending_source_material"))),
         ("Unlimited turns", bool(settings.get("unlimited_turns"))),
-        ("invalid model-curation setting", attention.get("model_curation_enabled")
-         not in {None, False, True}),
-        ("unsupported reference compilation state", compiler.get("status")
-         not in {None, "disabled", "not_needed", "pending", "completed"}),
+        (
+            "invalid model-curation setting",
+            attention.get("model_curation_enabled") not in {None, False, True},
+        ),
+        (
+            "unsupported reference compilation state",
+            compiler.get("status") not in {None, "disabled", "not_needed", "pending", "completed"},
+        ),
         ("bounded-arm research checkpoint", rs.rq_bounded_admission.KEY in record),
     )
     rejected = [name for name, incompatible in blockers if incompatible]
