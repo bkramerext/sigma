@@ -83,6 +83,37 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(started["id"], rs._tasks)
         return path, started["id"]
 
+    async def test_brainstorm_session_is_compatible_but_unrelated_caps_are_named(self):
+        # Brainstorm changes the role schema, not the admitted provider route.
+        path, session_id = await self._start_fixture(
+            session_settings={
+                "brainstorm_mode": True,
+                "supervisor_mode": "none",
+                "turn_limit": 2,
+                "unlimited_turns": False,
+            }
+        )
+        record = rs._read(path, session_id)
+        scheduler.validate_admitted_configuration(record, path)
+
+        changed = {
+            **record,
+            "session_settings": {**record["session_settings"], "unlimited_turns": True},
+            "maximum_input_tokens_per_session": 4096,
+        }
+        with self.assertRaises(ProjectError) as caught:
+            scheduler.validate_admitted_configuration(changed, path)
+        message = str(caught.exception)
+        self.assertIn("Unsupported by the selected execution route", message)
+        self.assertIn("Unlimited turns", message)
+        self.assertIn("maximum input-token cap", message)
+        self.assertNotIn("brainstorm", message.lower())
+        self.assertNotIn("4096", message)
+
+        # Restoring compatible settings changes only admission diagnostics;
+        # no provider call is needed and no restriction is bypassed.
+        scheduler.validate_admitted_configuration(record, path)
+
     async def test_public_admitted_start_and_control_own_one_worker(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
