@@ -480,6 +480,15 @@
 .project-settings-dialog.model-provider-dialog[data-updating="true"] .text-view-link:disabled {
   color: var(--sigma-copper-foreground);
 }
+/* The dialog keeps most controls visually steady during selection updates.
+   A model test is different: the busy Test model action must look disabled
+   throughout verification, including the automatic post-selection check. */
+.project-settings-dialog.model-provider-dialog[data-updating="true"] .model-provider-verification-action > button.text-view-link[aria-busy="true"]:disabled {
+  color: #8994a1;
+  opacity: .55;
+  cursor: default;
+  pointer-events: none;
+}
 .project-settings-dialog.model-provider-dialog .model-provider-project-stack {
   display: grid; justify-items: start; gap: 10px; min-width: 0; max-width: 100%;
 }
