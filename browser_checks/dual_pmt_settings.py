@@ -583,12 +583,34 @@ def main():
                 expect(controls).to_have_css("align-items", "baseline")
             expect(test_model).to_be_in_viewport(ratio=1)
             test_ids.clear()
+
+            # Hold the offline preview while the real React dialog displays
+            # "Testing model…" and assert that the Test model action is gray,
+            # disabled, and non-interactive. The general data-updating CSS
+            # must not repaint this one disabled action copper.
+            pending_previews = []
+
+            def hold_preview(route):
+                pending_previews.append(route)
+
+            preview_pattern = "**/api/ai/providers/model-test/preview*"
+            page.route(preview_pattern, hold_preview)
             test_model.click()
+            expect(dialog.get_by_text("Testing model…", exact=True)).to_be_visible()
+            expect(test_model).to_be_disabled()
+            expect(test_model).to_have_attribute("aria-busy", "true")
+            expect(test_model).to_have_css("color", "rgb(137, 148, 161)")
+            expect(test_model).to_have_css("opacity", "0.55")
+            assert len(pending_previews) == 1
+            page.unroute(preview_pattern, hold_preview)
+            pending_previews.pop().fallback()
             expect(
                 dialog.get_by_text(
                     "Project access verified. Model response not tested.", exact=True
                 )
             ).to_be_visible()
+            expect(test_model).to_be_enabled()
+            expect(test_model).to_have_attribute("aria-busy", "false")
             expect(toast).to_have_count(0)
             assert not execute_ids
             test_scenario = "metadata_denied"
