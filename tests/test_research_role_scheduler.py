@@ -471,7 +471,12 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
     async def test_vertex_terminal_invalid_domain_response_reports_exact_phase(self):
         await self._exercise_scheduler_roles(invalid_vertex=True)
 
-    async def _exercise_scheduler_roles(self, *, invalid_vertex: bool):
+    async def test_vertex_max_tokens_pause_names_limit_without_accepting_output(self):
+        await self._exercise_scheduler_roles(invalid_vertex=False, clipped_vertex=True)
+
+    async def _exercise_scheduler_roles(
+        self, *, invalid_vertex: bool, clipped_vertex: bool = False
+    ):
         path, session_id = await self._start_fixture()
         routes = []
         authorities = []
@@ -574,7 +579,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                                         }
                                     ],
                                 },
-                                "finishReason": "STOP",
+                                "finishReason": "MAX_TOKENS" if clipped_vertex else "STOP",
                             }
                         ],
                         "usageMetadata": {
@@ -596,32 +601,46 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             patch.object(rs, "auth_context", side_effect=ProjectError("Old provider unavailable")),
             patch.object(rs, "configuration", side_effect=ProjectError("Old model unavailable")),
         ):
-            if invalid_vertex:
+            if invalid_vertex or clipped_vertex:
                 with self.assertLogs("sigma.lifecycle.research", level="WARNING") as captured:
                     await scheduler.run_admitted_portfolio(path, session_id, resolve)
                 summary = "\n".join(captured.output)
                 self.assertIn("research role not accepted", summary)
-                self.assertIn("phase=domain_validation", summary)
+                self.assertIn(
+                    "phase=provider_response" if clipped_vertex else "phase=domain_validation",
+                    summary,
+                )
                 self.assertIn("http_status=200", summary)
                 self.assertIn("receipt_state=terminal", summary)
-                self.assertIn("missing", summary)
+                if invalid_vertex:
+                    self.assertIn("missing", summary)
                 self.assertNotIn("fixture-private-response-not-for-logs", summary)
             else:
                 await scheduler.run_admitted_portfolio(path, session_id, resolve)
         finished = rs._read(path, session_id)
-        if invalid_vertex:
+        if invalid_vertex or clipped_vertex:
             self.assertEqual(finished["status"], "paused")
             self.assertEqual(len(finished["artifacts"]), 0)
             self.assertEqual(len(physical), 2)
             failed = finished["steps"][-1]
             self.assertEqual(failed["role"], "skeptic")
             self.assertEqual(failed["failure_kind"], "admitted_attempt_not_accepted")
-            self.assertEqual(failed["failure_stage"], "domain_validation")
             self.assertIn("HTTP 200", failed["reason"])
-            self.assertIn("Schema validation:", failed["reason"])
             self.assertNotIn("fixture-private-response-not-for-logs", failed["reason"])
             self.assertNotIn("output", failed)
             self.assertEqual(failed["inference_observation"]["receipt_state"], "terminal")
+            if clipped_vertex:
+                self.assertEqual(failed["status"], "incomplete")
+                self.assertEqual(failed["failure_stage"], "provider_response")
+                self.assertEqual(failed["incomplete_reason"], "max_output_tokens")
+                self.assertEqual(failed["output_token_limit"], 4000)
+                self.assertIn("output limit reached", failed["reason"])
+                self.assertEqual(finished["current_action"], "Paused · output limit")
+                self.assertIn("Vertex returned MAX_TOKENS.", finished["message"])
+                self.assertIn("4,000-token limit", finished["message"])
+            else:
+                self.assertEqual(failed["failure_stage"], "domain_validation")
+                self.assertIn("Schema validation:", failed["reason"])
             authorities[-1].finish.assert_awaited_once()
             return
         self.assertEqual(len(finished["artifacts"]), 2, finished.get("message"))
