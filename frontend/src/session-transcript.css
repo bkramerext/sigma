@@ -376,29 +376,38 @@
   margin: 0;
 }
 .session-workspace .session-title-activity .research-running-indicator { margin: 0; }
-.session-workspace .session-page-header-actions button {
+/* Download and Play/Settings share an identical 28px hover target. */
+.session-workspace .session-page-header-actions .session-heading-actions :is(button, a.session-page-download-log) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   flex: none;
   width: 28px;
   height: 28px;
+  min-width: 28px;
   min-height: 28px;
   padding: 4px;
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
+  box-shadow: none;
   color: var(--sigma-copper-foreground);
+  text-decoration: none;
   cursor: pointer;
 }
 .session-workspace .session-page-header-actions svg {
   width: 18px;
   height: 18px;
 }
-.session-workspace .session-page-header-actions button:is(:hover, :focus-visible) {
+/* Win over generic process-control hover rules so Play, Download and Settings
+   render the same highlighted rectangle regardless of stylesheet load order. */
+.session-workspace .session-page-header-actions .session-heading-actions :is(button, a.session-page-download-log):is(:hover, :focus-visible) {
   background: #302418;
+  background-image: none;
   border-color: #82694b;
   color: #ffe0ae;
+  text-decoration: none;
 }
 .session-workspace .session-page-header-actions button:disabled {
   opacity: .55;

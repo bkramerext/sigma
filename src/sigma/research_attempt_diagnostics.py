@@ -9,8 +9,8 @@ and validated structural error codes.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -51,6 +51,19 @@ def _schema_fields(node: Any) -> set[str]:
 class RoleAttemptDiagnostics:
     phase: Phase = "preparation"
     validation_issues: tuple[str, ...] = ()
+    adapter_failure: (
+        Literal["deadline", "provider_rejected", "connection_failed", "response_not_accepted"]
+        | None
+    ) = None
+    on_phase: Callable[[Phase], None] | None = field(default=None, repr=False)
+
+    def mark(self, phase: Phase) -> None:
+        self.phase = phase
+        if self.on_phase is not None:
+            try:
+                self.on_phase(phase)
+            except Exception:  # noqa: BLE001 - tracing cannot alter research
+                return
 
     def domain_failure(self, exc: Exception, schema: Mapping[str, Any]) -> None:
         """Use Pydantic structural metadata, not the error's display message."""
@@ -89,6 +102,8 @@ class RoleAttemptDiagnostics:
             details.append(f"Provider receipt: {receipt_state}.")
         else:
             details.append("Provider receipt not established.")
+        if self.adapter_failure is not None:
+            details.append(f"Provider adapter failure category: {self.adapter_failure}.")
         if self.validation_issues:
             details.append("Schema validation: " + "; ".join(self.validation_issues) + ".")
         return " ".join(details)

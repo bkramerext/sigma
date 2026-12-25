@@ -37,6 +37,7 @@ from sigma.projects import ProjectError, inspect_project, project_write_lock
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_pmt import pmt_for_binding
 from sigma.research_attempt_diagnostics import RoleAttemptDiagnostics
+from sigma.research_debug_trace import emit as _trace
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
@@ -448,7 +449,14 @@ async def run_admitted_portfolio(
                     "outcome. Saved findings are intact."
                 )
             rs._tasks[session_id] = task
-        await rs._worker(session_id, path)
+        _trace(path, session_id, "worker_entered", status="running")
+        try:
+            await rs._worker(session_id, path)
+        except BaseException as exc:
+            _trace(path, session_id, "worker_failed", error=exc, status="failed")
+            raise
+        else:
+            _trace(path, session_id, "worker_returned")
     finally:
         if rs._tasks.get(session_id) is task:
             rs._tasks.pop(session_id, None)
@@ -659,25 +667,37 @@ async def start_admitted_session(
             lifecycle.cumulative_input_limit if isinstance(lifecycle, FundedResearchJobs) else None
         ),
     )
-    started = await rs.start_session(
-        path,
-        strategy_id,
-        idempotency_key,
-        expected_project_id,
-        expected_binding,
-        expected_limits,
-        strategy_ids,
-        continue_using_saved_type_settings,
-        browser_presence_required,
-        session_settings,
-        _admitted_selection=selection,
-        _continuation_source_id=continuation_source_session_id,
-        _continuation_browser=(
-            lifecycle.browser if isinstance(lifecycle, FundedResearchJobs) else None
-        ),
-    )
+    _trace(path, None, "start_requested")
+    try:
+        started = await rs.start_session(
+            path,
+            strategy_id,
+            idempotency_key,
+            expected_project_id,
+            expected_binding,
+            expected_limits,
+            strategy_ids,
+            continue_using_saved_type_settings,
+            browser_presence_required,
+            session_settings,
+            _admitted_selection=selection,
+            _continuation_source_id=continuation_source_session_id,
+            _continuation_browser=(
+                lifecycle.browser if isinstance(lifecycle, FundedResearchJobs) else None
+            ),
+        )
+    except Exception as exc:
+        _trace(path, None, "start_rejected", status="rejected", error=exc)
+        raise
     canonical = inspect_project(path).path
-    return await _launch_owned_worker(canonical, started["id"], resolver, lifecycle)
+    _trace(canonical, started["id"], "start_persisted", status="queued")
+    try:
+        result = await _launch_owned_worker(canonical, started["id"], resolver, lifecycle)
+    except Exception as exc:
+        _trace(canonical, started["id"], "launch_failed", status="failed", error=exc)
+        raise
+    _trace(canonical, started["id"], "worker_queued", status="queued")
+    return result
 
 
 async def control_admitted_session(
@@ -698,6 +718,7 @@ async def control_admitted_session(
     project_collaboration.require_execution_operator(
         path, "session", session_id, "Research session"
     )
+    _trace(path, session_id, "control_requested", status=action)
     if rs._read(path, session_id).get("inference_admission_version") != ingress.VERSION:
         raise ProjectError("Admitted research checkpoint is required.")
     if type(additional_calls) is not int or additional_calls:
@@ -708,9 +729,11 @@ async def control_admitted_session(
         # A separately authenticated control request may borrow only its own
         # active execution lease; creator authorization was checked above.
         with project_collaboration.bind_session_control_lease(path, "Research session"):
-            return await rs.control_session(
+            result = await rs.control_session(
                 path, session_id, action, acknowledge_only=acknowledge_only
             )
+        _trace(path, session_id, "control_completed", status=action)
+        return result
     if action != "resume" or resolver is None or lifecycle is None:
         raise ProjectError("Resume requires fresh admitted research execution authority.")
     # A closed compiler can only receive a read-only diagnostic. Keep the
@@ -723,11 +746,21 @@ async def control_admitted_session(
     if isinstance(lifecycle, RegisteredAuxiliaryJobs):
         blocker = await closed_compiler_resume_blocker(path, session_id, jobs=lifecycle)
         if blocker is not None:
+            _trace(path, session_id, "resume_blocked", status="paused")
             raise ProjectError(blocker)
-    await prepare_admitted_resume(
-        path, session_id, browser_presence_required=browser_presence_required, lifecycle=lifecycle
-    )
-    return await _launch_owned_worker(path, session_id, resolver, lifecycle)
+    try:
+        await prepare_admitted_resume(
+            path,
+            session_id,
+            browser_presence_required=browser_presence_required,
+            lifecycle=lifecycle,
+        )
+        result = await _launch_owned_worker(path, session_id, resolver, lifecycle)
+    except Exception as exc:
+        _trace(path, session_id, "resume_rejected", status="rejected", error=exc)
+        raise
+    _trace(path, session_id, "resume_queued", status="queued")
+    return result
 
 
 async def claim_funded_execution(path: str, session_id: str) -> bool:
@@ -1467,6 +1500,17 @@ async def admitted_supervisor_call(
                 rs._save(path, record)
                 timeout = rs._call_timeout_seconds(record)
 
+        _trace(
+            path,
+            session_id,
+            "supervisor_reserved",
+            attempt_id=identity.attempt_id,
+            role="supervisor",
+            cycle=cycle,
+            family=binding.family,
+            model=binding.model,
+            status="running",
+        )
         observations: list[InferenceObservation] = []
         result: chat.AdmittedSupervisorResult | None = None
         cancelled = False
@@ -1495,6 +1539,18 @@ async def admitted_supervisor_call(
         except asyncio.CancelledError:
             cancelled = True
         except Exception as exc:  # noqa: BLE001 — optional review cannot fail accepted research
+            _trace(
+                path,
+                session_id,
+                "supervisor_failed",
+                attempt_id=identity.attempt_id,
+                role="supervisor",
+                cycle=cycle,
+                family=binding.family,
+                model=binding.model,
+                error=exc,
+                status="failed",
+            )
             rs.logging.getLogger("sigma.lifecycle").warning(
                 "session.admitted_supervisor_failed session_id=%s error_type=%s",
                 session_id,
@@ -1604,6 +1660,19 @@ async def admitted_supervisor_call(
                         "supervisor",
                     )
                     rs._save(path, record)
+        _trace(
+            path,
+            session_id,
+            "supervisor_finished",
+            attempt_id=identity.attempt_id,
+            role="supervisor",
+            cycle=cycle,
+            family=binding.family,
+            model=binding.model,
+            status="completed"
+            if review is not None and review.get("status") == "completed"
+            else "failed",
+        )
         if cancelled:
             raise asyncio.CancelledError
 
@@ -1682,8 +1751,39 @@ async def _admitted_role_with_capacity(
                 path, record["project_id"], session_id, strategy_id, role, cycle, str(uuid4())
             )
     # Resolve fresh provider/model and explicit limits for each physical role.
-    route = await execution.resolver(identity)
+    _trace(
+        path,
+        session_id,
+        "role_route_requested",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+    )
+    try:
+        route = await execution.resolver(identity)
+    except Exception as exc:
+        _trace(
+            path,
+            session_id,
+            "role_route_failed",
+            attempt_id=identity.attempt_id,
+            role=role,
+            cycle=cycle,
+            error=exc,
+            status="rejected",
+        )
+        raise
     binding = route.binding
+    _trace(
+        path,
+        session_id,
+        "role_route_ready",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+        family=binding.family,
+        model=binding.model,
+    )
     if (
         binding.project != identity.project_id
         or binding.operation_id != session_id
@@ -1802,8 +1902,32 @@ async def _admitted_role_with_capacity(
             rs._event(record, "call.started", record["message"], role)
             rs._save(path, record)
 
+    _trace(
+        path,
+        session_id,
+        "role_reserved",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+        family=binding.family,
+        model=binding.model,
+        status="running",
+    )
     observations: list[InferenceObservation] = []
-    diagnostics = RoleAttemptDiagnostics()
+    diagnostics = RoleAttemptDiagnostics(
+        on_phase=lambda phase: _trace(
+            path,
+            session_id,
+            "role_phase",
+            attempt_id=identity.attempt_id,
+            role=role,
+            cycle=cycle,
+            family=binding.family,
+            model=binding.model,
+            phase=phase,
+        ),
+    )
+    diagnostics.mark("preparation")
     try:
         result = await ingress.dispatch_saved_role(
             path,
@@ -1829,6 +1953,22 @@ async def _admitted_role_with_capacity(
         receipt_state = receipt.state if receipt is not None else None
         cancelled = isinstance(exc, asyncio.CancelledError)
         failure_summary = diagnostics.summary(http_status, receipt_state)
+        _trace(
+            path,
+            session_id,
+            "role_failed",
+            attempt_id=identity.attempt_id,
+            role=role,
+            cycle=cycle,
+            phase=diagnostics.phase,
+            family=binding.family,
+            model=binding.model,
+            receipt_state=receipt_state,
+            http_status=http_status,
+            failure=diagnostics.adapter_failure,
+            error=exc,
+            status="cancelled" if cancelled else "interrupted",
+        )
         if not cancelled:
             _LOG.warning(
                 "research role not accepted: session_id=%s attempt_id=%s role=%s model=%s "
@@ -1953,4 +2093,17 @@ async def _admitted_role_with_capacity(
             _finish_step(record)
             rs._event(record, "call.completed", f"{role.title()} output saved.", role)
             rs._save(path, record)
+    _trace(
+        path,
+        session_id,
+        "role_completed",
+        attempt_id=identity.attempt_id,
+        role=role,
+        cycle=cycle,
+        family=binding.family,
+        model=binding.model,
+        receipt_state=result.observation.receipt.state,
+        http_status=result.observation.receipt.http_status,
+        status="completed",
+    )
     return True

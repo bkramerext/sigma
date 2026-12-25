@@ -20,6 +20,7 @@ from sigma.projects import ProjectError, project_write_lock
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 from sigma.provider_settlement_proof import ResearchSettlementProof
 from sigma.research_auxiliary_ingress import dispatch_auxiliary
+from sigma.research_debug_trace import emit as _trace
 from sigma.research_role_ingress import VERSION, ResearchRoleRoute
 
 _TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
@@ -302,6 +303,7 @@ async def ensure_admitted_compilation(
     not saved/session/browser settings. Settlement is read only after the
     auxiliary route closes, never inferred from a terminal response alone.
     """
+    _trace(path, session_id, "compiler_checked", role="reference_compiler")
     lock = rs._session_state_lock(session_id)
     async with lock:
         replay_observation = None
@@ -454,6 +456,20 @@ async def ensure_admitted_compilation(
                     )
                     rs._save(path, record)
         assert intent is not None
+        _trace(
+            path,
+            session_id,
+            "compiler_intent_ready",
+            attempt_id=intent.attempt_id,
+            role="reference_compiler",
+            status=(
+                "interrupted"
+                if closed_attempt
+                else "completed"
+                if replay_observation is not None
+                else "pending"
+            ),
+        )
         if replay_observation is not None:
             # Historical settlement enters the authorization fence. Never read
             # it inside the collaboration write transaction; the proof reader owns its locks.
@@ -507,6 +523,7 @@ async def ensure_admitted_compilation(
     failure = None
     binding = None
     output = None
+    dispatch_error: BaseException | None = None
     try:
         async with route(intent, verify_checkpoint=verify_checkpoint) as selected:
             binding = selected.binding
@@ -516,6 +533,15 @@ async def ensure_admitted_compilation(
                 intent.attempt_id,
             ):
                 raise ProjectError("Reference compilation route identity changed.")
+            _trace(
+                path,
+                session_id,
+                "compiler_route_ready",
+                attempt_id=intent.attempt_id,
+                role="reference_compiler",
+                family=binding.family,
+                model=binding.model,
+            )
             output = await dispatch_auxiliary(
                 selected,
                 instructions=compiler.INSTRUCTIONS,
@@ -526,14 +552,27 @@ async def ensure_admitted_compilation(
                 output_tokens=compiler.OUTPUT_TOKEN_BOUND,
                 on_observation=observations.append,
             )
-    except asyncio.CancelledError:
+            _trace(
+                path,
+                session_id,
+                "compiler_dispatch_returned",
+                attempt_id=intent.attempt_id,
+                role="reference_compiler",
+                family=binding.family,
+                model=binding.model,
+            )
+    except asyncio.CancelledError as exc:
+        dispatch_error = exc
         cancelled = True
         failure = "cancelled"
-    except (TimeoutError, httpx.TimeoutException):
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        dispatch_error = exc
         failure = "deadline"
-    except ProviderRateLimitError:
+    except ProviderRateLimitError as exc:
+        dispatch_error = exc
         failure = "provider_rate_limited"
-    except Exception:  # noqa: BLE001 - never expose arbitrary provider/source exceptions
+    except Exception as exc:  # noqa: BLE001 - never expose provider exception text
+        dispatch_error = exc
         failure = "not_accepted"
 
     # Structured parsing can fail *after* the adapter has settled its receipt.
@@ -553,6 +592,20 @@ async def ensure_admitted_compilation(
         elif failure == "not_accepted" and proved:
             failure = "response_not_accepted"
 
+    _trace(
+        path,
+        session_id,
+        "compiler_receipt_checked",
+        attempt_id=intent.attempt_id,
+        role="reference_compiler",
+        family=binding.family if binding else None,
+        model=binding.model if binding else None,
+        receipt_state=event.receipt.state if event else None,
+        http_status=http_status,
+        status="settled" if proved else "unknown",
+        failure=failure,
+        error=dispatch_error,
+    )
     if failure is None:
         if not proved:
             failure = "settlement_unknown"
@@ -621,6 +674,19 @@ async def ensure_admitted_compilation(
             rs._save(path, saved)
             if accepted and on_verified is not None:
                 on_verified(_result_digest(stage))
+    _trace(
+        path,
+        session_id,
+        "compiler_final",
+        attempt_id=intent.attempt_id,
+        role="reference_compiler",
+        family=binding.family if binding else None,
+        model=binding.model if binding else None,
+        receipt_state=event.receipt.state if event else None,
+        http_status=http_status,
+        status="completed" if accepted else "interrupted",
+        failure=failure,
+    )
     if cancelled:
         raise asyncio.CancelledError
     return accepted
