@@ -14,7 +14,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -26,8 +26,8 @@ from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError
 from sigma.reasoning_modes import assert_effective_reasoning_mode, available_reasoning_modes
 
-Family = Literal["openai", "vertex"]
-Kind = Literal["chatgpt", "chatgpt_sponsored", "gemini", "api_key"]
+Family = Literal["openai", "vertex", "gateway"]
+Kind = Literal["chatgpt", "chatgpt_sponsored", "gemini", "api_key", "gateway"]
 Funding = Literal["personal", "sponsored", "google_project", "api_key"]
 OpenAIMode = Literal["chatgpt", "api_key"]
 
@@ -54,6 +54,10 @@ class InferenceBinding:
     # cannot distinguish the designated plan from operator API billing.
     openai_mode: OpenAIMode | None = None
     reasoning_mode: Literal["standard", "pro"] = "standard"
+    # Nonempty only for a reviewed gateway routing intent. The requested
+    # identifier stays in model; default and candidates are immutable evidence.
+    candidate_models: tuple[str, ...] = ()
+    default_candidate_model: str | None = None
 
     def __post_init__(self) -> None:
         for value in (
@@ -69,7 +73,17 @@ class InferenceBinding:
         ):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError("Incomplete inference binding")
-        if self.family == "vertex":
+        if self.family == "gateway":
+            if (
+                self.kind != "gateway"
+                or self.funding != "api_key"
+                or self.billing_project is not None
+                or self.location is not None
+                or self.openai_mode is not None
+                or self.reasoning_mode != "standard"
+            ):
+                raise ValueError("Invalid gateway binding")
+        elif self.family == "vertex":
             if (
                 self.kind != "gemini"
                 or self.funding != "google_project"
@@ -110,6 +124,32 @@ class InferenceBinding:
             # Live selection and credential fences must separately verify access.
             raise ValueError("Pro reasoning requires a reviewed API-key Responses transport.")
 
+        # Historical bindings must not acquire gateway routing authority. JSON
+        # persistence rehydrates tuples as lists; restore the immutable shape.
+        candidates = self.candidate_models
+        if not isinstance(candidates, (tuple, list)):
+            raise ValueError("Invalid candidate model evidence")
+        if any(
+            not isinstance(model, str) or not model or model.strip() != model
+            for model in candidates
+        ):
+            raise ValueError("Invalid candidate model identity")
+        candidates = tuple(candidates)
+        if (
+            len(set(candidates)) != len(candidates)
+            or (bool(candidates) != (self.default_candidate_model is not None))
+            or (candidates and self.default_candidate_model not in candidates)
+            or (candidates and self.family != "gateway")
+        ):
+            raise ValueError("Invalid gateway candidate model set")
+        object.__setattr__(self, "candidate_models", candidates)
+
+    def permits_served_model(self, observed: object) -> bool:
+        """Exact model identity, never vendor-prefix or mutable catalog matching."""
+        return isinstance(observed, str) and (
+            observed in self.candidate_models if self.candidate_models else observed == self.model
+        )
+
     def effective_openai_mode(self) -> OpenAIMode:
         if self.family != "openai":
             raise ValueError("Not an OpenAI binding")
@@ -147,6 +187,8 @@ class UsageObservation:
     cached_input_tokens: int | None
     reasoning_output_tokens: int | None
     invalid: bool = False
+    # A disjoint child bucket of input_tokens; absent is not a claim of zero.
+    cache_write_input_tokens: int | None = None
 
 
 def _count(data: Mapping[str, Any], key: str) -> int | None:
@@ -293,6 +335,10 @@ class AttemptReceipt:
     # Authenticated physical response evidence, not the requested binding.
     # Absent for legacy/Standard, unverified and uncertain attempts.
     observed_effective_mode: Literal["pro"] | None = None
+    # Exact authenticated gateway evidence, not the requested intent. Effort
+    # may be unreported. Legacy receipts omit these fields from their digest.
+    observed_served_model: str | None = None
+    observed_served_effort: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -823,4 +869,193 @@ async def dispatch_openai(
                 raise ProjectError("Invalid inference output.")
             if any(part.get("type") == "refusal" for part in content):
                 raise ProjectError("Inference response was refused.")
+    return raw
+
+
+@dataclass(frozen=True, repr=False)
+class GatewayExchange:
+    """Bounded adapter-normalized Responses result and physical evidence."""
+
+    raw: dict[str, Any]
+    receipt: AttemptReceipt
+    provider_request_id: str | None = None
+    retry_after_seconds: float | None = None
+
+
+class GatewayResponsesAdapter(Protocol):
+    """Code-owned registered adapter; never constructed from a browser DTO.
+
+    The adapter owns the exact fixed HTTPS origin/path, allowed fields, model
+    capabilities, wire preparation, bounded parsing and error normalization.
+    It must not follow redirects, use ambient proxies, retry, or send outside
+    that origin. The shared dispatcher owns the actual authority/claim and
+    settlement, so the adapter receives its ephemeral credential only once
+    that claim commits. A test transport is supplied only by server composition.
+    """
+
+    def prepare(
+        self, binding: InferenceBinding, payload: Mapping[str, Any], limits: Limits
+    ) -> WireAdmission: ...
+
+    async def send(
+        self,
+        wire: WireAdmission,
+        *,
+        token: str,
+        limits: Limits,
+        transport: httpx.AsyncBaseTransport | None,
+    ) -> GatewayExchange: ...
+
+
+def _gateway_evidence_id(value: str | None, token: str) -> str | None:
+    # Model IDs are opaque vendor-qualified strings, not arbitrary response text.
+    if (
+        isinstance(value, str)
+        and token not in value
+        and re.fullmatch(r"[A-Za-z0-9_./:-]{1,256}", value)
+    ):
+        return value
+    return None
+
+
+async def dispatch_gateway(
+    adapter: GatewayResponsesAdapter,
+    binding: InferenceBinding,
+    payload: Mapping[str, Any],
+    *,
+    limits: Limits,
+    authority: AttemptAuthority,
+    transport: httpx.AsyncBaseTransport | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
+) -> dict[str, Any]:
+    """Dispatch one explicitly registered gateway attempt, preserving old paths.
+
+    A registration supplies the adapter and authority together. Neither a
+    provider-looking model prefix nor wire compatibility grants that authority.
+    """
+    if binding.family != "gateway" or binding.kind != "gateway":
+        raise ProjectError("Invalid gateway transport binding.")
+    wire = adapter.prepare(binding, payload, limits)
+    if wire != admit_wire(binding, wire.body, limits):
+        raise ProjectError("Prepared gateway wire changed.")
+    serialized = json.loads(wire.body)
+    if not isinstance(serialized, dict) or serialized.get("model") != binding.model:
+        raise ProjectError("Prepared gateway model binding changed.")
+    cap = serialized.get("max_output_tokens")
+    if type(cap) is not int or cap <= 0 or cap > wire.output_limit:
+        raise ProjectError("Missing or invalid gateway output bound.")
+    claim_id = uuid4().hex
+    deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
+    async with asyncio.timeout_at(deadline):
+        lease = await _lease(authority, binding)
+        credential = lease.credential
+        if credential.get("mode") != "gateway" or credential.get("status") != "connected":
+            raise ProjectError("Gateway credential transport changed.")
+        token = credential.get("token")
+        if not isinstance(token, str) or not token:
+            raise ProjectError("Gateway credential unavailable.")
+        _assert_credential_absent(wire.body, token)
+    receipt = AttemptReceipt("unknown")
+    terminal_reason = None
+    provider_request_id = None
+    retry_after_seconds = None
+    admission_started = False
+    admitted = False
+    try:
+        async with asyncio.timeout_at(deadline):
+            admission_started = True
+            await authority.before_dispatch(wire, lease, claim_id)
+            admitted = True
+            try:
+                result = await adapter.send(wire, token=token, limits=limits, transport=transport)
+            except Exception:  # noqa: BLE001 - sanitize adapter failures
+                # Adapter exceptions can contain provider-controlled bodies or
+                # request headers. Keep only safe state and original hold.
+                raise ProjectError("Gateway inference request failed.") from None
+            raw = result.raw
+            observed = result.receipt
+            observed_model = _gateway_evidence_id(observed.observed_served_model, token)
+            observed_effort = _gateway_evidence_id(observed.observed_served_effort, token)
+            terminal = (
+                observed.state == "terminal"
+                and observed.http_status == 200
+                and observed.observed_effective_mode is None
+                and observed_model is not None
+                and binding.permits_served_model(observed_model)
+                and raw.get("model") == observed_model
+                and raw.get("status") in ("completed", "failed", "incomplete")
+                and (
+                    observed.observed_served_effort is None
+                    or observed_effort == observed.observed_served_effort
+                )
+                and (
+                    binding.candidate_models
+                    or observed_effort is None
+                    or observed_effort == binding.effort
+                )
+            )
+            receipt = replace(
+                observed,
+                state="terminal" if terminal else "unknown",
+                observed_effective_mode=None,
+                observed_served_model=observed_model,
+                observed_served_effort=observed_effort,
+            )
+            terminal_reason = raw.get("status") if terminal else None
+            provider_request_id = _safe_id(result.provider_request_id)
+            if provider_request_id is not None and token in provider_request_id:
+                provider_request_id = None
+            retry_after_seconds = _safe_retry_after(str(result.retry_after_seconds))
+    finally:
+        if admission_started:
+            await _finish(authority, binding, receipt, claim_id)
+        if admitted:
+            _emit_observation(
+                on_observation,
+                wire,
+                claim_id,
+                receipt,
+                terminal_reason,
+                provider_request_id,
+                retry_after_seconds,
+            )
+    if receipt.http_status == 429:
+        raise ProviderRateLimitError(binding.kind, retry_after_seconds)
+    if receipt.state != "terminal":
+        raise ProjectError("Gateway response did not complete for an admitted model.")
+    measured = receipt.usage.output_tokens
+    if receipt.usage.invalid or measured is None or measured > cap:
+        raise ProjectError("Gateway output bound could not be verified.")
+    # Do not accept provider-controlled evidence containing the credential,
+    # including a decoded JSON string or key. Settlement has already occurred.
+    serialized_response = json.dumps(raw, ensure_ascii=False).encode()
+    if len(serialized_response) > limits.max_response_bytes:
+        raise ProjectError("Gateway response exceeds configured limit.")
+    _assert_credential_absent(serialized_response, token)
+    if raw.get("status") == "incomplete":
+        reason = _mapping(raw.get("incomplete_details")).get("reason")
+        if reason == "max_output_tokens":
+            raise IncompleteInference(
+                "gateway", reason, _partial_openai_text(raw, limits.max_response_bytes)
+            )
+    if raw.get("status") != "completed":
+        raise ProjectError("Gateway response did not complete.")
+    output = raw.get("output")
+    if not isinstance(output, list):
+        raise ProjectError("Invalid gateway output.")
+    for item in output:
+        if not isinstance(item, dict):
+            raise ProjectError("Invalid gateway output.")
+        if item.get("type") == "message":
+            content = item.get("content")
+            if not isinstance(content, list) or any(not isinstance(part, dict) for part in content):
+                raise ProjectError("Invalid gateway output.")
+            if any(part.get("type") == "refusal" for part in content):
+                raise ProjectError("Gateway response was refused.")
+    # No unverified served-model text escapes before the terminal check.
+    if on_text_delta is not None:
+        text = _partial_openai_text(raw, limits.max_response_bytes)
+        if text:
+            on_text_delta(text)
     return raw

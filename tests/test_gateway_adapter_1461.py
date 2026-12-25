@@ -1,0 +1,473 @@
+"""A/B/E contract checks with a fixed fixture-only Responses endpoint.
+
+Only transport I/O is simulated here. These focused adapter tests are not the
+signed-in registered ingress/real ledger acceptance tests for #1461.
+"""
+
+import asyncio
+import hashlib
+import json
+import unittest
+from collections.abc import Mapping
+from dataclasses import asdict, replace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    GatewayExchange,
+    IncompleteInference,
+    InferenceBinding,
+    Limits,
+    UsageObservation,
+    WireAdmission,
+    admit_wire,
+    dispatch_gateway,
+    openai_usage,
+    prepare_openai,
+)
+from sigma.plan_stream import completed
+from sigma.projects import ProjectError
+
+FIXTURE_URL = "https://synthetic-gateway.invalid/responses"
+FIXTURE_TOKEN = "gateway-fixture-token"
+LIMITS = Limits(5, 20000, 20000, 100)
+BINDING = InferenceBinding(
+    owner="owner",
+    project="project",
+    operation_id="operation",
+    attempt_id="attempt",
+    connection_id="gateway-connection",
+    family="gateway",
+    kind="gateway",
+    funding="api_key",
+    inference_principal="gateway-key-fixture",
+    billing_project=None,
+    location=None,
+    authorization_generation="generation",
+    model="vendor-a/model",
+    effort="medium",
+)
+
+
+def payload(binding: InferenceBinding) -> dict[str, Any]:
+    return {
+        "model": binding.model,
+        "reasoning": {"effort": binding.effort},
+        "input": "fixture evidence",
+        "max_output_tokens": LIMITS.output_tokens,
+        "stream": True,
+    }
+
+
+class FixtureGatewayAdapter:
+    """Test-only adapter; never mounting or calling a real provider."""
+
+    def prepare(
+        self, binding: InferenceBinding, content: Mapping[str, Any], limits: Limits
+    ) -> WireAdmission:
+        if (
+            binding.family != "gateway"
+            or content.get("model") != binding.model
+            or content.get("reasoning") != {"effort": binding.effort}
+            or content.get("stream") is not True
+            or content.keys()
+            != {"model", "reasoning", "input", "max_output_tokens", "stream"}
+        ):
+            raise ProjectError("Invalid fixture gateway request.")
+        allowed = {"vendor-a/model": "medium", "vendor-b/model": "high", "fixture/auto": "medium"}
+        if allowed.get(binding.model) != binding.effort:
+            raise ProjectError("Unsupported fixture model/effort.")
+        body = httpx.Request("POST", FIXTURE_URL, json=content).content
+        return admit_wire(binding, body, limits)
+
+    async def send(
+        self,
+        wire: WireAdmission,
+        *,
+        token: str,
+        limits: Limits,
+        transport: httpx.AsyncBaseTransport | None,
+    ) -> GatewayExchange:
+        if transport is None:
+            raise ProjectError("Fixture cannot send external requests.")
+        async with (
+            httpx.AsyncClient(
+                timeout=limits.timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+                transport=transport,
+            ) as client,
+            client.stream(
+                "POST",
+                FIXTURE_URL,
+                content=wire.body,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                    "Accept-Encoding": "identity",
+                },
+            ) as response,
+        ):
+            if response.status_code != 200:
+                return GatewayExchange(
+                    {}, AttemptReceipt("unknown", http_status=response.status_code)
+                )
+            raw = await completed(
+                response,
+                max_stream_bytes=limits.max_response_bytes,
+                max_text_bytes=limits.max_response_bytes,
+                return_incomplete=True,
+                incomplete_message="Fixture gateway response did not complete.",
+            )
+        base = openai_usage(raw)
+        details = raw["usage"]["input_tokens_details"]
+        write = details.get("cache_write_tokens")
+        invalid_write = "cache_write_tokens" in details and (
+            type(write) is not int
+            or write < 0
+            or base.input_tokens is None
+            or (base.cached_input_tokens or 0) + write > base.input_tokens
+        )
+        usage = replace(
+            base,
+            cache_write_input_tokens=write if not invalid_write else None,
+            invalid=base.invalid or invalid_write,
+        )
+        return GatewayExchange(
+            raw,
+            AttemptReceipt(
+                "terminal",
+                usage,
+                200,
+                observed_served_model=raw.get("model"),
+                observed_served_effort=raw.get("reasoning", {}).get("effort"),
+            ),
+        )
+
+
+def response_stream(
+    model: str, *, effort: str = "medium", status: str = "completed", output_tokens: int = 4
+) -> str:
+    raw: dict[str, Any] = {
+        "id": "fixture-response",
+        "model": model,
+        "status": status,
+        "reasoning": {"effort": effort},
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "fixture answer"}],
+            }
+        ],
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": output_tokens,
+            "input_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 3},
+            "output_tokens_details": {"reasoning_tokens": 1},
+        },
+    }
+    if status == "incomplete":
+        raw["incomplete_details"] = {"reason": "max_output_tokens"}
+    created = {
+        "type": "response.created",
+        "sequence_number": 1,
+        "response": {"id": raw["id"]},
+    }
+    event = {"type": f"response.{status}", "sequence_number": 2, "response": raw}
+    return "".join("data: " + json.dumps(item) + "\n\n" for item in (created, event))
+
+
+class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
+    def authority(self, binding: InferenceBinding = BINDING) -> AsyncMock:
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(
+            binding, {"mode": "gateway", "status": "connected", "token": FIXTURE_TOKEN}
+        )
+        return authority
+
+    def test_exact_identity_and_legacy_wire(self):
+        legacy = replace(
+            BINDING,
+            family="openai",
+            kind="api_key",
+            inference_principal="direct-key",
+            model="gpt-6.1-sol",
+        )
+        direct_payload = {**payload(legacy), "store": False}
+        prepared = prepare_openai(legacy, direct_payload, LIMITS)
+        body = httpx.Request(
+            "POST", "https://api.openai.com/v1/responses", json=direct_payload
+        ).content
+        self.assertEqual(prepared.admission.body, body)
+        self.assertEqual(prepared.admission.body_sha256, hashlib.sha256(body).hexdigest())
+        self.assertIsNone(openai_usage({}).cache_write_input_tokens)
+        self.assertEqual(UsageObservation(1, 2, 0, 0, True).invalid, True)
+        self.assertFalse(BINDING.permits_served_model("vendor-b/model"))
+        for changes in (
+            {"kind": "api_key"},
+            {"funding": "personal"},
+            {"billing_project": "google"},
+            {"openai_mode": "api_key"},
+            {"reasoning_mode": "pro"},
+            {"candidate_models": ("vendor-a/model",)},
+            {
+                "candidate_models": ("vendor-a/model", "vendor-a/model"),
+                "default_candidate_model": "vendor-a/model",
+            },
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(BINDING, **changes)
+        candidates = replace(
+            BINDING,
+            model="fixture/auto",
+            candidate_models=("vendor-a/model", "vendor-b/model"),
+            default_candidate_model="vendor-a/model",
+        )
+        reopened = InferenceBinding(**json.loads(json.dumps(asdict(candidates))))
+        self.assertEqual(reopened, candidates)
+        self.assertTrue(reopened.permits_served_model("vendor-b/model"))
+        self.assertFalse(reopened.permits_served_model("vendor-b/other"))
+        with self.assertRaises(ValueError):
+            replace(
+                legacy,
+                candidate_models=("vendor-a/model",),
+                default_candidate_model="vendor-a/model",
+            )
+
+    async def test_two_vendors_exact_wire_claim_before_one_send(self):
+        for model, effort in (("vendor-a/model", "medium"), ("vendor-b/model", "high")):
+            with self.subTest(model=model):
+                binding = replace(BINDING, model=model, effort=effort)
+                authority = self.authority(binding)
+                sends = []
+                content = payload(binding)
+                expected = FixtureGatewayAdapter().prepare(binding, content, LIMITS)
+
+                def handler(request: httpx.Request) -> httpx.Response:
+                    authority.before_dispatch.assert_awaited_once()
+                    self.assertEqual(authority.before_dispatch.await_args.args[0], expected)
+                    self.assertEqual(str(request.url), FIXTURE_URL)
+                    self.assertEqual(request.headers["Authorization"], "Bearer " + FIXTURE_TOKEN)
+                    self.assertEqual(request.content, expected.body)
+                    sends.append(request)
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Type": "text/event-stream"},
+                        text=response_stream(model, effort=effort),
+                    )
+
+                result = await dispatch_gateway(
+                    FixtureGatewayAdapter(),
+                    binding,
+                    content,
+                    limits=LIMITS,
+                    authority=authority,
+                    transport=httpx.MockTransport(handler),
+                )
+                self.assertEqual(result["model"], model)
+                self.assertEqual(len(sends), 1)
+                authority.finish.assert_awaited_once()
+                self.assertEqual(authority.finish.await_args.args[0], binding)
+                receipt = authority.finish.await_args.args[1]
+                self.assertEqual(receipt.observed_served_model, model)
+                self.assertEqual(receipt.observed_served_effort, effort)
+                self.assertEqual(receipt.usage, UsageObservation(10, 4, 2, 1, False, 3))
+                self.assertEqual(
+                    authority.finish.await_args.args[2],
+                    authority.before_dispatch.await_args.args[2],
+                )
+
+    async def test_outside_set_and_incomplete_are_never_accepted(self):
+        binding = replace(
+            BINDING,
+            model="fixture/auto",
+            candidate_models=("vendor-a/model", "vendor-b/model"),
+            default_candidate_model="vendor-a/model",
+        )
+        for model, status, terminal in (
+            ("vendor-c/model", "completed", "unknown"),
+            ("vendor-a/model", "incomplete", "terminal"),
+        ):
+            authority = self.authority(binding)
+            result = httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text=response_stream(model, status=status),
+            )
+            with self.assertRaises(
+                IncompleteInference if status == "incomplete" else ProjectError
+            ):
+                await dispatch_gateway(
+                    FixtureGatewayAdapter(),
+                    binding,
+                    payload(binding),
+                    limits=LIMITS,
+                    authority=authority,
+                    transport=httpx.MockTransport(lambda _: result),
+                )
+            receipt = authority.finish.await_args.args[1]
+            self.assertEqual(receipt.state, terminal)
+            self.assertEqual(receipt.observed_served_model, model)
+
+    async def test_no_send_before_claim_and_cancel_keeps_unknown(self):
+        authority = self.authority()
+        authority.before_dispatch.side_effect = ProjectError("stale")
+        sends = []
+
+        def denied(request):
+            sends.append(request)
+            raise AssertionError("unexpected network request")
+
+        with self.assertRaises(ProjectError):
+            await dispatch_gateway(
+                FixtureGatewayAdapter(),
+                BINDING,
+                payload(BINDING),
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(denied),
+            )
+        self.assertEqual(sends, [])
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+
+        authority = self.authority()
+        entered = asyncio.Event()
+
+        async def blocked(request):
+            sends.append(request)
+            entered.set()
+            await asyncio.Event().wait()
+            raise AssertionError("cancel must interrupt the request")
+
+        task = asyncio.create_task(
+            dispatch_gateway(
+                FixtureGatewayAdapter(),
+                BINDING,
+                payload(BINDING),
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(blocked),
+            )
+        )
+        await entered.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(len(sends), 1)
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+
+    async def test_wrong_lease_missing_bound_and_redirect_do_not_escape(self):
+        authority = self.authority()
+        authority.resolve.return_value = CredentialLease(
+            BINDING, {"mode": "api_key", "status": "connected", "token": FIXTURE_TOKEN}
+        )
+        with self.assertRaises(ProjectError):
+            await dispatch_gateway(
+                FixtureGatewayAdapter(),
+                BINDING,
+                payload(BINDING),
+                limits=LIMITS,
+                authority=authority,
+            )
+        authority.before_dispatch.assert_not_awaited()
+        authority = self.authority()
+        with self.assertRaises(ProjectError):
+            await dispatch_gateway(
+                FixtureGatewayAdapter(),
+                BINDING,
+                {**payload(BINDING), "max_output_tokens": None},
+                limits=LIMITS,
+                authority=authority,
+            )
+        authority.before_dispatch.assert_not_awaited()
+        sends = []
+
+        def redirect(request: httpx.Request) -> httpx.Response:
+            sends.append(str(request.url))
+            return httpx.Response(307, headers={"Location": "https://other.invalid/redirect"})
+
+        with self.assertRaises(ProjectError):
+            await dispatch_gateway(
+                FixtureGatewayAdapter(),
+                BINDING,
+                payload(BINDING),
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(redirect),
+            )
+        self.assertEqual(sends, [FIXTURE_URL])
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+
+    async def test_candidate_success_preserves_requested_intent_and_cap_excess_denied(self):
+        binding = replace(
+            BINDING,
+            model="fixture/auto",
+            candidate_models=("vendor-a/model", "vendor-b/model"),
+            default_candidate_model="vendor-a/model",
+        )
+        for output_tokens in (5, LIMITS.output_tokens + 1):
+            authority = self.authority(binding)
+            transport = httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200,
+                    headers={"Content-Type": "text/event-stream"},
+                    text=response_stream(
+                        "vendor-b/model", effort="high", output_tokens=output_tokens
+                    ),
+                )
+            )
+            if output_tokens > LIMITS.output_tokens:
+                with self.assertRaises(ProjectError):
+                    await dispatch_gateway(
+                        FixtureGatewayAdapter(),
+                        binding,
+                        payload(binding),
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=transport,
+                    )
+            else:
+                result = await dispatch_gateway(
+                    FixtureGatewayAdapter(),
+                    binding,
+                    payload(binding),
+                    limits=LIMITS,
+                    authority=authority,
+                    transport=transport,
+                )
+                self.assertEqual(result["model"], "vendor-b/model")
+            self.assertEqual(authority.finish.await_args.args[0].model, "fixture/auto")
+            receipt = authority.finish.await_args.args[1]
+            self.assertEqual(receipt.observed_served_model, "vendor-b/model")
+            self.assertEqual(receipt.observed_served_effort, "high")
+            # Preserve real over-cap usage, not a clamped fabricated receipt.
+            self.assertEqual(receipt.usage.output_tokens, output_tokens)
+
+    async def test_nonterminal_stream_keeps_original_unknown_and_no_text(self):
+        authority = self.authority()
+        deltas: list[str] = []
+        partial = response_stream(BINDING.model).split("\n\n", 1)[0] + "\n\n"
+        with self.assertRaises(ProjectError):
+            await dispatch_gateway(
+                FixtureGatewayAdapter(),
+                BINDING,
+                payload(BINDING),
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(
+                        200, headers={"Content-Type": "text/event-stream"}, text=partial
+                    )
+                ),
+                on_text_delta=deltas.append,
+            )
+        self.assertEqual(deltas, [])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
