@@ -1,8 +1,10 @@
 import { GeminiRequestError, geminiRead } from './gemini-connection-errors';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import SigmaSelect from './SigmaSelect';
+import ProviderErrorToast from './ProviderErrorToast';
 import { isDefinitiveProviderRejection } from './provider-ui-transport';
 import type { ProviderUiTransport } from './ProviderUi';
+import { parseProjectDiscovery, preselectedProject, canConfirmProject, projectDiscoveryIssue, type ProjectDiscovery } from './provider-ui-contract';
 import type { GeminiSetupPath } from './provider-session-fence';
 
 export type GeminiConnectionSummary = {
@@ -10,8 +12,6 @@ export type GeminiConnectionSummary = {
   project_id: string; status: 'confirmed' | 'reauthorize';
 };
 type Pending = { pending_id: string; account_label: string };
-type Project = { project_id: string; display_name: string };
-type Discovery = { projects: Project[]; manual_allowed: boolean; discovery_status: string };
 type Attempt = { id: string; kind: 'attempt' | 'pending' };
 class ConnectionError extends GeminiRequestError {
   constructor(code: string, stage: string, diagnostic?: unknown, status?: number) {
@@ -66,7 +66,7 @@ export default forwardRef<GeminiSetupActions, {
   const starting = useRef(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
-  const [discovery, setDiscovery] = useState<Discovery | null>(null);
+  const [discovery, setDiscovery] = useState<ProjectDiscovery | null>(null);
   const [manual, setManual] = useState(false);
   const [project, setProject] = useState('');
   const [uncertain, setUncertain] = useState(false);
@@ -139,12 +139,10 @@ export default forwardRef<GeminiSetupActions, {
       closePopup();
       if (controller.signal.aborted) { await cancelAttempt(); return; }
       const result = await geminiRead(() => setupRequest(transport, 'projects', {pending_id: staged!.pending_id}, controller.signal), controller.signal);
-      if (!result || !Array.isArray(result.projects) || typeof result.manual_allowed !== 'boolean' || result.confirmation_required !== true ||
-          !result.projects.every(row => record(row) && typeof row.project_id === 'string' && typeof row.display_name === 'string')) throw new Error('Invalid Google Cloud project list.');
-      const projects = result.projects as Project[];
+      const found = parseProjectDiscovery(staged.pending_id, staged.account_label, result);
       if (!controller.signal.aborted) {
-        setPending(staged); setDiscovery({projects, manual_allowed: result.manual_allowed, discovery_status: String(result.discovery_status)});
-        setManual(projects.length === 0); setProject(projects.length === 1 ? projects[0].project_id : '');
+        setPending(staged); setDiscovery(found);
+        setManual(false); setProject(preselectedProject(found)); setError(projectDiscoveryIssue(found) ?? '');
       }
     } catch (cause) {
       closePopup();
@@ -156,7 +154,7 @@ export default forwardRef<GeminiSetupActions, {
   }
   async function confirm() {
     if (committing.current || busy || uncertain || !pending || !discovery || !project) return;
-    if (manual ? !discovery.manual_allowed || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) : !discovery.projects.some(row => row.project_id === project)) return;
+    if (!canConfirmProject(discovery, project, manual)) return;
     const controller = new AbortController(); flow.current = controller;
     committing.current = true; onCommittingChange(true); onBusyChange(true); setBusy(true); setError('');
     try {
@@ -182,21 +180,18 @@ export default forwardRef<GeminiSetupActions, {
       {busy && <p role="status" className="settings-hint">{committing.current ? 'Verifying project…' : 'Waiting for Google account authorization…'}</p>}
       {pending && discovery && <>
         <p className="settings-hint">{pending.account_label}</p>
-        <div className="model-provider-project">
+        {(discovery.projects.length > 0 || discovery.manual_allowed) && <div className="model-provider-project">
           <span>Google Cloud project</span>
-          {!manual && <SigmaSelect ariaLabel="Google Cloud project" className="sigma-select-compact" value={project}
-            options={[{value: '', label: 'Choose a project', disabled: true}, ...discovery.projects.map(row => ({value: row.project_id, label: row.display_name + ' (' + row.project_id + ')'}))]}
+          {!manual && discovery.projects.length > 0 && <SigmaSelect ariaLabel="Google Cloud project" className="sigma-select-compact" value={project}
+            options={[{value: '', label: 'Choose a project', disabled: true}, ...discovery.projects.map(row => ({value: row.project_id, label: row.label + ' (' + row.project_id + ')'}))]}
             onChange={value => {if (value !== project) {setProject(value); setError('');}}} disabled={busy || uncertain}/>}
           {discovery.manual_allowed && <label><input type="checkbox" checked={manual} disabled={busy || uncertain}
             onChange={event => {setManual(event.target.checked); setProject(''); setError('');}}/> Enter project ID manually</label>}
           {manual && <input aria-label="Google Cloud project ID" value={project} disabled={busy || uncertain || !discovery.manual_allowed} onChange={event => setProject(event.target.value.trim())}/>}
-          {discovery.discovery_status !== 'complete' && <p className="settings-hint">Project discovery was incomplete. Enter an authorized project ID manually if available.</p>}
-          <button type="button" className="text-view-link" disabled={busy || uncertain || !project} onClick={() => void confirm()}>Confirm project</button>
-        </div>
+          {discovery.projects.length > 0 && discovery.discovery_status !== 'ready' && <p className="settings-hint">Project discovery was incomplete. Enter an authorized project ID manually if available.</p>}
+          {(discovery.projects.length > 0 || manual) && <button type="button" className="text-view-link" disabled={busy || uncertain || !canConfirmProject(discovery, project, manual)} onClick={() => void confirm()}>Confirm project</button>}
+        </div>}
       </>}
-      {error && <div className="request-toast model-provider-error-toast" data-kind="error" role="alert">
-        <div className="request-toast-content"><strong>Request Failed</strong><p>{error}</p></div>
-        <button type="button" className="request-toast-dismiss" aria-label="Dismiss request error" onClick={() => setError('')}>×</button>
-      </div>}
+      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
   </>;
 });

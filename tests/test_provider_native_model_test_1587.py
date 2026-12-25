@@ -105,7 +105,7 @@ class NativePersonalTests(unittest.IsolatedAsyncioTestCase):
             {"consented": 1},
             {"one_shot": 0},
             {"region": "global"},
-            {"funding": "sponsored"},
+            {"funding": "api_key"},
             {"transport": "api_key"},
             {"mode": "pro"},
             {"output_token_bound": 512},

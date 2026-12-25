@@ -44,7 +44,7 @@ from sigma.provider_router import (
     VerifiedSession,
     read_selection,
 )
-from sigma.provider_routing import CatalogScope
+from sigma.provider_routing import CatalogScope, Kind
 from sigma.provider_settings import ProviderSettings, SavedSelection
 from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
 from sigma.provider_workspace_operations import (
@@ -103,54 +103,70 @@ def binding_for(
         or not selected.catalog_current()
     ):
         raise projects.ProjectError("Pro reasoning requires verified Sponsored API-key selection.")
-    if selected.kind == "gemini":
-        if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
-            raise projects.ProjectError("Selected provider transport changed.")
-        return InferenceBinding(
-            browser.owner,
-            request.project_id,
-            request.operation_id,
-            request.attempt_id or uuid4().hex,
-            scope.connection_id,
-            "vertex",
-            "gemini",
-            "google_project",
-            scope.inference_principal,
-            scope.billing_project,
-            scope.location,
-            scope.authorization_generation,
-            selected.model,
-            selected.effort,
-            reasoning_mode=selected.reasoning_mode,
-        )
-    if selected.kind == "chatgpt":
-        if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt", "api_key"):
-            raise projects.ProjectError("Selected provider transport changed.")
-        direct_key = selected.transport_mode == "api_key"
-        if direct_key != scope.inference_principal.startswith("cloud_personal_api_key:"):
-            raise projects.ProjectError("Selected provider credential method changed.")
-        return InferenceBinding(
-            browser.owner,
-            request.project_id,
-            request.operation_id,
-            request.attempt_id or uuid4().hex,
-            scope.connection_id,
-            "openai",
-            "api_key" if direct_key else "chatgpt",
-            "api_key" if direct_key else "personal",
-            scope.inference_principal,
-            None,
-            None,
-            scope.authorization_generation,
-            selected.model,
-            selected.effort,
-            reasoning_mode=selected.reasoning_mode,
-        )
-    if (
-        selected.kind != "chatgpt_sponsored"
-        or scope.family != "openai"
-        or selected.transport_mode not in (None, "api_key", "chatgpt")
-    ):
+    builder = _BINDING_BUILDERS.get(selected.kind)
+    if builder is None:
+        raise projects.ProjectError("Selected provider transport changed.")
+    return builder(browser, selected, request)
+
+
+def _gemini_binding(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
+        raise projects.ProjectError("Selected provider transport changed.")
+    return InferenceBinding(
+        browser.owner,
+        request.project_id,
+        request.operation_id,
+        request.attempt_id or uuid4().hex,
+        scope.connection_id,
+        "vertex",
+        "gemini",
+        "google_project",
+        scope.inference_principal,
+        scope.billing_project,
+        scope.location,
+        scope.authorization_generation,
+        selected.model,
+        selected.effort,
+        reasoning_mode=selected.reasoning_mode,
+    )
+
+
+def _personal_binding(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt", "api_key"):
+        raise projects.ProjectError("Selected provider transport changed.")
+    direct_key = selected.transport_mode == "api_key"
+    if direct_key != scope.inference_principal.startswith("cloud_personal_api_key:"):
+        raise projects.ProjectError("Selected provider credential method changed.")
+    return InferenceBinding(
+        browser.owner,
+        request.project_id,
+        request.operation_id,
+        request.attempt_id or uuid4().hex,
+        scope.connection_id,
+        "openai",
+        "api_key" if direct_key else "chatgpt",
+        "api_key" if direct_key else "personal",
+        scope.inference_principal,
+        None,
+        None,
+        scope.authorization_generation,
+        selected.model,
+        selected.effort,
+        reasoning_mode=selected.reasoning_mode,
+    )
+
+
+def _sponsored_binding(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.family != "openai" or selected.transport_mode not in (None, "api_key", "chatgpt"):
         raise projects.ProjectError("Selected provider transport changed.")
     return InferenceBinding(
         browser.owner,
@@ -172,6 +188,17 @@ def binding_for(
         openai_mode=selected.transport_mode,
         reasoning_mode=selected.reasoning_mode,
     )
+
+
+# The resolver owns exact scope and policy validation. Provider builders own
+# transport, funding and physical credential identity; no default builder.
+_BINDING_BUILDERS: dict[
+    Kind, Callable[[BrowserAuthority, SelectedProvider, AttemptRequest], InferenceBinding]
+] = {
+    "gemini": _gemini_binding,
+    "chatgpt": _personal_binding,
+    "chatgpt_sponsored": _sponsored_binding,
+}
 
 
 class RouteResolver:

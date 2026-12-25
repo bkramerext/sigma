@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, closing
@@ -16,8 +17,15 @@ from sigma import (
     projects,
     research_role_ingress,
 )
+from sigma.inference_adapter import InferenceBinding
 from sigma.provider_accounting import covers_requested_cost
-from sigma.provider_admission import _freeze_input_cap, _read_frozen_input_policy, _units
+from sigma.provider_admission import (
+    _binding_json,
+    _digest,
+    _freeze_input_cap,
+    _read_frozen_input_policy,
+    _units,
+)
 from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import (
@@ -48,6 +56,201 @@ def require_cumulative_input_limit(expected: int | None, requested: object) -> N
         or requested != expected
     ):
         raise projects.ProjectError("Registered research input cap changed.")
+
+
+def _retired_research_attempts(
+    db: sqlite3.Connection,
+    workspace_id: str,
+    owner: str,
+    project_id: str,
+    session_id: str,
+    record: dict[str, Any],
+    *,
+    orphaned: bool = False,
+) -> tuple[set[str], set[str]]:
+    """Find unfinished role slots whose original physical attempt cannot be reused.
+
+    Under the worker fence, an unknown (or settled but unpublished) ledger
+    attempt is closed for execution. Its liability and call count survive.
+    Fresh research may use a new ID and the original remaining budget; no
+    receipt, output, or refund is manufactured. A pre-claim checkpoint has no
+    physical call to replay. Never adopt conflicting or native allowance rows.
+    """
+    roles: set[str] = set()
+    reviews: set[str] = set()
+    closed = {"interrupted", "failed", "incomplete"}
+    if orphaned:
+        closed.add("running")
+    native_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+    ).fetchone()
+    steps = record.get("steps", [])
+    supervisor = record.get("supervisor_reviews", [])
+    for step, destination in [(step, roles) for step in steps] + [
+        (review, reviews) for review in supervisor
+    ]:
+        attempt_id = step.get("id")
+        observation = step.get("inference_observation")
+        if (
+            step.get("status") not in closed
+            or not isinstance(attempt_id, str)
+            or not attempt_id
+            or sum(item.get("id") == attempt_id for item in steps + supervisor) != 1
+            or step.get("inference_admission_version") != research_role_ingress.VERSION
+            or (
+                destination is roles
+                and (
+                    step.get("role") not in ("investigator", "skeptic")
+                    or step.get("attempt_id") != attempt_id
+                    or type(step.get("cycle")) is not int
+                    or step["cycle"] < 1
+                    or not any(
+                        branch.get("strategy_id") == step.get("strategy_id")
+                        for branch in record.get("strategy_runs", [])
+                    )
+                    or "output" in step
+                )
+            )
+        ):
+            continue
+        if (
+            native_table
+            and db.execute(
+                "SELECT 1 FROM native_session_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()
+        ):
+            continue
+        row = db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
+        call = db.execute(
+            "SELECT workspace_id,session_id,status,token_reservation FROM calls WHERE call_id=?",
+            (attempt_id,),
+        ).fetchone()
+        if row is None and call is None:
+            snapshot = db.execute(
+                "SELECT 1 FROM provider_binding_evidence_v1 WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()
+            if observation is None and snapshot is None:
+                destination.add(attempt_id)
+            continue
+        if (
+            row is None
+            or call is None
+            or row["workspace_id"] != workspace_id
+            or row["job_id"] != session_id
+            or row["operation_id"] != session_id
+            or row["conflict"]
+            or row["state"] not in ("unknown", "settled")
+            or tuple(call)
+            != (
+                workspace_id,
+                session_id,
+                "unknown" if row["state"] == "unknown" else "usage_estimated",
+                row["token_hold"],
+            )
+            or type(row["token_hold"]) is not int
+            or not 0 <= row["token_hold"] <= row["input_bound"] + row["output_bound"]
+            or (
+                row["state"] == "unknown"
+                and (
+                    row["token_hold"] != row["input_bound"] + row["output_bound"]
+                    or row["charged_units"] is not None
+                )
+            )
+            or (
+                row["funding"] != "personal"
+                and (
+                    type(row["held_units"]) is not int
+                    or row["held_units"] < 0
+                    or (
+                        row["state"] == "settled"
+                        and (
+                            type(row["charged_units"]) is not int
+                            or not 0 <= row["charged_units"] <= row["held_units"]
+                        )
+                    )
+                )
+            )
+        ):
+            continue
+        snapshot = db.execute(
+            "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 "
+            "WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        if snapshot is None or not snapshot["session_generation"]:
+            continue
+        try:
+            binding = InferenceBinding(**json.loads(snapshot["binding_json"]))
+        except (TypeError, ValueError, projects.ProjectError):
+            continue
+        if (
+            _binding_json(binding) != snapshot["binding_json"]
+            or _digest(binding) != row["binding_digest"]
+            or (binding.owner, binding.project, binding.operation_id, binding.attempt_id)
+            != (owner, project_id, session_id, attempt_id)
+            or (binding.family, binding.kind, binding.funding, binding.model, binding.effort)
+            != (row["family"], row["kind"], row["funding"], row["model"], row["effort"])
+            or (
+                observation is not None
+                and (
+                    not isinstance(observation, dict)
+                    or observation.get("attempt_id") != attempt_id
+                    or observation.get("claim_id") != row["claim_id"]
+                    or observation.get("request_sha256") != row["wire_sha"]
+                    or observation.get("request_bytes") != row["wire_bytes"]
+                    or observation.get("connection_id") != binding.connection_id
+                )
+            )
+        ):
+            continue
+        destination.add(attempt_id)
+    return roles, reviews
+
+
+def _has_unaccounted_research_calls(
+    db: sqlite3.Connection,
+    workspace_id: str,
+    owner: str,
+    project_id: str,
+    session_id: str,
+    locator: str,
+    record: dict[str, Any],
+    retired: set[str],
+) -> bool:
+    """An orphan flag may be cleared only when every unknown call is accounted for."""
+    unknown = {
+        row["call_id"]
+        for row in db.execute(
+            "SELECT call_id FROM calls WHERE session_id=? AND workspace_id=? AND status='unknown'",
+            (session_id, workspace_id),
+        )
+    }
+    curation = {
+        row.get("admitted_attempt_id")
+        for row in record.get("obligation_curation_attempts", [])
+        if isinstance(row, dict)
+        and row.get("attempt_status") in ("registered_pending", "registered_unknown")
+    }
+    if (
+        curation & unknown
+        and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='admitted_research_auxiliary_intents_v1'"
+        ).fetchone()
+    ):
+        proven_curation = {
+            row["attempt_id"]
+            for row in db.execute(
+                "SELECT attempt_id FROM admitted_research_auxiliary_intents_v1 "
+                "WHERE session_id=? AND owner=? AND workspace_id=? AND project_id=? "
+                "AND locator=? AND purpose='obligation_curation' AND closed=1",
+                (session_id, owner, workspace_id, project_id, locator),
+            )
+        }
+        unknown -= curation & proven_curation
+    return bool(unknown - retired)
 
 
 class FundedResearchJobs:
@@ -327,6 +530,34 @@ class FundedResearchJobs:
                     raise projects.ProjectError("Research budget is not durably registered.")
                 self._check_budget(db, workspace_id, identity[0])
 
+    def retired_research_attempts(self, path: str, record: dict[str, Any]) -> tuple[set[str], bool]:
+        """Read closed attempts and whether older orphaned work remains unaccounted."""
+        identity = self._identity(path, record)
+        with role_fence(self.browser) as live:
+            workspace_id = locked_job_quota(
+                live, self.browser.owner, self.funding
+            ).workspace.workspace_id
+            with cloud_research._transaction() as db:
+                self._schema(db)
+                if self._check_job(db, identity, self.browser.owner, workspace_id) is None:
+                    return set(), True
+                _admission_schema(db)
+                self._check_budget(db, workspace_id, identity[0])
+                roles, reviews = _retired_research_attempts(
+                    db, workspace_id, self.browser.owner, identity[1], identity[0], record
+                )
+                blocked = _has_unaccounted_research_calls(
+                    db,
+                    workspace_id,
+                    self.browser.owner,
+                    identity[1],
+                    identity[0],
+                    identity[3],
+                    record,
+                    roles | reviews,
+                )
+                return roles, blocked
+
     def _identity(self, path: str, record: dict[str, Any]) -> tuple[str, str, str, str]:
         return self._identity_for(self.browser, path, record)
 
@@ -522,7 +753,7 @@ class FundedResearchJobs:
             ):
                 raise projects.ProjectError("Funded research worker ownership changed.")
             # The caller has left provider I/O and holds the worker lock.
-            # An absent receipt is unknown, never a refund or a replay permit.
+            # An absent receipt is unknown; retain its full budget liability.
             db.execute(
                 "UPDATE calls SET status='unknown',updated_at=? "
                 "WHERE session_id=? AND workspace_id=? AND status='reserved'",
@@ -635,47 +866,34 @@ def recover_registered_orphan_job(
                 locator,
                 expected_epoch=job["process_epoch"],
             )
-            # A closed curation attempt can use the existing explicit fallback;
-            # every other unknown physical call is a replay blocker, even if the
-            # corresponding domain checkpoint was lost.
-            curation = {
-                row.get("admitted_attempt_id")
-                for row in record.get("obligation_curation_attempts", [])
-                if isinstance(row, dict)
-                and row.get("attempt_status") in ("registered_pending", "registered_unknown")
-            }
-            unknown = {
-                row["call_id"]
-                for row in db.execute(
-                    "SELECT call_id FROM calls WHERE session_id=? AND workspace_id=? "
-                    "AND status='unknown'",
-                    (run_id, workspace.workspace_id),
-                )
-            }
-            if (
-                curation & unknown
-                and db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' "
-                    "AND name='admitted_research_auxiliary_intents_v1'"
-                ).fetchone()
-            ):
-                proven_curation = {
-                    row["attempt_id"]
-                    for row in db.execute(
-                        "SELECT attempt_id FROM admitted_research_auxiliary_intents_v1 "
-                        "WHERE session_id=? AND owner=? AND workspace_id=? AND project_id=? "
-                        "AND locator=? AND purpose='obligation_curation' AND closed=1",
-                        (run_id, browser.owner, workspace.workspace_id, project_id, locator),
-                    )
-                }
-                unknown -= curation & proven_curation
+            # Retire the old role attempts, not their financial liabilities.
+            # A new worker uses fresh claims under the original session cap.
+            roles, reviews = _retired_research_attempts(
+                db,
+                workspace.workspace_id,
+                browser.owner,
+                project_id,
+                run_id,
+                record,
+                orphaned=True,
+            )
+            blocked = _has_unaccounted_research_calls(
+                db,
+                workspace.workspace_id,
+                browser.owner,
+                project_id,
+                run_id,
+                locator,
+                record,
+                roles | reviews,
+            )
             if job["status"] != "interrupted":
                 db.execute(
                     "UPDATE jobs SET status='interrupted',updated_at=? "
                     "WHERE session_id=? AND workspace_id=? AND process_epoch=?",
                     (stamp, run_id, workspace.workspace_id, job["process_epoch"]),
                 )
-            return bool(unknown)
+            return blocked
 
 
 def _has_auxiliary_headroom(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
@@ -35,6 +36,7 @@ from sigma.inference_adapter import (
 from sigma.projects import ProjectError, inspect_project, project_write_lock
 from sigma.provider_accounting import covers_requested_cost
 from sigma.provider_pmt import pmt_for_binding
+from sigma.research_attempt_diagnostics import RoleAttemptDiagnostics
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
 
 
 TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
+_LOG = logging.getLogger("sigma.lifecycle.research")
 
 
 @dataclass(frozen=True)
@@ -234,11 +237,65 @@ def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
     return any(review.get("status") == "running" for review in record.get("supervisor_reviews", []))
 
 
+def _retired_role_ids(
+    record: dict[str, Any], path: str, lifecycle: FundedLifecycle | None
+) -> tuple[set[str], bool]:
+    from sigma.provider_job_lifecycle import FundedResearchJobs
+
+    if not isinstance(lifecycle, FundedResearchJobs):
+        return set(), True
+    if not record.get("admitted_orphan_recovery_blocked") and not any(
+        step.get("status") != "completed" for step in record["steps"]
+    ):
+        return set(), False
+    return lifecycle.retired_research_attempts(path, record)
+
+
+def _unresolved_roles(record: dict[str, Any], retired: set[str]) -> bool:
+    return any(
+        step.get("status") != "completed" and step.get("id") not in retired
+        for step in record["steps"]
+    )
+
+
+def _restore_retired_role_frontier(record: dict[str, Any], retired: set[str]) -> None:
+    """Return only the unaccepted role slot to the frontier; keep attempt history.
+
+    The Investigator advances the lane's cycle when it starts, so an abandoned
+    Investigator must restore that counter. An abandoned Skeptic retains the
+    accepted Investigator and its pending evidence unchanged.
+    """
+    for step in record["steps"]:
+        if step.get("id") not in retired:
+            continue
+        strategy_id, role, cycle = step["strategy_id"], step["role"], step["cycle"]
+        if rs._accepted_role_slot(record, strategy_id, role, cycle):
+            continue
+        branch = _branch(record, strategy_id)
+        if role == "investigator":
+            if (
+                branch["cycle"] not in (cycle - 1, cycle)
+                or branch.get("pending_investigation") is not None
+                or branch.get("pending_skeptic") is not None
+            ):
+                raise ProjectError("Saved research cannot safely resume the unfinished step.")
+            branch["cycle"] = cycle - 1
+        elif (
+            branch["cycle"] != cycle
+            or branch.get("pending_investigation") is None
+            or branch.get("pending_skeptic") is not None
+        ):
+            raise ProjectError("Saved research cannot safely resume the unfinished step.")
+
+
 def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # Unsupported auxiliary/provider paths must not silently spend using a
     # historical connection. Preserve frozen policies; fail before any I/O.
     if record.get("admitted_orphan_recovery_blocked"):
-        raise ProjectError("Research restart requires explicit attempt reconciliation.")
+        raise ProjectError(
+            "Research is paused because an earlier provider request has an unknown "
+            "outcome. Saved findings are intact."
+        )
     settings = record.get("session_settings") or {}
     compiler = record.get("reference_compilation") or {}
     attention = record.get("obligation_attention") or {}
@@ -384,9 +441,12 @@ async def run_admitted_portfolio(
             if (
                 record["status"] not in {"queued", "running"}
                 or _unreconciled_supervisor(record)
-                or any(step.get("status") != "completed" for step in record["steps"])
+                or _unresolved_roles(record, _retired_role_ids(record, path, lifecycle)[0])
             ):
-                raise ProjectError("Research restart requires explicit attempt reconciliation.")
+                raise ProjectError(
+                    "Research is paused because an earlier provider request has an unknown "
+                    "outcome. Saved findings are intact."
+                )
             rs._tasks[session_id] = task
         await rs._worker(session_id, path)
     finally:
@@ -417,9 +477,12 @@ async def _launch_owned_worker(
         if (
             record["status"] != "queued"
             or _unreconciled_supervisor(record)
-            or any(step.get("status") != "completed" for step in record["steps"])
+            or _unresolved_roles(record, _retired_role_ids(record, path, lifecycle)[0])
         ):
-            raise ProjectError("Research restart requires explicit attempt reconciliation.")
+            raise ProjectError(
+                "Research is paused because an earlier provider request has an unknown "
+                "outcome. Saved findings are intact."
+            )
         from sigma.provider_job_lifecycle import (
             FundedResearchJobs,
             require_cumulative_input_limit,
@@ -769,7 +832,7 @@ def _recover_registered_checkpoint_locked(
                 finished_at=stamp,
             )
             rs._record_guidance_interruption(record, step, "interrupted")
-            blocked = changed = True
+            changed = True
     for review in record.get("supervisor_reviews", []):
         if review.get("status") == "running":
             review.update(
@@ -778,7 +841,7 @@ def _recover_registered_checkpoint_locked(
                 token_usage_status="unavailable",
                 finished_at=stamp,
             )
-            blocked = changed = True
+            changed = True
     compiler = record.get("reference_compilation") or {}
     if compiler.get("status") == "running":
         compiler.update(status="interrupted", usage_status="unknown")
@@ -807,8 +870,7 @@ def _recover_registered_checkpoint_locked(
     if not changed:
         return
     record["message"] = (
-        "Backend restarted with unresolved provider work. Its outcome and billing "
-        "remain uncertain; no attempt will be replayed."
+        "Backend restarted with unfinished provider work. Saved research is intact."
         if blocked
         else "Backend restarted. Saved research is paused for explicit Resume."
     )
@@ -897,6 +959,12 @@ async def prepare_admitted_resume(
             }:
                 lifecycle.validate_resume_budget(path, record)
                 _recover_registered_checkpoint_locked(path, record, lifecycle.browser)
+            retired, unaccounted = _retired_role_ids(record, path, lifecycle)
+            recovered_flag = bool(
+                record.get("admitted_orphan_recovery_blocked") and not unaccounted
+            )
+            if recovered_flag:
+                record.pop("admitted_orphan_recovery_blocked")
             validate_admitted_configuration(record, path)
             queued = record["status"] == "queued"
             if record["status"] not in {"paused", "stopped", "queued"}:
@@ -906,10 +974,11 @@ async def prepare_admitted_resume(
             task = rs._tasks.get(session_id)
             if task is not None and not task.done():
                 raise ProjectError("Research worker is still releasing resources.")
-            if _unreconciled_supervisor(record) or any(
-                step.get("status") != "completed" for step in record["steps"]
-            ):
-                raise ProjectError("Research restart requires explicit attempt reconciliation.")
+            if _unreconciled_supervisor(record) or _unresolved_roles(record, retired):
+                raise ProjectError(
+                    "Research is paused because an earlier provider request has an unknown "
+                    "outcome. Saved findings are intact."
+                )
             if record["calls_used"] >= record["call_limit"]:
                 raise ProjectError("No remaining research call budget.")
             if not any(
@@ -947,16 +1016,18 @@ async def prepare_admitted_resume(
                     or not any(branch["status"] == "queued" for branch in record["strategy_runs"])
                     or rs._call_timeout_seconds(record) <= 0
                 ):
-                    raise ProjectError("Queued research requires explicit attempt reconciliation.")
-                if presence_changed:
+                    raise ProjectError("Saved research is not ready to resume safely.")
+                if presence_changed or recovered_flag:
                     rs._save(path, record)
                     project_collaboration.advance_checkpoint_revision(path)
                 return rs._public(record)
+            _restore_retired_role_frontier(record, retired)
             # Preserve the original remaining active-time window; do not grant
-            # more time or calls automatically. Missing pause time fails closed.
+            # more time or calls automatically. Older paused records use their
+            # last durable update when no explicit pause timestamp was written.
             now = datetime.now(UTC)
             if isinstance(record.get("deadline_at"), str):
-                stopped_at = record.get("stopped_at")
+                stopped_at = record.get("stopped_at") or record.get("updated_at")
                 if not isinstance(stopped_at, str):
                     raise ProjectError("Research pause time is unavailable.")
                 stopped_for = now - datetime.fromisoformat(stopped_at)
@@ -975,7 +1046,7 @@ async def prepare_admitted_resume(
             record.update(
                 status="queued",
                 current_action="Resuming",
-                message="Research queued for fresh provider authorization.",
+                message="Research resuming from the last saved findings.",
                 updated_at=rs._now(),
             )
             rs._event(record, "resumed", record["message"])
@@ -1732,6 +1803,7 @@ async def _admitted_role_with_capacity(
             rs._save(path, record)
 
     observations: list[InferenceObservation] = []
+    diagnostics = RoleAttemptDiagnostics()
     try:
         result = await ingress.dispatch_saved_role(
             path,
@@ -1744,8 +1816,34 @@ async def _admitted_role_with_capacity(
                 ),
             ),
             on_observation=observations.append,
+            diagnostics=diagnostics,
         )
     except (Exception, asyncio.CancelledError) as exc:
+        # Only the exact original observation may describe HTTP/receipt facts.
+        receipt = (
+            observations[0].receipt
+            if len(observations) == 1 and observations[0].binding == binding
+            else None
+        )
+        http_status = receipt.http_status if receipt is not None else None
+        receipt_state = receipt.state if receipt is not None else None
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        failure_summary = diagnostics.summary(http_status, receipt_state)
+        if not cancelled:
+            _LOG.warning(
+                "research role not accepted: session_id=%s attempt_id=%s role=%s model=%s "
+                "effort=%s phase=%s http_status=%s receipt_state=%s exception_class=%s schema_issues=%s",
+                session_id,
+                identity.attempt_id,
+                role,
+                binding.model,
+                binding.effort,
+                diagnostics.phase,
+                http_status,
+                receipt_state,
+                type(exc).__name__,
+                ",".join(diagnostics.validation_issues) or "none",
+            )
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
@@ -1766,6 +1864,8 @@ async def _admitted_role_with_capacity(
                         failure_kind="admitted_attempt_not_accepted",
                         token_usage_status="unavailable",
                     )
+                    if not cancelled:
+                        saved.update(failure_stage=diagnostics.phase, reason=failure_summary)
                     if isinstance(exc, IncompleteInference):
                         saved["incomplete_reason"] = "max_output_tokens"
                     rs._record_guidance_interruption(record, saved, "interrupted")
@@ -1775,7 +1875,7 @@ async def _admitted_role_with_capacity(
                             status="paused",
                             current_action="Paused · provider attempt",
                             reason=(
-                                "Provider attempt was not accepted; explicit recovery is required."
+                                "The provider did not return a usable response. Saved findings are intact."
                             ),
                         )
                     _finish_step(record)
