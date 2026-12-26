@@ -375,6 +375,10 @@ class _ObserveReceipt:
     def gateway_adapter(self):
         return getattr(self.authority, "gateway_adapter", None)
 
+    @property
+    def gateway_candidate_efforts(self):
+        return getattr(self.authority, "gateway_candidate_efforts", ())
+
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         return await self.authority.resolve(binding)
 

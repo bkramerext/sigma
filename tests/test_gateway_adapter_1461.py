@@ -189,6 +189,10 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
         authority.resolve.return_value = CredentialLease(
             binding, {"mode": "gateway", "status": "connected", "token": FIXTURE_TOKEN}
         )
+        authority.gateway_candidate_efforts = (
+            ("vendor-a/model", "medium"),
+            ("vendor-b/model", "high"),
+        )
         return authority
 
     def test_exact_identity_and_legacy_wire(self):
@@ -299,15 +303,16 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
             candidate_models=("vendor-a/model", "vendor-b/model"),
             default_candidate_model="vendor-a/model",
         )
-        for model, status, terminal in (
-            ("vendor-c/model", "completed", "unknown"),
-            ("vendor-a/model", "incomplete", "terminal"),
+        for model, effort, status, terminal in (
+            ("vendor-c/model", "medium", "completed", "unknown"),
+            ("vendor-a/model", "incomplete", "incomplete", "terminal"),
+            ("vendor-a/model", "high", "completed", "unknown"),
         ):
             authority = self.authority(binding)
             result = httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                text=response_stream(model, status=status),
+                text=response_stream(model, effort=effort, status=status),
             )
             with self.assertRaises(IncompleteInference if status == "incomplete" else ProjectError):
                 await dispatch_gateway(

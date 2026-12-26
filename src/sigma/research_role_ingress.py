@@ -123,6 +123,10 @@ class _RoleAuthority:
     def gateway_adapter(self):
         return getattr(self.inner, "gateway_adapter", None)
 
+    @property
+    def gateway_candidate_efforts(self):
+        return getattr(self.inner, "gateway_candidate_efforts", ())
+
     def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
         source = json.loads(self.semantic["input"])
         for field in ("token", "access_token"):

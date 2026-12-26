@@ -1023,11 +1023,6 @@ async def dispatch_gateway(
                     observed.observed_served_effort is None
                     or observed_effort == observed.observed_served_effort
                 )
-                and (
-                    binding.candidate_models
-                    or observed_effort is None
-                    or observed_effort == binding.effort
-                )
             )
             receipt = replace(
                 observed,
@@ -1036,6 +1031,17 @@ async def dispatch_gateway(
                 observed_served_model=observed_model,
                 observed_served_effort=observed_effort,
             )
+            terminal_reason = raw.get("status") if terminal else None
+            candidate_efforts = getattr(authority, "gateway_candidate_efforts", ())
+            if binding.candidate_models:
+                effort_permitted = (
+                    isinstance(candidate_efforts, tuple)
+                    and (observed_model, observed_effort) in candidate_efforts
+                )
+            else:
+                effort_permitted = observed_effort is None or observed_effort == binding.effort
+            terminal = terminal and effort_permitted
+            receipt = replace(receipt, state="terminal" if terminal else "unknown")
             terminal_reason = raw.get("status") if terminal else None
             provider_request_id = _safe_id(result.provider_request_id)
             if provider_request_id is not None and token in provider_request_id:

@@ -70,6 +70,10 @@ class GatewayProviderRegistration:
         if (
             len(set(models)) != len(models)
             or self.default_candidate_model not in models
+            or next(
+                row.effort for row in self.tariffs.candidates
+                if row.model == self.default_candidate_model
+            ) != self.effort
             or self.model in models
             or any(
                 row.tariff.cache_write_input_rate is None
@@ -82,6 +86,10 @@ class GatewayProviderRegistration:
     @property
     def candidate_models(self) -> tuple[str, ...]:
         return tuple(row.model for row in self.tariffs.candidates)
+
+    @property
+    def candidate_efforts(self) -> tuple[tuple[str, str], ...]:
+        return tuple((row.model, row.effort) for row in self.tariffs.candidates)
 
     def connection_id(self, owner: str) -> str:
         return opaque_connection_id(owner, "gateway", self.inference_principal)
@@ -172,6 +180,10 @@ class GatewayAttemptAuthority:
         self.policy = policy
         self.project_fence = project_fence
         self.selection_fence = selection_fence
+
+    @property
+    def gateway_candidate_efforts(self) -> tuple[tuple[str, str], ...]:
+        return self.registration.candidate_efforts
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         async with self.registration.credential_fence(self.browser) as fresh:
