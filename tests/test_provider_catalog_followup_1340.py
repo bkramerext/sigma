@@ -214,6 +214,7 @@ class VertexPricingTests(unittest.TestCase):
 
     def test_documented_inclusive_tariff_and_conservative_bound(self):
         bounds = reviewed_vertex_bounds(self.wire())
+        assert isinstance(bounds.tariff, Tariff)
         self.assertEqual((bounds.input_tokens, bounds.output_tokens), (1_048_576, 1000))
         self.assertEqual(
             maximum_liability(bounds.tariff, bounds.input_tokens, bounds.output_tokens),
@@ -272,6 +273,7 @@ class VertexPricingTests(unittest.TestCase):
                 }
             )
             bounds = reviewed_vertex_bounds(replace(wire, binding=binding))
+            assert isinstance(bounds.tariff, Tariff)
             self.assertEqual(bounds.output_tokens, 1000)
             self.assertEqual(reviewed_vertex_capability(binding).thinking_level, effort.upper())
             self.assertEqual(
