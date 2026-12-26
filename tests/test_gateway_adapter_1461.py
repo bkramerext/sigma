@@ -9,6 +9,7 @@ import hashlib
 import json
 import unittest
 from collections.abc import Mapping
+from uuid import uuid4
 from dataclasses import asdict, replace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -1037,6 +1038,8 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
     async def _dispatch(self, binding: InferenceBinding, output_text: str):
         from unittest.mock import patch
 
+        from pydantic import BaseModel, ConfigDict
+
         from sigma.inference_adapter import dispatch_openai
         from sigma.strategy_inference_ingress import (
             AdmittedAgenticRoute,
@@ -1044,8 +1047,6 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
             infer_agentic_step,
             infer_proposal_text,
         )
-        from pydantic import BaseModel, ConfigDict
-
         class FixtureAnswer(BaseModel):
             model_config = ConfigDict(extra="forbid", strict=True)
             answer: str
@@ -1072,9 +1073,7 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                text=response_stream(
-                    "vendor-a/model", effort="medium", text_output=output_text
-                ),
+                text=response_stream("vendor-a/model", effort="medium", text_output=output_text),
             )
 
         async def dispatch(prepared, *, limits, authority, on_observation=None, **kwargs):
@@ -1088,7 +1087,9 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
 
         schema = FixtureAnswer.model_json_schema()
         with (
-            patch("sigma.strategy_inference_ingress.dispatch_proposal_openai", side_effect=dispatch),
+            patch(
+                "sigma.strategy_inference_ingress.dispatch_proposal_openai", side_effect=dispatch
+            ),
             patch("sigma.strategy_inference_ingress.dispatch_agentic_openai", side_effect=dispatch),
         ):
             proposal_route = AdmittedProposalRoute(binding, authority, LIMITS)

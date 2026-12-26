@@ -177,7 +177,6 @@ class GatewayAccountingTests(unittest.TestCase):
             },
         )
 
-
     def test_research_headroom_includes_the_maximum_gateway_candidate(self):
         from sigma.inference_adapter import Limits
         from sigma.provider_pricing import research_headroom_upper_bound

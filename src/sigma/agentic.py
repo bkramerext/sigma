@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sigma import cloud_research, cloud_workspaces, research_sessions
 from sigma.agentic_evidence import now as evidence_now
 from sigma.agentic_evidence import save as save_evidence
-from sigma.inference_adapter import InferenceBinding, InferenceObservation, Limits
+from sigma.inference_adapter import InferenceObservation, Limits
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.plan_stream import completed, failure
 from sigma.projects import (
@@ -715,7 +715,9 @@ async def agentic_events(
                     served_model = receipt.observed_served_model
                     served_effort = receipt.observed_served_effort
                     if not served_model or not served_effort:
-                        raise ProjectError("Gateway strategy receipt lacks served-model provenance.")
+                        raise ProjectError(
+                            "Gateway strategy receipt lacks served-model provenance."
+                        )
                 else:
                     served_model = binding.model
                     served_effort = binding.effort
