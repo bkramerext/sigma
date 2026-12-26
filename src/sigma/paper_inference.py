@@ -534,12 +534,9 @@ def valid_attempt_metadata(value: Any) -> bool:
     ):
         return False
     if value["provider"] == "gateway":
-        if (
-            set(value) != gateway_attributed
-            or not all(
-                isinstance(value[key], str) and 0 < len(value[key]) <= 256
-                for key in ("observed_served_model", "observed_served_effort")
-            )
+        if set(value) != gateway_attributed or not all(
+            isinstance(value[key], str) and 0 < len(value[key]) <= 256
+            for key in ("observed_served_model", "observed_served_effort")
         ):
             return False
     elif "observed_served_model" in value or "observed_served_effort" in value:

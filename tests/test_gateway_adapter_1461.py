@@ -9,10 +9,10 @@ import hashlib
 import json
 import unittest
 from collections.abc import Mapping
-from uuid import uuid4
 from dataclasses import asdict, replace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import httpx
 
@@ -1037,9 +1037,7 @@ class ProposalFixtureGatewayAdapter(FixtureGatewayAdapter):
 class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
     async def _dispatch(self, binding: InferenceBinding, output_text: str):
         from unittest.mock import patch
-
         from pydantic import BaseModel, ConfigDict
-
         from sigma.inference_adapter import dispatch_openai
         from sigma.strategy_inference_ingress import (
             AdmittedAgenticRoute,

@@ -212,9 +212,7 @@ class GatewayAccountingTests(unittest.TestCase):
             ),
         )
         ordinary = research_headroom_upper_bound(limits, vertex_enabled=False)
-        gateway = research_headroom_upper_bound(
-            limits, vertex_enabled=False, gateway_tariffs=rates
-        )
+        gateway = research_headroom_upper_bound(limits, vertex_enabled=False, gateway_tariffs=rates)
         expected_gateway = maximum_liability(
             rates,
             min(limits.max_request_bytes, 4_000_000) + 8192,
