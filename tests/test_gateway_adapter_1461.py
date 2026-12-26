@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import unittest
+from typing import cast
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 from typing import Any
@@ -17,6 +18,7 @@ from uuid import uuid4
 import httpx
 
 from sigma.inference_adapter import (
+    AttemptAuthority,
     AttemptReceipt,
     CredentialLease,
     GatewayExchange,
@@ -558,6 +560,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_explicit_provider_settings_resolve_registered_candidate_binding(self):
+        from decimal import Decimal
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
@@ -633,7 +636,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
                 "operation",
                 4,
                 100000,
-                1.0,
+                Decimal("1.0"),
                 "metered",
                 attempt_id="attempt",
             )
@@ -818,28 +821,28 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
                     prepared,
                     limits=LIMITS,
                     authority=authority,
-                    transport=httpx.MockTransport(lambda request: sends.append(request)),
+                    transport=httpx.MockTransport(
+                        lambda request: (sends.append(request), httpx.Response(500))[1]
+                    ),
                 )
             self.assertEqual(sends, [])
             finish.assert_called_once()
             self.assertEqual(finish.call_args.args[1].state, "unknown")
 
     async def test_auxiliary_credential_guard_forwards_registered_gateway_adapter(self):
-        from types import SimpleNamespace
-
         from sigma.research_auxiliary_ingress import _CredentialGuard
 
         adapter = FixtureGatewayAdapter()
-        guard = _CredentialGuard(SimpleNamespace(gateway_adapter=adapter), {})
+        inner = AsyncMock()
+        inner.gateway_adapter = adapter
+        guard = _CredentialGuard(cast(AttemptAuthority, inner), {})
         self.assertIs(guard.gateway_adapter, adapter)
 
 
-class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        from test_provider_sponsored_route_1340 import SponsoredRouteTests
+from test_provider_sponsored_route_1340 import SponsoredRouteTests
 
-        await SponsoredRouteTests.asyncSetUp(self)
 
+class RegisteredGatewayCompositionTests(SponsoredRouteTests):
     async def test_provider_registration_research_route_claims_and_settles_mocked_gateway(self):
         from contextlib import asynccontextmanager
         from decimal import Decimal
@@ -960,7 +963,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(route.binding.family, "gateway")
         self.assertEqual(route.binding.funding, "api_key")
         self.assertEqual(route.binding.model, "fixture/auto")
-        self.assertIs(route.authority.gateway_adapter, adapter)
+        self.assertIs(getattr(route.authority, "gateway_adapter", None), adapter)
 
         content = {
             "model": route.binding.model,
