@@ -48,7 +48,17 @@ def _schema(db) -> None:
 
 
 def _receipt_json(receipt: AttemptReceipt) -> str:
-    return json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":"))
+    snapshot = asdict(receipt)
+    # Preserve native allowance receipt bytes written before gateway evidence
+    # was added. Unlike registered receipt digests, native evidence includes
+    # observed_effective_mode even when absent.
+    if receipt.observed_served_model is None:
+        snapshot.pop("observed_served_model")
+    if receipt.observed_served_effort is None:
+        snapshot.pop("observed_served_effort")
+    if receipt.usage.cache_write_input_tokens is None:
+        snapshot["usage"].pop("cache_write_input_tokens")
+    return json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
 
 
 def _receipt_digest(receipt: AttemptReceipt) -> str:

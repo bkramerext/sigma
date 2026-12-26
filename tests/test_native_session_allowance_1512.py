@@ -161,10 +161,29 @@ def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
     asyncio.run(native.finish(binding, receipt, "claim-1"))
     with cloud_research._transaction() as db:
         settled = db.execute(
-            "SELECT state,receipt_sha FROM native_session_attempts_v1 WHERE attempt_id='11111111111111111111111111111111'"
+            "SELECT state,receipt_sha,receipt_json FROM native_session_attempts_v1 "
+            "WHERE attempt_id='11111111111111111111111111111111'"
         ).fetchone()
         assert settled["state"] == "settled"
         assert settled["receipt_sha"] is not None
+        # Exact legacy native bytes must still authenticate after adding
+        # optional gateway metadata to the shared receipt dataclass.
+        assert settled["receipt_json"] == json.dumps(
+            {
+                "state": "terminal",
+                "usage": {
+                    "input_tokens": 20,
+                    "output_tokens": 10,
+                    "cached_input_tokens": 0,
+                    "reasoning_output_tokens": 0,
+                    "invalid": False,
+                },
+                "http_status": 200,
+                "observed_effective_mode": None,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         assert (
             db.execute(
                 "SELECT COUNT(*) FROM calls WHERE call_id='11111111111111111111111111111111'"

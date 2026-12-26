@@ -270,7 +270,19 @@ def settled_evidence(
         effort=effort,
         budget=budget,
     )
-    if proof is None or receipt.get("usage") != asdict(proof.usage):
+    if proof is None:
+        return None
+    saved_usage = receipt.get("usage")
+    expected_usage = asdict(proof.usage)
+    # Saved pre-gateway evidence has no cache-write key. Omission is compatible
+    # only when the original receipt has no such observation, never with zero.
+    if (
+        isinstance(saved_usage, dict)
+        and "cache_write_input_tokens" not in saved_usage
+        and proof.usage.cache_write_input_tokens is None
+    ):
+        expected_usage.pop("cache_write_input_tokens")
+    if saved_usage != expected_usage:
         return None
     if step.get("token_usage") != {
         "input_tokens": proof.usage.input_tokens,

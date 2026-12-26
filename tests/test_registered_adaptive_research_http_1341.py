@@ -1056,6 +1056,31 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             assert evidence is not None
                             self.assertEqual(evidence["wire_sha256"], seen[slot])
                             self.assertIn("adaptive_history", evidence)
+                            old_receipt = dict(step["inference_observation"])
+                            old_usage = dict(old_receipt["usage"])
+                            old_usage.pop("cache_write_input_tokens", None)
+                            old_receipt["usage"] = old_usage
+                            old_step = {**step, "inference_observation": old_receipt}
+                            self.assertEqual(
+                                settled_evidence(
+                                    old_step,
+                                    path=path,
+                                    project_id=project_id,
+                                    session_id=run_id,
+                                    budget=(18, 20000000, "all_provider", Decimal(100)),
+                                ),
+                                evidence,
+                            )
+                            old_usage["cache_write_input_tokens"] = 0
+                            self.assertIsNone(
+                                settled_evidence(
+                                    old_step,
+                                    path=path,
+                                    project_id=project_id,
+                                    session_id=run_id,
+                                    budget=(18, 20000000, "all_provider", Decimal(100)),
+                                )
+                            )
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     replay = await client.post(f"{url}/start", json=payload)

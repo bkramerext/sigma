@@ -315,7 +315,7 @@ class NativeClaimsTests(unittest.TestCase):
                 "gemini-fixture",
                 "high",
             )
-            tariff = Tariff("fixture", *([Decimal(1000)] * 4))
+            tariff = Tariff("fixture", Decimal(1000), Decimal(1000), Decimal(1000), Decimal(1000))
             policy = AdmissionPolicy(
                 job.job_id,
                 job.workspace_id,

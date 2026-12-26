@@ -67,20 +67,20 @@ class FixtureGatewayAdapter:
     """Test-only adapter; never mounting or calling a real provider."""
 
     def prepare(
-        self, binding: InferenceBinding, content: Mapping[str, Any], limits: Limits
+        self, binding: InferenceBinding, payload: Mapping[str, Any], limits: Limits
     ) -> WireAdmission:
         if (
             binding.family != "gateway"
-            or content.get("model") != binding.model
-            or content.get("reasoning") != {"effort": binding.effort}
-            or content.get("stream") is not True
-            or content.keys() != {"model", "reasoning", "input", "max_output_tokens", "stream"}
+            or payload.get("model") != binding.model
+            or payload.get("reasoning") != {"effort": binding.effort}
+            or payload.get("stream") is not True
+            or payload.keys() != {"model", "reasoning", "input", "max_output_tokens", "stream"}
         ):
             raise ProjectError("Invalid fixture gateway request.")
         allowed = {"vendor-a/model": "medium", "vendor-b/model": "high", "fixture/auto": "medium"}
         if allowed.get(binding.model) != binding.effort:
             raise ProjectError("Unsupported fixture model/effort.")
-        body = httpx.Request("POST", FIXTURE_URL, json=content).content
+        body = httpx.Request("POST", FIXTURE_URL, json=payload).content
         return admit_wire(binding, body, limits)
 
     async def send(

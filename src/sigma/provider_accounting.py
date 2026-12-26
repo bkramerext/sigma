@@ -337,7 +337,7 @@ def ordinary_vertex_settlement_tariff(binding: InferenceBinding, tariff: Tariff)
 
 
 def receipt_usage_cost(
-    tariff: Tariff | None, binding: InferenceBinding, receipt: AttemptReceipt
+    tariff: Tariff | CandidateTariffs | None, binding: InferenceBinding, receipt: AttemptReceipt
 ) -> Decimal | None:
     """Reproduce the immutable tariff's receipt-based estimated liability.
 
@@ -375,6 +375,8 @@ def receipt_usage_cost(
                 return None
             selected = choices[0].tariff
         else:
+            if binding.candidate_models:
+                return None
             if receipt.observed_served_effort not in (None, binding.effort):
                 return None
             selected = tariff

@@ -435,6 +435,135 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.rows()[0]["conflict"], 1)
         self.assertEqual(self.rows()[0]["charged_units"], saved["charged_units"])
 
+    def _original_job_marker(self):
+        from sigma.provider_job_lifecycle import FundedResearchJobs
+
+        with self.transaction() as db:
+            db.execute("ALTER TABLE jobs ADD COLUMN idempotency_key TEXT")
+            db.execute("ALTER TABLE jobs ADD COLUMN session_slot INTEGER")
+            db.execute(
+                "UPDATE jobs SET project_relpath='locator',idempotency_key='key',session_slot=1"
+            )
+            FundedResearchJobs._schema(db)
+            db.execute(
+                "INSERT INTO admitted_research_jobs_v1 VALUES "
+                "('job','owner','workspace','project','locator','key')"
+            )
+
+    def _original_proof(self):
+        from sigma.provider_settlement_proof import read_original_run_attempts
+
+        with patch.object(cloud_research, "_database", return_value=self.path):
+            return read_original_run_attempts(
+                project_id="project", session_id="job", idempotency_key="key"
+            )
+
+    def test_gateway_original_run_reopens_exact_candidate_receipt(self):
+        self._original_job_marker()
+        binding = replace(
+            self.binding,
+            operation_id="job",
+            family="gateway",
+            kind="gateway",
+            funding="api_key",
+            billing_project=None,
+            location=None,
+            model="gateway-auto",
+            candidate_models=("vendor/a", "vendor/b"),
+            default_candidate_model="vendor/a",
+        )
+        standard = Tariff(
+            "a", Decimal(2), Decimal(10), Decimal(1), Decimal(10), cache_write_input_rate=Decimal(3)
+        )
+        premium = Tariff(
+            "b",
+            Decimal(8),
+            Decimal(30),
+            Decimal(3),
+            Decimal(30),
+            cache_write_input_rate=Decimal(11),
+        )
+        candidates = CandidateTariffs(
+            "frozen-v1",
+            (
+                CandidateTariff("vendor/a", "medium", standard),
+                CandidateTariff("vendor/b", "high", premium),
+            ),
+        )
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, tariff=candidates))
+        receipt = AttemptReceipt(
+            "terminal",
+            UsageObservation(40, 20, 5, 5, False, 2),
+            200,
+            observed_served_model="vendor/b",
+            observed_served_effort="high",
+        )
+        finish_intent(binding, receipt, "claim")
+        self.assertIsNone(receipt_usage_cost(standard, binding, receipt))
+        with self.transaction() as db:
+            db.execute("UPDATE jobs SET status='paused'")
+        original_rows = self.rows()
+        run = self._original_proof()
+        assert run is not None
+        self.assertTrue(run.clean)
+        self.assertEqual(len(run.attempts), 1)
+        proof = run.attempts[0].settlement
+        assert proof is not None
+        self.assertEqual(proof.model, binding.model)
+        self.assertEqual(proof.observed_served_model, "vendor/b")
+        self.assertEqual(proof.observed_served_effort, "high")
+        self.assertEqual(proof.usage, receipt.usage)
+        self.assertEqual(proof.receipt_digest, _receipt_digest(receipt))
+        self.assertEqual(proof.charged_units, original_rows[0]["charged_units"])
+        self.assertEqual(self.rows(), original_rows)
+
+        # Any mismatch must prevent a clean historical run, even if the
+        # legacy receipt and its ledger charged amount remain untouched.
+        for field, changed, restored in (
+            ("cache_write_input_tokens", 3, 2),
+            ("observed_served_model", "vendor/a", "vendor/b"),
+            ("observed_served_effort", "medium", "high"),
+            ("digest", "unrelated", _receipt_digest(receipt)),
+        ):
+            with self.subTest(field=field):
+                with self.transaction() as db:
+                    db.execute(
+                        f"UPDATE provider_receipt_gateway_evidence_v1 SET {field}=?", (changed,)
+                    )
+                invalid = self._original_proof()
+                assert invalid is not None
+                self.assertFalse(invalid.clean)
+                self.assertEqual(invalid.attempts[0].state, "unverified")
+                with self.transaction() as db:
+                    db.execute(
+                        f"UPDATE provider_receipt_gateway_evidence_v1 SET {field}=?", (restored,)
+                    )
+        with self.transaction() as db:
+            db.execute("DELETE FROM provider_receipt_gateway_evidence_v1")
+        invalid = self._original_proof()
+        assert invalid is not None
+        self.assertFalse(invalid.clean)
+        self.assertEqual(invalid.attempts[0].state, "unverified")
+        self.assertEqual(self.rows(), original_rows)
+
+    def test_original_legacy_run_does_not_require_gateway_sidecar(self):
+        self._original_job_marker()
+        binding = replace(self.binding, operation_id="job")
+        reserve_intent(self.wire(binding), "claim", self.policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        finish_intent(binding, receipt, "claim")
+        with self.transaction() as db:
+            db.execute("UPDATE jobs SET status='paused'")
+            db.execute("DROP TABLE provider_receipt_gateway_evidence_v1")
+        run = self._original_proof()
+        assert run is not None
+        self.assertTrue(run.clean)
+        proof = run.attempts[0].settlement
+        assert proof is not None
+        self.assertEqual(proof.usage, receipt.usage)
+        self.assertIsNone(proof.observed_served_model)
+        self.assertEqual(proof.receipt_digest, _receipt_digest(receipt))
+
     @unittest.skipUnless(
         "observed_served_model" in AttemptReceipt.__dataclass_fields__,
         "Cyan's agreed gateway receipt fields integrate with this isolated Blue patch",
