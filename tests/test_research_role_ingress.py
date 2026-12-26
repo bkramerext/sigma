@@ -290,6 +290,87 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rs._read(view.path, operation)["steps"][0]["output"], saved)
 
 
+    def test_gateway_admitted_evidence_keeps_requested_alias_separate_from_served_candidate(self):
+        import hashlib
+
+        from sigma.research_admitted_evidence import FIELD, VERSION, accepted_evidence, observe_wire
+
+        attempt_id = str(uuid4())
+        alias = "fixture/auto"
+        served = "vendor-b/model"
+        effort = "medium"
+        served_effort = "high"
+        context = {"objective": "A bounded question"}
+        instructions = "Investigate the stated question."
+        semantic = {
+            "input": json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+            "instructions": instructions,
+            "text": {"format": {"name": "research_investigator"}},
+        }
+        body = json.dumps(
+            {
+                "model": alias,
+                "reasoning": {"effort": effort},
+                "instructions": instructions,
+                "input": semantic["input"],
+                "stream": True,
+                "store": False,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+        projection = observe_wire(body, "gateway", semantic, attempt_id)
+        semantic_sha = hashlib.sha256(
+            json.dumps(semantic, ensure_ascii=False, separators=(",", ":")).encode()
+        ).hexdigest()
+        claim_id = str(uuid4())
+        receipt = {
+            "claim_id": claim_id,
+            "attempt_id": attempt_id,
+            "provider": "gateway",
+            "model": alias,
+            "reasoning_effort": effort,
+            "receipt_state": "terminal",
+            "request_sha256": projection["wire_sha256"],
+            "observed_served_model": served,
+            "observed_served_effort": served_effort,
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 4,
+                "cached_input_tokens": 2,
+                "reasoning_output_tokens": 1,
+                "cache_write_input_tokens": 3,
+                "invalid": False,
+            },
+        }
+        provenance = {
+            "attempt_id": attempt_id,
+            "provider": "gateway",
+            "requested_model": alias,
+            "model": served,
+            "reasoning_effort": served_effort,
+        }
+        step = {
+            "id": attempt_id,
+            "role": "investigator",
+            "status": "completed",
+            "inference_admission_version": VERSION,
+            "reasoning_effort": effort,
+            "token_usage_status": "reported",
+            "semantic_checkpoint": {
+                "role": "investigator",
+                "version": VERSION,
+                "sha256": semantic_sha,
+            },
+            FIELD: projection,
+            "inference_observation": receipt,
+            "provenance": provenance,
+        }
+        self.assertEqual(accepted_evidence(step), projection)
+        mismatched = {**step, "provenance": {**provenance, "requested_model": served}}
+        self.assertIsNone(accepted_evidence(mismatched))
+
+
 class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
     async def test_compiler_requires_settlement_and_does_not_replay(self):
         for proof, late_failure in ((True, False), (False, False), (True, True)):

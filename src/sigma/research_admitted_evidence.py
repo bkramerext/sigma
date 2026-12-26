@@ -220,6 +220,7 @@ def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
             and (
                 not isinstance(receipt.get("observed_served_model"), str)
                 or not isinstance(receipt.get("observed_served_effort"), str)
+                or provenance.get("requested_model") != receipt.get("model")
                 or provenance.get("model") != receipt.get("observed_served_model")
                 or provenance.get("reasoning_effort") != receipt.get("observed_served_effort")
             )
