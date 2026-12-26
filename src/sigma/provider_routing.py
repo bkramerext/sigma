@@ -12,7 +12,7 @@ from sigma.reasoning_modes import ReasoningMode, available_reasoning_modes
 Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored", "gateway"]
 Health = Literal["available", "unavailable", "temporarily_throttled"]
 Availability = Literal["available", "advertised", "unavailable", "temporarily_throttled"]
-_ORDER = ("chatgpt", "gemini", "chatgpt_sponsored", "gateway")
+_ORDER = ("chatgpt", "gemini", "gateway", "chatgpt_sponsored")
 
 
 @dataclass(frozen=True)
