@@ -838,13 +838,12 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(guard.gateway_adapter, adapter)
 
 
-from test_provider_sponsored_route_1340 import SponsoredRouteTests
-
-
 class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
-    fixture: SponsoredRouteTests
+    fixture: Any
 
     async def asyncSetUp(self):
+        from test_provider_sponsored_route_1340 import SponsoredRouteTests
+
         self.fixture = SponsoredRouteTests("test_registered_router_and_research_claim")
         self.addCleanup(self.fixture.doCleanups)
         await self.fixture.asyncSetUp()
