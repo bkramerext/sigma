@@ -1904,6 +1904,7 @@ async def generate_proposal(
                 raw = await _read_proposal_response(credential, headers, payload)
             cloud_research.settle_provider_attempt(cloud_attempt, raw)
             returned_model = raw.get("model", config["model"])
+            returned_effort = config["reasoning_effort"]
             if native is not None and raw.get("model") != native.selected.model:
                 raise ProjectError("Provider returned a different model; no strategy was saved.")
             provider = "openai"
@@ -1934,7 +1935,7 @@ async def generate_proposal(
                 context,
                 project_id,
                 config["model"],
-                config["reasoning_effort"],
+                returned_effort,
                 provider=provider,
                 admitted=admitted_route is not None or native is not None,
             )
