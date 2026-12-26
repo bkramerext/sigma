@@ -368,9 +368,10 @@ async def _respond_admitted_result(
             authority=route.authority,
             on_observation=observe,
         )
-        text = _response_text(
-            raw, raw.get("model") if binding.family == "gateway" else binding.model
-        )
+        served_model = raw.get("model") if binding.family == "gateway" else binding.model
+        if not isinstance(served_model, str):
+            served_model = binding.model
+        text = _response_text(raw, served_model)
     if (
         len(observations) != 1
         or observations[0].binding != binding
