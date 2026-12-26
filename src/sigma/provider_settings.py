@@ -23,7 +23,7 @@ from sigma.provider_routing import (
 )
 from sigma.reasoning_modes import ReasoningMode
 
-_SCHEMA = 7
+_SCHEMA = 8
 _APPLICATION_ID = 0x53475052
 _MAX_OWNER_RECEIPTS = 4096
 PMTSlot = Literal["primary", "secondary"]
@@ -48,6 +48,8 @@ class SavedPreference:
     model_id: str | None
     thinking_id: str | None
     mode_id: ReasoningMode = "standard"
+    # Retain version-8 saved Pro intent even on branches without its UI.
+    prefer_pro: bool | None = None
 
 
 def _identifier(value: str) -> str:
@@ -77,18 +79,28 @@ class ProviderSettings:
                 )
             }
             expected = {"provider_selection", "provider_preferences"}
-            if version in (2, 3, 4, 5, 6, 7):
+            if version in (2, 3, 4, 5, 6, 7, 8):
                 expected.add("provider_mutations")
-            if version in (5, 6, 7):
+            if version in (5, 6, 7, 8):
                 expected.add("provider_store_identity")
             if version >= 6:
                 expected.add("provider_secondary_preferences")
             if (
                 app_id not in (0, _APPLICATION_ID)
-                or version not in (0, 1, 2, 3, 4, 5, 6, _SCHEMA)
+                or version not in (0, 1, 2, 3, 4, 5, 6, 7, _SCHEMA)
                 or tables != (expected if version else set())
             ):
                 raise ValueError("Database is not an isolated provider settings store")
+            # Only the migration that first introduced this column is valid.
+            # A file merely tagged as v8 without both columns is incompatible;
+            # never overwrite it or silently manufacture its saved intent.
+            if version == 8:
+                for table in ("provider_preferences", "provider_secondary_preferences"):
+                    columns = {
+                        row[1] for row in db.execute(f"PRAGMA table_info({table})")
+                    }
+                    if not {"mode_id", "prefer_pro"} <= columns:
+                        raise ValueError("Incomplete provider settings schema 8")
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS provider_selection (
@@ -162,6 +174,12 @@ class ProviderSettings:
                     db.execute(
                         f"ALTER TABLE {table} ADD COLUMN mode_id TEXT NOT NULL "
                         "DEFAULT 'standard' CHECK(mode_id IN ('standard','pro'))"
+                    )
+            if version < 8:
+                for table in ("provider_preferences", "provider_secondary_preferences"):
+                    db.execute(
+                        f"ALTER TABLE {table} ADD COLUMN prefer_pro INTEGER "
+                        "CHECK(prefer_pro IS NULL OR prefer_pro IN (0,1))"
                     )
             self._identity = self._read_identity(db)
             db.execute(f"PRAGMA user_version = {_SCHEMA}")
@@ -243,12 +261,14 @@ class ProviderSettings:
     ) -> SavedPreference:
         table = cls._preference_table(slot)
         row = db.execute(
-            f"SELECT revision,model_id,thinking_id,mode_id FROM {table} WHERE owner=? AND connection_id=?",
+            f"SELECT revision,model_id,thinking_id,mode_id,prefer_pro FROM {table} WHERE owner=? AND connection_id=?",
             (owner, connection_id),
         ).fetchone()
         if row is None:
             return SavedPreference("0", None, None)
-        return SavedPreference(str(row[0]), row[1], row[2], row[3])
+        return SavedPreference(
+            str(row[0]), row[1], row[2], row[3], None if row[4] is None else bool(row[4])
+        )
 
     def preference(
         self, owner: str, connection_id: str, *, slot: PMTSlot = "primary"
@@ -268,14 +288,16 @@ class ProviderSettings:
         thinking_id: str,
         slot: PMTSlot,
         mode_id: ReasoningMode = "standard",
+        prefer_pro: bool | None = None,
     ) -> SavedPreference:
         table = cls._preference_table(slot)
         db.execute(
-            f"INSERT INTO {table} (owner,connection_id,revision,model_id,thinking_id,mode_id) "
-            "VALUES (?,?,1,?,?,?) "
+            f"INSERT INTO {table} (owner,connection_id,revision,model_id,thinking_id,mode_id,prefer_pro) "
+            "VALUES (?,?,1,?,?,?,?) "
             "ON CONFLICT(owner,connection_id) DO UPDATE SET revision=revision+1,"
-            "model_id=excluded.model_id,thinking_id=excluded.thinking_id,mode_id=excluded.mode_id",
-            (owner, connection_id, model_id, thinking_id, mode_id),
+            "model_id=excluded.model_id,thinking_id=excluded.thinking_id,mode_id=excluded.mode_id,"
+            "prefer_pro=excluded.prefer_pro",
+            (owner, connection_id, model_id, thinking_id, mode_id, prefer_pro),
         )
         return cls._preference(db, owner, connection_id, slot)
 
@@ -442,6 +464,7 @@ class ProviderSettings:
         model_id: str | None = None,
         thinking_id: str | None = None,
         mode_id: ReasoningMode | None = None,
+        prefer_pro: bool | None = None,
         transport_mode: str | None = None,
         current_scope: CatalogScope | None = None,
         capability: ReviewedCapability | None = None,
@@ -471,12 +494,16 @@ class ProviderSettings:
             raise ValueError("Invalid model selection state")
         if mode_id not in (None, "standard", "pro"):
             raise ValueError("Invalid reasoning Mode")
+        if prefer_pro is not None and (type(prefer_pro) is not bool or mode_id is not None):
+            raise ValueError("Invalid Pro preference")
         payload = [action, expected_revision, connection_id, model_id, thinking_id]
         # Legacy omitted-Mode (Standard) receipts keep their exact digest.
         # An explicit Mode choice is distinct from a legacy request, which
         # must not reset a saved Pro choice.
         if mode_id is not None:
             payload.extend(("mode", mode_id))
+        if prefer_pro is not None:
+            payload.extend(("prefer_pro", prefer_pro))
         # Preserve old Primary operation receipts across schema migration.
         if slot != "primary":
             payload.extend(("slot", slot))
@@ -555,6 +582,7 @@ class ProviderSettings:
                         and (staged_binding is None or model_id is None or thinking_id is None)
                     )
                     or mode_id is not None
+                    or prefer_pro is not None
                     or (not model_selection_enabled and connection_id is not None)
                     or (
                         slot == "secondary"
@@ -640,11 +668,18 @@ class ProviderSettings:
                 except ValueError:
                     error = "preference_unavailable"
                 current_pref = self._preference(db, owner, connection_id, slot)
-                # A legacy client without Mode must not silently reset a
-                # previously explicit Pro choice, even on a model change.
+                # Saved exact-Pro and optional-Pro choices are independently
+                # versioned; older clients cannot silently erase either.
                 if current_pref.mode_id == "pro" and (
-                    mode_id is None or expected_selection_revision is None
+                    (mode_id is None and prefer_pro is None) or expected_selection_revision is None
                 ):
+                    error = "preference_unavailable"
+                if prefer_pro is not None and (
+                    verified_connections[connection_id] not in ("chatgpt", "chatgpt_sponsored")
+                    or expected_selection_revision is None
+                ):
+                    error = "preference_unavailable"
+                if current_pref.prefer_pro is True and prefer_pro is None:
                     error = "preference_unavailable"
                 if chosen_mode == "pro" and (
                     verified_connections[connection_id] != "chatgpt_sponsored"
@@ -662,7 +697,14 @@ class ProviderSettings:
                     error = "stale_revision"
                 if error is None:
                     revision = self._save_preference(
-                        db, owner, connection_id, model_id, thinking_id, slot, chosen_mode
+                        db,
+                        owner,
+                        connection_id,
+                        model_id,
+                        thinking_id,
+                        slot,
+                        chosen_mode,
+                        prefer_pro,
                     ).revision
                     if expected_selection_revision is not None:
                         # Slot-aware UI saves also invalidate the owner-wide
@@ -680,8 +722,16 @@ class ProviderSettings:
                 and thinking_id is not None
             ):
                 assert connection_id is not None
+                current_pref = self._preference(db, owner, connection_id, slot)
                 self._save_preference(
-                    db, owner, connection_id, model_id, thinking_id, slot, "standard"
+                    db,
+                    owner,
+                    connection_id,
+                    model_id,
+                    thinking_id,
+                    slot,
+                    "standard",
+                    current_pref.prefer_pro,
                 )
             status = "rejected" if error is not None else "applied"
             staged_connection = connection_id if staged_binding is not None else None
@@ -768,6 +818,7 @@ class ProviderSettings:
                 pair.thinking_id,
                 "primary",
                 pair.mode_id,
+                pair.prefer_pro,
             )
             last = dict(primary.last_selected)
             last[verified_kind] = secondary_connection_id
@@ -876,6 +927,7 @@ class ProviderSettings:
                     second.thinking_id,
                     "primary",
                     second.mode_id,
+                    second.prefer_pro,
                 )
                 self._save_preference(
                     db,
@@ -885,6 +937,7 @@ class ProviderSettings:
                     first.thinking_id,
                     "secondary",
                     first.mode_id,
+                    first.prefer_pro,
                 )
                 assert primary_kind is not None and secondary_kind is not None
                 primary_last = dict(primary.last_selected)
