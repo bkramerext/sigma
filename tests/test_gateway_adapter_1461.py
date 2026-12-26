@@ -1130,7 +1130,7 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
         await self._dispatch(binding, json.dumps({"answer": "gateway candidate"}))
 
     def test_paper_attempt_retains_routing_alias_and_exact_served_candidate(self):
-        from sigma.paper_inference import PaperAttempt
+        from sigma.paper_inference import PaperAttempt, valid_attempt_metadata
 
         binding = replace(
             BINDING,
@@ -1152,4 +1152,4 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["effort"], "medium")
         self.assertEqual(metadata["observed_served_model"], "vendor-b/model")
         self.assertEqual(metadata["observed_served_effort"], "high")
-        self.assertTrue(PaperAttempt and __import__("sigma.paper_inference", fromlist=["valid_attempt_metadata"]).valid_attempt_metadata(metadata))
+        self.assertTrue(valid_attempt_metadata(metadata))
