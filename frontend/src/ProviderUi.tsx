@@ -540,9 +540,9 @@ function ProviderRadios({name, label, value, options, disabled, onChange}: {
   </div>;
 }
 
-export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true, stale = false, allowGemini = true, initialSlot = 'primary' }: {
+export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, refresh, sponsorAllowance, signedIn = true, stale = false, allowGemini = true, initialSlot = 'primary' }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
-  onClose: () => void; sponsorAllowance?: string; signedIn?: boolean; stale?: boolean; allowGemini?: boolean; initialSlot?: PMTSlot;
+  onClose: () => void; refresh?: () => Promise<void>; sponsorAllowance?: string; signedIn?: boolean; stale?: boolean; allowGemini?: boolean; initialSlot?: PMTSlot;
 }) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -589,6 +589,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [busy, setBusy] = useState(false);
   const [unresolved, setUnresolved] = useState(false);
   const [error, setError] = useState('');
+  const [statusRefreshing, setStatusRefreshing] = useState(false);
   const [handoff, setHandoff] = useState('');
   const [changing, setChanging] = useState(false);
   const [reconnectAvailable, setReconnectAvailable] = useState(false);
@@ -1031,6 +1032,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/></ProviderStep>
       {!enabled && <p className="settings-hint model-provider-caption">{slot === 'secondary' ? inventory.secondary?.configured ? 'The saved Secondary connection is unavailable.' : 'Secondary is unconfigured; these roles use Primary.' : inventory.mode === 'browse' ? 'Browse projects without a model provider.' : 'Choose a provider.'}</p>}
       {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
+      {signedIn && stale && <p className="settings-hint" role="alert">
+        Provider status could not be confirmed, so connection choices are temporarily disabled.{' '}
+        {refresh && <button type="button" className="text-view-link" disabled={statusRefreshing}
+          onClick={() => { setStatusRefreshing(true); void refresh().finally(() => setStatusRefreshing(false)); }}>
+          {statusRefreshing ? 'Checking provider status…' : 'Check provider status'}
+        </button>}
+        {' '}If the saved selection has changed, close and reopen this dialog.
+      </p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <span className="settings-hint" data-tooltip="SIGMA-funded inference; subject to the available sponsored allowance.">{sponsorAllowance ?? 'Allowance unavailable'}</span>}
       {signedIn && enabled && kind === 'chatgpt' && <ProviderStep label="Connection">
         <div className="model-provider-connection-stack">
@@ -1038,6 +1047,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
             options={[{value:'account', label:'Account sign-in'}, {value:'api_key', label:'API key'}]}
             disabled={!writable || locked || authorizing} onChange={value => void chooseMethod(value as ConnectionMethod)}/>}
           {methodReady && method === 'account' && <div className="model-provider-account-stack">
+            {!personalSupported && !stale && <span className="settings-hint" role="status">ChatGPT account sign-in is unavailable in this SIGMA session. Check your SIGMA sign-in and provider configuration.</span>}
             {accountConnected && !changing && <span className="settings-hint">{existing?.account_label ? 'Connected as ' + existing.account_label + '.' : 'Connected.'}</span>}
             {!authorizing && <button className="text-view-link" type="button" disabled={!personalSupported || locked} onClick={() => void beginAccount()}>{accountConnected ? 'Change account...' : 'Connect...'}</button>}
             {(authorizing || changing && !personal || handoff) && <div className="model-provider-inline model-provider-branch">
@@ -1196,7 +1206,7 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
         onTrigger={element => { if (element) anchor.current = element; }}/>}
     </div>
     {providerDialog && <ModelProviderDialog allowGemini={allowGemini} initialSlot={dialogSlot} inventory={inventory}
-      transport={transport} runMutation={runMutation} stale={stale} sponsorAllowance={sponsorAllowance}
+      transport={transport} runMutation={runMutation} stale={stale} refresh={refresh} sponsorAllowance={sponsorAllowance}
       onClose={() => { setProviderDialog(false); onRequestedClose?.(); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
     {stale && <button type="button" className="text-view-link" onClick={() => void refresh()}>Check provider status</button>}
   </>;
