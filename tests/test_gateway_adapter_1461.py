@@ -574,7 +574,9 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             )
 
         with TemporaryDirectory() as directory:
-            store = ProviderSettings(Path(directory) / "provider-settings.sqlite3", explicit_only=True)
+            store = ProviderSettings(
+                Path(directory) / "provider-settings.sqlite3", explicit_only=True
+            )
             initial = store.initialize(browser.owner)
             selected = store.mutate(
                 browser.owner,
@@ -617,9 +619,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
                 "metered",
                 attempt_id="attempt",
             )
-            binding = binding_for(
-                browser, resolved, request, gateway_registration=registration
-            )
+            binding = binding_for(browser, resolved, request, gateway_registration=registration)
             self.assertEqual(binding.family, "gateway")
             self.assertEqual(binding.kind, "gateway")
             self.assertEqual(binding.funding, "api_key")
