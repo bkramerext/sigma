@@ -376,6 +376,63 @@ class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
             with self.subTest(proof=proof, late_failure=late_failure):
                 await self._exercise_compiler(proof, late_failure)
 
+    def test_gateway_auxiliary_settlement_matches_receipt_served_candidate(self):
+        from dataclasses import asdict
+        from types import SimpleNamespace
+
+        from sigma.inference_adapter import UsageObservation
+        from sigma.provider_settlement_proof import ResearchSettlementProof
+        from sigma.research_admitted_compiler import registered_auxiliary_settled
+
+        attempt_id = str(uuid4())
+        claim_id = str(uuid4())
+        wire_sha256 = "a" * 64
+        usage = UsageObservation(10, 4, 2, 1, False, 3)
+        proof = ResearchSettlementProof(
+            attempt_id,
+            claim_id,
+            wire_sha256,
+            "receipt-digest",
+            "gateway",
+            "fixture/auto",
+            "medium",
+            "api_key",
+            usage,
+            100,
+            reserved_liability_units=200,
+            observed_served_model="vendor-b/model",
+            observed_served_effort="high",
+        )
+        jobs = Mock()
+        jobs.auxiliary_settlement.return_value = proof
+        intent = SimpleNamespace(attempt_id=attempt_id)
+        observation = {
+            "attempt_id": attempt_id,
+            "claim_id": claim_id,
+            "wire_sha256": wire_sha256,
+            "provider": "gateway",
+            "model": "fixture/auto",
+            "reasoning_effort": "medium",
+            "receipt_state": "terminal",
+            "observed_served_model": "vendor-b/model",
+            "observed_served_effort": "high",
+            "usage": asdict(usage),
+        }
+        self.assertTrue(registered_auxiliary_settled(jobs, intent, observation))
+        jobs.auxiliary_settlement.assert_called_once_with(
+            intent,
+            claim_id=claim_id,
+            wire_sha256=wire_sha256,
+            family="gateway",
+            model="fixture/auto",
+            effort="medium",
+        )
+        self.assertFalse(
+            registered_auxiliary_settled(
+                jobs, intent, {**observation, "observed_served_effort": "medium"}
+            )
+        )
+
     async def _exercise_compiler(self, proof, late_failure):
         from contextlib import asynccontextmanager
 

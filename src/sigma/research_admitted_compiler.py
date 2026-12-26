@@ -107,6 +107,13 @@ def registered_auxiliary_settled(
         and (proof.attempt_id, proof.claim_id, proof.wire_sha256)
         == (intent.attempt_id, claim_id, wire_sha256)
         and (proof.family, proof.model, proof.effort) == (family, model, effort)
+        and (
+            family != "gateway"
+            or (
+                proof.observed_served_model == observation.get("observed_served_model")
+                and proof.observed_served_effort == observation.get("observed_served_effort")
+            )
+        )
         and _result_digest(asdict(proof.usage)) == _result_digest(usage)
     )
 
