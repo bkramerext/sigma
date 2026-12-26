@@ -569,22 +569,28 @@ def valid_attempt_metadata(value: Any) -> bool:
     if usage is None:
         return True
     counts = {"input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens"}
+    allowed_usage_keys = counts | {"invalid"}
+    if isinstance(usage, dict) and "cache_write_input_tokens" in usage:
+        allowed_usage_keys.add("cache_write_input_tokens")
     if (
         not isinstance(usage, dict)
-        or set(usage) != counts | {"invalid"}
+        or set(usage) != allowed_usage_keys
         or type(usage["invalid"]) is not bool
         or any(
             usage[key] is not None and (type(usage[key]) is not int or usage[key] < 0)
-            for key in counts
+            for key in allowed_usage_keys - {"invalid"}
         )
     ):
         return False
+    child_buckets = [
+        ("cached_input_tokens", "input_tokens"),
+        ("reasoning_output_tokens", "output_tokens"),
+    ]
+    if "cache_write_input_tokens" in usage:
+        child_buckets.append(("cache_write_input_tokens", "input_tokens"))
     return all(
         usage[child] is None or (usage[parent] is not None and usage[child] <= usage[parent])
-        for child, parent in (
-            ("cached_input_tokens", "input_tokens"),
-            ("reasoning_output_tokens", "output_tokens"),
-        )
+        for child, parent in child_buckets
     )
 
 

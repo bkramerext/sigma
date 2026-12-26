@@ -1152,3 +1152,4 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["effort"], "medium")
         self.assertEqual(metadata["observed_served_model"], "vendor-b/model")
         self.assertEqual(metadata["observed_served_effort"], "high")
+        self.assertTrue(PaperAttempt and __import__("sigma.paper_inference", fromlist=["valid_attempt_metadata"]).valid_attempt_metadata(metadata))
