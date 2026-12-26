@@ -155,7 +155,12 @@ class FixtureGatewayAdapter:
 
 
 def response_stream(
-    model: str, *, effort: str | None = "medium", status: str = "completed", output_tokens: int = 4
+    model: str,
+    *,
+    effort: str | None = "medium",
+    status: str = "completed",
+    output_tokens: int = 4,
+    text_output: str = "fixture answer",
 ) -> str:
     raw: dict[str, Any] = {
         "id": "fixture-response",
@@ -165,7 +170,7 @@ def response_stream(
             {
                 "type": "message",
                 "role": "assistant",
-                "content": [{"type": "output_text", "text": "fixture answer"}],
+                "content": [{"type": "output_text", "text": text_output}],
             }
         ],
         "usage": {
@@ -1006,3 +1011,119 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             tuple(settled),
             ("settled", 10, 4, "vendor-a/model", "medium"),
         )
+
+
+class ProposalFixtureGatewayAdapter(FixtureGatewayAdapter):
+    def prepare(
+        self, binding: InferenceBinding, payload: Mapping[str, Any], limits: Limits
+    ) -> WireAdmission:
+        if (
+            binding.family != "gateway"
+            or payload.get("model") != binding.model
+            or payload.get("reasoning") != {"effort": binding.effort}
+            or payload.get("store") is not False
+            or payload.get("stream") is not True
+            or type(payload.get("max_output_tokens")) is not int
+            or not isinstance(payload.get("instructions"), str)
+            or not isinstance(payload.get("input"), str)
+            or not isinstance(payload.get("text"), dict)
+        ):
+            raise ProjectError("Invalid fixture structured gateway request.")
+        body = httpx.Request("POST", FIXTURE_URL, json=dict(payload)).content
+        return admit_wire(binding, body, limits)
+
+
+class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
+    async def _dispatch(self, binding: InferenceBinding, output_text: str):
+        from unittest.mock import patch
+
+        from sigma.inference_adapter import dispatch_openai
+        from sigma.strategy_inference_ingress import (
+            AdmittedAgenticRoute,
+            AdmittedProposalRoute,
+            infer_agentic_step,
+            infer_proposal_text,
+        )
+        from pydantic import BaseModel, ConfigDict
+
+        class FixtureAnswer(BaseModel):
+            model_config = ConfigDict(extra="forbid", strict=True)
+            answer: str
+
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(
+            binding, {"mode": "gateway", "status": "connected", "token": FIXTURE_TOKEN}
+        )
+        adapter = ProposalFixtureGatewayAdapter()
+        authority.gateway_adapter = adapter
+        authority.gateway_candidate_efforts = (
+            ("vendor-a/model", "medium"),
+            ("vendor-b/model", "high"),
+        )
+        sends = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            self.assertEqual(str(request.url), FIXTURE_URL)
+            self.assertEqual(request.headers["Authorization"], "Bearer " + FIXTURE_TOKEN)
+            self.assertTrue(body["stream"])
+            self.assertEqual(body["model"], binding.model)
+            sends.append(request)
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text=response_stream(
+                    "vendor-a/model", effort="medium", text_output=output_text
+                ),
+            )
+
+        async def dispatch(prepared, *, limits, authority, on_observation=None, **kwargs):
+            return await dispatch_openai(
+                prepared,
+                limits=limits,
+                authority=authority,
+                transport=httpx.MockTransport(handler),
+                on_observation=on_observation,
+            )
+
+        schema = FixtureAnswer.model_json_schema()
+        with (
+            patch("sigma.strategy_inference_ingress.dispatch_proposal_openai", side_effect=dispatch),
+            patch("sigma.strategy_inference_ingress.dispatch_agentic_openai", side_effect=dispatch),
+        ):
+            proposal_route = AdmittedProposalRoute(binding, authority, LIMITS)
+            proposal_text, proposal_observation = await infer_proposal_text(
+                proposal_route,
+                instructions="Return exactly one JSON answer.",
+                context="A scientific test context.",
+                schema_name="fixture_proposal",
+                schema=schema,
+                limits=LIMITS,
+            )
+            agentic_route = AdmittedAgenticRoute(binding, authority, limits=LIMITS)
+            agentic_result, agentic_observation = await infer_agentic_step(
+                agentic_route,
+                instructions="Return exactly one JSON answer.",
+                context="A scientific test context.",
+                schema_type=FixtureAnswer,
+                schema_name="fixture_agentic",
+                limits=LIMITS,
+            )
+
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(json.loads(proposal_text), {"answer": "gateway candidate"})
+        self.assertEqual(agentic_result.answer, "gateway candidate")
+        for observation in (proposal_observation, agentic_observation):
+            self.assertEqual(observation.binding, binding)
+            self.assertEqual(observation.receipt.state, "terminal")
+            self.assertEqual(observation.receipt.observed_served_model, "vendor-a/model")
+            self.assertEqual(observation.receipt.observed_served_effort, "medium")
+
+    async def test_proposal_and_agentic_ingress_use_gateway_adapter_and_verified_candidate(self):
+        binding = replace(
+            BINDING,
+            model="fixture/auto",
+            candidate_models=("vendor-a/model", "vendor-b/model"),
+            default_candidate_model="vendor-a/model",
+        )
+        await self._dispatch(binding, json.dumps({"answer": "gateway candidate"}))
