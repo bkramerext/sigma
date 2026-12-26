@@ -796,15 +796,18 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
 
         registration = __import__("dataclasses").replace(registration, credential_fence=rotating)
         authority = GatewayAttemptAuthority(
-            browser, registration, lambda _wire, _principal: policy,
+            browser,
+            registration,
+            lambda _wire, _principal: policy,
             project_fence=lambda: nullcontext(),
             selection_fence=lambda _service, _live: nullcontext(),
         )
         prepared = prepare_openai(binding, payload(binding), LIMITS)
         sends = []
+        from sigma.inference_adapter import dispatch_openai
+
         with patch("sigma.provider_gateway.finish_intent") as finish:
             with self.assertRaises(ProjectError):
-                from sigma.inference_adapter import dispatch_openai
                 await dispatch_openai(
                     prepared,
                     limits=LIMITS,
