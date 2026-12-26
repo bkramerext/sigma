@@ -1153,3 +1153,5 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["observed_served_model"], "vendor-b/model")
         self.assertEqual(metadata["observed_served_effort"], "high")
         self.assertTrue(valid_attempt_metadata(metadata))
+        overlapping = {**metadata, "usage": {**metadata["usage"], "cache_write_input_tokens": 9}}
+        self.assertFalse(valid_attempt_metadata(overlapping))

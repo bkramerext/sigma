@@ -585,9 +585,17 @@ def valid_attempt_metadata(value: Any) -> bool:
     ]
     if "cache_write_input_tokens" in usage:
         child_buckets.append(("cache_write_input_tokens", "input_tokens"))
-    return all(
+    if not all(
         usage[child] is None or (usage[parent] is not None and usage[child] <= usage[parent])
         for child, parent in child_buckets
+    ):
+        return False
+    return (
+        "cache_write_input_tokens" not in usage
+        or usage["cache_write_input_tokens"] is None
+        or usage["cached_input_tokens"] is None
+        or usage["cache_write_input_tokens"] + usage["cached_input_tokens"]
+        <= usage["input_tokens"]
     )
 
 
