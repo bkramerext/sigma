@@ -31,7 +31,7 @@ from sigma.inference_adapter import (
 )
 from sigma.plan_stream import KNOWN_ERRORS, ChatGPTProviderRejection
 from sigma.projects import ProjectError
-from sigma.provider_accounting import maximum_liability, ordinary_vertex_settlement_tariff
+from sigma.provider_accounting import Tariff, maximum_liability, ordinary_vertex_settlement_tariff
 from sigma.provider_admission import (
     AdmissionPolicy,
     _binding_json,
@@ -1263,7 +1263,7 @@ def validate_diagnostic_claim(
         or config.get("responseMimeType") not in (None, "text/plain")
         or wire.body_bytes > budget.limits.max_request_bytes
         or wire.output_limit != budget.limits.output_tokens
-        or bounds.tariff is None
+        or not isinstance(bounds.tariff, Tariff)
         or policy.input_bound != bounds.input_tokens
         or policy.output_bound != bounds.output_tokens
         or policy.tariff != ordinary_vertex_settlement_tariff(binding, bounds.tariff)
