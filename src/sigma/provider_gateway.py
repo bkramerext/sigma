@@ -71,9 +71,11 @@ class GatewayProviderRegistration:
             len(set(models)) != len(models)
             or self.default_candidate_model not in models
             or next(
-                row.effort for row in self.tariffs.candidates
+                row.effort
+                for row in self.tariffs.candidates
                 if row.model == self.default_candidate_model
-            ) != self.effort
+            )
+            != self.effort
             or self.model in models
             or any(
                 row.tariff.cache_write_input_rate is None

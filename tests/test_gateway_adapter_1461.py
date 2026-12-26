@@ -768,8 +768,16 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             default_candidate_model=registration.default_candidate_model,
         )
         policy = AdmissionPolicy(
-            "operation", "workspace", 50000, LIMITS.output_tokens, 4, 100000,
-            Decimal(10), registration.tariffs, True, cost_scope="metered",
+            "operation",
+            "workspace",
+            50000,
+            LIMITS.output_tokens,
+            4,
+            100000,
+            Decimal(10),
+            registration.tariffs,
+            True,
+            cost_scope="metered",
             session_generation="browser-generation",
         )
         fence_calls = 0
