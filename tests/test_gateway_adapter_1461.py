@@ -841,7 +841,14 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
 from test_provider_sponsored_route_1340 import SponsoredRouteTests
 
 
-class RegisteredGatewayCompositionTests(SponsoredRouteTests):
+class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
+    fixture: SponsoredRouteTests
+
+    async def asyncSetUp(self):
+        self.fixture = SponsoredRouteTests("test_registered_router_and_research_claim")
+        self.addCleanup(self.fixture.doCleanups)
+        await self.fixture.asyncSetUp()
+
     async def test_provider_registration_research_route_claims_and_settles_mocked_gateway(self):
         from contextlib import asynccontextmanager
         from decimal import Decimal
@@ -907,22 +914,22 @@ class RegisteredGatewayCompositionTests(SponsoredRouteTests):
             effort="medium",
         )
         self.registration = ProviderRegistration(
-            Path(self.view.path).parent,
+            Path(self.fixture.view.path).parent,
             gateway_registration=gateway,
         )
         self.store = self.registration.store
-        self.snapshot = self.registration.snapshot_fence(self.browser)
-        self.connection = gateway.connection_id(self.owner)
-        current = self.store.initialize(self.owner)
+        self.snapshot = self.registration.snapshot_fence(self.fixture.browser)
+        self.connection = gateway.connection_id(self.fixture.owner)
+        current = self.store.initialize(self.fixture.owner)
 
-        async with self.snapshot(self.session, self.connection) as snapshot:
-            _inventory(self.store, self.session, snapshot)
+        async with self.snapshot(self.fixture.session, self.connection) as snapshot:
+            _inventory(self.store, self.fixture.session, snapshot)
             self.assertEqual(_authorized(snapshot)[self.connection], "gateway")
-            self.assertEqual(snapshot.scope, gateway.scope(self.browser))
+            self.assertEqual(snapshot.scope, gateway.scope(self.fixture.browser))
             capability, evidence = snapshot.models[0]
             selected = self.store.mutate(
-                self.owner,
-                self.browser.generation,
+                self.fixture.owner,
+                self.fixture.browser.generation,
                 str(uuid4()),
                 action="select",
                 expected_revision=current.revision,
@@ -931,8 +938,8 @@ class RegisteredGatewayCompositionTests(SponsoredRouteTests):
             )
             self.assertEqual(selected["status"], "applied")
             preference = self.store.mutate(
-                self.owner,
-                self.browser.generation,
+                self.fixture.owner,
+                self.fixture.browser.generation,
                 str(uuid4()),
                 action="preference",
                 expected_revision="0",
@@ -949,14 +956,14 @@ class RegisteredGatewayCompositionTests(SponsoredRouteTests):
             self.assertEqual(preference["status"], "applied")
 
         selected_provider = await self.registration.research_selection(
-            self.browser, self.view.project.id, self.view.path
+            self.fixture.browser, self.fixture.view.project.id, self.fixture.view.path
         )
         self.assertEqual(selected_provider.kind, "gateway")
         self.assertEqual(selected_provider.transport_mode, "gateway")
-        self.assertEqual(selected_provider.scope, gateway.scope(self.browser))
+        self.assertEqual(selected_provider.scope, gateway.scope(self.fixture.browser))
 
-        request = replace(self.request, attempt_id=str(uuid4()))
-        route = await self.registration._resolver(self.browser).route(
+        request = replace(self.fixture.request, attempt_id=str(uuid4()))
+        route = await self.registration._resolver(self.fixture.browser).route(
             request, require_intent=lambda _binding: None
         )
         self.assertEqual(route.binding.family, "gateway")
