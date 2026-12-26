@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
 from sigma.inference_adapter import Limits, WireAdmission
-from sigma.provider_accounting import Tariff, maximum_liability
+from sigma.provider_accounting import CandidateTariffs, Tariff, maximum_liability
 from sigma.provider_vertex_models import VERTEX_MODELS
 from sigma.research_sessions import MODEL_OUTPUT_LIMITS, TOKEN_PRICES_PER_MILLION
 
@@ -57,6 +57,37 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
     )
     tariff = _openai_tariff(prices, input_bound)
     return ReviewedBounds(input_bound, wire.output_limit, tariff, estimate_kind)
+
+
+def reviewed_gateway_bounds(wire: WireAdmission, tariffs: CandidateTariffs) -> ReviewedBounds:
+    """Freeze all-candidate liability for an explicit registered gateway attempt."""
+    binding = wire.binding
+    if (
+        binding.family != "gateway"
+        or binding.kind != "gateway"
+        or binding.funding != "api_key"
+        or not binding.candidate_models
+        or binding.default_candidate_model not in binding.candidate_models
+        or {row.model for row in tariffs.candidates} != set(binding.candidate_models)
+        or len(tariffs.candidates) != len(binding.candidate_models)
+        or any(
+            row.tariff.cache_write_input_rate is None
+            or any(band.cache_write_input_rate is None for band in row.tariff.context_bands)
+            for row in tariffs.candidates
+        )
+        or not 0 < wire.body_bytes <= 4_000_000
+        or wire.body_bytes != len(wire.body)
+        or hashlib.sha256(wire.body).hexdigest() != wire.body_sha256
+        or type(wire.output_limit) is not int
+        or wire.output_limit <= 0
+    ):
+        raise ValueError("Unreviewed gateway candidate or wire bounds.")
+    return ReviewedBounds(
+        wire.body_bytes + 8192,
+        wire.output_limit,
+        tariffs,
+        "gateway_candidate_upper_bound",
+    )
 
 
 def _openai_tariff(prices: dict[str, float], input_bound: int) -> Tariff:

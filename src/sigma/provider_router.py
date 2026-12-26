@@ -70,7 +70,7 @@ class VerifiedSession:
     generation: str
 
 
-SelectedTransportMode = Literal["chatgpt", "api_key", "gemini"]
+SelectedTransportMode = Literal["chatgpt", "api_key", "gemini", "gateway"]
 
 
 @dataclass(frozen=True)
@@ -182,6 +182,8 @@ def _mode_transport(snapshot: ProviderSnapshot) -> SelectedTransportMode | None:
         return snapshot.transport_mode
     if kind == "chatgpt" and snapshot.transport_mode == "chatgpt":
         return "chatgpt"
+    if kind == "gateway" and snapshot.transport_mode == "gateway":
+        return "gateway"
     # Direct key currently exposes Standard only, until separately reviewed Pro bounds.
     return None
 
@@ -210,6 +212,8 @@ def _inventory(
             last_selected["gemini"] = identifier
         elif kind == "chatgpt_sponsored":
             last_selected["chatgpt_sponsored"] = identifier
+        elif kind == "gateway":
+            last_selected["gateway"] = identifier
         else:
             raise HTTPException(503, "Saved provider selection is invalid.")
     result = inventory_dto(

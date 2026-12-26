@@ -500,7 +500,7 @@ def valid_attempt_metadata(value: Any) -> bool:
         not isinstance(value, dict)
         or set(value) not in (legacy, attributed, attributed | {"reasoning_mode"})
         or not all(isinstance(value[key], str) and 0 < len(value[key]) <= 256 for key in legacy)
-        or value["provider"] not in {"openai", "vertex"}
+        or value["provider"] not in {"openai", "vertex", "gateway"}
     ):
         return False
     if set(value) == legacy:
@@ -509,6 +509,8 @@ def valid_attempt_metadata(value: Any) -> bool:
     allowed = {"personal", "sponsored", "api_key"}
     if value["provider"] == "vertex":
         allowed = {"google_project"}
+    elif value["provider"] == "gateway":
+        allowed = {"api_key"}
     if (
         not isinstance(funding, str)
         or funding not in allowed
@@ -605,7 +607,7 @@ async def dispatch(
 
     async def invoke() -> BaseModel:
         nonlocal authenticated_response
-        if binding.family == "openai":
+        if binding.family in ("openai", "gateway"):
             wire = deepcopy(payload)
             if "mode" in wire["reasoning"] and wire["reasoning"]["mode"] != binding.reasoning_mode:
                 raise ProjectError("Paper reasoning mode binding changed.")
@@ -615,7 +617,7 @@ async def dispatch(
                     wire.pop("max_output_tokens")
                 wire["stream"] = True
                 wire["input"] = [{"role": "user", "content": payload["input"]}]
-            elif route.stream:
+            elif route.stream or binding.family == "gateway":
                 wire["stream"] = True
             raw = await dispatch_openai(
                 prepare_openai(binding, wire, limits, personal_worker=route.personal_worker),

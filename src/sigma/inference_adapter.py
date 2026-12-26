@@ -588,8 +588,8 @@ def openai_reasoning_payload(binding: InferenceBinding) -> dict[str, str]:
     and the live admission authority enforce Pro capability and selection.
     Legacy Standard keeps exactly its historical effort-only representation.
     """
-    if binding.family != "openai":
-        raise ProjectError("Not an OpenAI reasoning binding.")
+    if binding.family not in ("openai", "gateway"):
+        raise ProjectError("Not an OpenAI-compatible reasoning binding.")
     return {
         "effort": binding.effort,
         **({"mode": "pro"} if binding.reasoning_mode == "pro" else {}),
@@ -605,6 +605,24 @@ def prepare_openai(
     native_allowance: bool = False,
 ) -> PreparedOpenAI:
     """Freeze the same HTTPX JSON encoding as the historical strict path."""
+    if binding.family == "gateway":
+        if (
+            binding.kind != "gateway"
+            or binding.funding != "api_key"
+            or personal_worker
+            or native_allowance
+            or payload.get("model") != binding.model
+            or payload.get("reasoning") != {"effort": binding.effort}
+            or ("store" in payload and payload.get("store") is not False)
+            or type(payload.get("max_output_tokens")) is not int
+            or not 0 < payload["max_output_tokens"] <= limits.output_tokens
+            or payload.get("stream") is not True
+        ):
+            raise ProjectError("Invalid registered gateway request.")
+        body = httpx.Request(
+            "POST", "https://registered-gateway.invalid/responses", json=dict(payload)
+        ).content
+        return PreparedOpenAI(admit_wire(binding, body, limits), True, False)
     if binding.family != "openai" or payload.get("model") != binding.model:
         raise ProjectError("Inference model binding changed.")
     reasoning = _mapping(payload.get("reasoning"))
@@ -677,6 +695,21 @@ async def dispatch_openai(
         raise ProjectError("Prepared inference wire changed.")
     binding = wire.binding
     payload = json.loads(wire.body)
+    if binding.family == "gateway":
+        if not isinstance(payload, dict) or prepared != prepare_openai(binding, payload, limits):
+            raise ProjectError("Prepared gateway request changed.")
+        adapter = getattr(authority, "gateway_adapter", None)
+        if adapter is None:
+            raise ProjectError("No registered gateway adapter.")
+        return await dispatch_gateway(
+            adapter,
+            binding,
+            payload,
+            limits=limits,
+            authority=authority,
+            transport=transport,
+            on_observation=on_observation,
+        )
     if not isinstance(payload, dict) or prepared != prepare_openai(
         binding,
         payload,

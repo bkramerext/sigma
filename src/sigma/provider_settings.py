@@ -572,6 +572,7 @@ class ProviderSettings:
                     "chatgpt",
                     "gemini",
                     "chatgpt_sponsored",
+                    "gateway",
                 ):
                     error = "connection_unavailable"
                 elif slot == "secondary":
@@ -612,7 +613,13 @@ class ProviderSettings:
                 or current_scope.owner != owner
                 or current_scope.connection_id != connection_id
                 or current_scope.family
-                != ("vertex" if verified_connections[connection_id] == "gemini" else "openai")
+                != (
+                    "vertex"
+                    if verified_connections[connection_id] == "gemini"
+                    else "gateway"
+                    if verified_connections[connection_id] == "gateway"
+                    else "openai"
+                )
                 or capability is None
                 or evidence is None
             ):
@@ -721,7 +728,7 @@ class ProviderSettings:
             _identifier(value)
         if expected_primary_id is not None:
             _identifier(expected_primary_id)
-        if verified_kind not in ("chatgpt", "chatgpt_sponsored", "gemini"):
+        if verified_kind not in ("chatgpt", "chatgpt_sponsored", "gemini", "gateway"):
             raise ValueError("Invalid verified provider kind.")
         if verified_mode not in ("standard", "pro"):
             raise ValueError("Invalid verified reasoning mode.")

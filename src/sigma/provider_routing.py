@@ -9,10 +9,10 @@ from typing import Literal
 
 from sigma.reasoning_modes import ReasoningMode, available_reasoning_modes
 
-Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored"]
+Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored", "gateway"]
 Health = Literal["available", "unavailable", "temporarily_throttled"]
 Availability = Literal["available", "advertised", "unavailable", "temporarily_throttled"]
-_ORDER = ("chatgpt", "gemini", "chatgpt_sponsored")
+_ORDER = ("chatgpt", "gemini", "chatgpt_sponsored", "gateway")
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,8 @@ def resolve_selection(
             or option.connection_id in by_id
             or option.kind not in _ORDER
             or option.connection_method not in (None, "account", "api_key")
-            or (option.connection_method is not None and option.kind != "chatgpt")
+            or (option.connection_method is not None and option.kind not in ("chatgpt", "gateway"))
+            or (option.kind == "gateway" and option.connection_method != "api_key")
             or option.health not in ("available", "unavailable", "temporarily_throttled")
         ):
             raise ValueError("Invalid connection inventory")
@@ -172,7 +173,7 @@ class CatalogScope:
                     self.capability_revision,
                 )
             )
-            or self.family not in ("openai", "vertex")
+            or self.family not in ("openai", "vertex", "gateway")
             or (
                 self.family == "vertex"
                 and not all(
@@ -181,7 +182,7 @@ class CatalogScope:
                 )
             )
             or (
-                self.family == "openai"
+                self.family in ("openai", "gateway")
                 and (self.billing_project is not None or self.location is not None)
             )
         ):

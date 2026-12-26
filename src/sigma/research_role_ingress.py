@@ -321,7 +321,7 @@ async def dispatch_saved_role(
                 **semantic,
                 "input": prepared_input.text,
             }
-            if binding.kind == "chatgpt" or route.native_allowance:
+            if binding.kind in ("chatgpt", "gateway") or route.native_allowance:
                 payload["stream"] = True
                 payload["input"] = [{"role": "user", "content": payload["input"]}]
             else:
