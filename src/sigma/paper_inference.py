@@ -524,12 +524,25 @@ def valid_attempt_metadata(value: Any) -> bool:
     """Validate descriptive history, never a routing or funding authorization."""
     legacy = {"provider", "model", "effort", "attempt_id"}
     attributed = legacy | {"funding", "connection_id", "usage"}
+    gateway_attributed = attributed | {"observed_served_model", "observed_served_effort"}
     if (
         not isinstance(value, dict)
-        or set(value) not in (legacy, attributed, attributed | {"reasoning_mode"})
+        or set(value)
+        not in (legacy, attributed, attributed | {"reasoning_mode"}, gateway_attributed)
         or not all(isinstance(value[key], str) and 0 < len(value[key]) <= 256 for key in legacy)
         or value["provider"] not in {"openai", "vertex", "gateway"}
     ):
+        return False
+    if value["provider"] == "gateway":
+        if (
+            set(value) != gateway_attributed
+            or not all(
+                isinstance(value[key], str) and 0 < len(value[key]) <= 256
+                for key in ("observed_served_model", "observed_served_effort")
+            )
+        ):
+            return False
+    elif "observed_served_model" in value or "observed_served_effort" in value:
         return False
     if set(value) == legacy:
         return True
