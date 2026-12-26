@@ -96,9 +96,7 @@ class ProviderSettings:
             # never overwrite it or silently manufacture its saved intent.
             if version == 8:
                 for table in ("provider_preferences", "provider_secondary_preferences"):
-                    columns = {
-                        row[1] for row in db.execute(f"PRAGMA table_info({table})")
-                    }
+                    columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                     if not {"mode_id", "prefer_pro"} <= columns:
                         raise ValueError("Incomplete provider settings schema 8")
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")

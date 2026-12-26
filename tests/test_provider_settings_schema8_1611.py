@@ -25,8 +25,8 @@ class ProviderSettingsSchema8Tests(unittest.TestCase):
             db.execute(
                 "UPDATE provider_selection SET revision=7,requested='primary-conn',"
                 "secondary_requested='secondary-conn',"
-                "last_selected='{\"chatgpt\":\"primary-conn\"}',"
-                "secondary_last_selected='{\"gemini\":\"secondary-conn\"}' "
+                'last_selected=\'{"chatgpt":"primary-conn"}\','
+                'secondary_last_selected=\'{"gemini":"secondary-conn"}\' '
                 "WHERE owner='owner'"
             )
             db.execute(
@@ -51,9 +51,9 @@ class ProviderSettingsSchema8Tests(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             app_id = db.execute("PRAGMA application_id").fetchone()[0]
-            schema = tuple(db.execute(
-                "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-            ).fetchall())
+            schema = tuple(
+                db.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall()
+            )
             rows = tuple(
                 (table, tuple(db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()))
                 for table in (
@@ -89,12 +89,14 @@ class ProviderSettingsSchema8Tests(unittest.TestCase):
                 columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
             self.assertIn("prefer_pro", columns)
         self.assertIsNone(store.preference("owner", "primary-conn").prefer_pro)
-        self.assertIsNone(
-            store.preference("owner", "secondary-conn", slot="secondary").prefer_pro
-        )
+        self.assertIsNone(store.preference("owner", "secondary-conn", slot="secondary").prefer_pro)
         self.assertEqual(store.preference("owner", "primary-conn").revision, "5")
-        self.assertEqual(store.preference("owner", "secondary-conn", slot="secondary").revision, "9")
-        self.assertEqual(store.operation_status("owner", "generation", "prior-op")["status"], "applied")
+        self.assertEqual(
+            store.preference("owner", "secondary-conn", slot="secondary").revision, "9"
+        )
+        self.assertEqual(
+            store.operation_status("owner", "generation", "prior-op")["status"], "applied"
+        )
         self.assertEqual(ProviderSettings(self.path).identity(), self.identity)
         with sqlite3.connect(self.path) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
@@ -132,12 +134,20 @@ class ProviderSettingsSchema8Tests(unittest.TestCase):
             store.preference("owner", "primary-conn", slot="secondary").prefer_pro, True
         )
         self.assertEqual(store.preference("owner", "secondary-conn").prefer_pro, False)
-        self.assertEqual(store.swap(
-            "owner", "generation", "swap-op", expected_revision="7",
-            primary_connection_id="primary-conn", secondary_connection_id="secondary-conn",
-            primary_preference_revision="5", secondary_preference_revision="9",
-            verified_connections={"primary-conn": "chatgpt", "secondary-conn": "gemini"},
-        ), receipt)
+        self.assertEqual(
+            store.swap(
+                "owner",
+                "generation",
+                "swap-op",
+                expected_revision="7",
+                primary_connection_id="primary-conn",
+                secondary_connection_id="secondary-conn",
+                primary_preference_revision="5",
+                secondary_preference_revision="9",
+                verified_connections={"primary-conn": "chatgpt", "secondary-conn": "gemini"},
+            ),
+            receipt,
+        )
 
     def test_unsupported_future_version_rejected_without_mutation(self):
         with sqlite3.connect(self.path) as db:
