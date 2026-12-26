@@ -180,3 +180,47 @@ class GatewayAccountingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_research_headroom_includes_the_maximum_gateway_candidate(self):
+        from decimal import Decimal
+
+        from sigma.provider_accounting import CandidateTariff, CandidateTariffs, Tariff
+        from sigma.provider_pricing import research_headroom_upper_bound
+
+        limits = Limits(5, 20000, 20000, 100)
+        rates = CandidateTariffs(
+            "headroom-gateway-v1",
+            (
+                CandidateTariff(
+                    "vendor-cheap/model",
+                    "medium",
+                    Tariff(
+                        "cheap-v1", Decimal("1"), Decimal("1"), Decimal("0.5"),
+                        Decimal("1"), Decimal("0.8"),
+                    ),
+                ),
+                CandidateTariff(
+                    "vendor-expensive/model",
+                    "high",
+                    Tariff(
+                        "expensive-v1", Decimal("9"), Decimal("12"), Decimal("8"),
+                        Decimal("12"), Decimal("11"),
+                    ),
+                ),
+            ),
+        )
+        ordinary = research_headroom_upper_bound(limits, vertex_enabled=False)
+        gateway = research_headroom_upper_bound(
+            limits, vertex_enabled=False, gateway_tariffs=rates
+        )
+        self.assertEqual(gateway[0], ordinary[0])
+        self.assertGreater(gateway[1], ordinary[1])
+        self.assertEqual(
+            gateway[1],
+            max(
+                ordinary[1],
+                __import__("sigma.provider_accounting", fromlist=["maximum_liability"])
+                .maximum_liability(rates, min(limits.max_request_bytes, 4_000_000) + 8192, limits.output_tokens),
+            ),
+        )

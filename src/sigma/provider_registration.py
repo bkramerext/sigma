@@ -631,6 +631,11 @@ class ProviderRegistration:
                 budget.limits,
                 vertex_enabled=self._bounded_vertex_admission
                 or (self._vertex_source is not None and self._vertex_scope_verifier is not None),
+                gateway_tariffs=(
+                    self._gateway_registration.tariffs
+                    if self._gateway_registration is not None
+                    else None
+                ),
             ),
         )
 

@@ -128,7 +128,12 @@ _VERTEX_INPUT_MAX = 1_048_576
 _VERTEX_OUTPUT_MAX = 65_536
 
 
-def research_headroom_upper_bound(limits: Limits, *, vertex_enabled: bool) -> tuple[int, Decimal]:
+def research_headroom_upper_bound(
+    limits: Limits,
+    *,
+    vertex_enabled: bool,
+    gateway_tariffs: CandidateTariffs | None = None,
+) -> tuple[int, Decimal]:
     """Worst single claim across registered route families, without selecting one.
 
     Use server wire limits, the same pricing tiers and full Vertex capacity.
@@ -155,6 +160,16 @@ def research_headroom_upper_bound(limits: Limits, *, vertex_enabled: bool) -> tu
                     maximum_liability(model.tariff, model.input_tokens, output_bound),
                 )
             )
+    if gateway_tariffs is not None:
+        # Candidate limits are adapter-enforced at dispatch. Using the full
+        # configured output limit here is deliberately conservative across
+        # every frozen gateway (model, effort) tariff pair.
+        candidates.append(
+            (
+                input_bound + limits.output_tokens,
+                maximum_liability(gateway_tariffs, input_bound, limits.output_tokens),
+            )
+        )
     return max(item[0] for item in candidates), max(item[1] for item in candidates)
 
 
