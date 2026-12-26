@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 
 from sigma.inference_adapter import CredentialLease, WireAdmission
-from sigma.provider_accounting import ordinary_vertex_settlement_tariff
+from sigma.provider_accounting import Tariff, ordinary_vertex_settlement_tariff
 from sigma.provider_pricing import ReviewedBounds, reviewed_vertex_bounds
 from sigma.provider_vertex_evidence import VertexEntitlement, evidenced_vertex_bounds
 
@@ -50,7 +50,7 @@ class PreparedVertexEvidence:
             return evidenced_vertex_bounds(wire, self.entitlement, now=now)
         if self.entitlement is None and self.live_grant_checked:
             bounds = reviewed_vertex_bounds(wire)
-            if bounds.tariff is None:
+            if not isinstance(bounds.tariff, Tariff):
                 raise ValueError("Missing reviewed Vertex tariff.")
             return replace(
                 bounds,
