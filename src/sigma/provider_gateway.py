@@ -206,9 +206,7 @@ class GatewayAttemptAuthority:
                 policy = self.policy(wire, live.principal)
                 if policy.tariff != self.registration.tariffs:
                     raise ProjectError("Gateway candidate tariff evidence changed.")
-                reserve_intent(
-                    wire, claim_id, policy, quota=locked_quota(live, binding)
-                )
+                reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str

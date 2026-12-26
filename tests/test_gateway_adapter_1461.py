@@ -26,6 +26,7 @@ from sigma.inference_adapter import (
     WireAdmission,
     admit_wire,
     dispatch_gateway,
+    dispatch_openai,
     openai_usage,
     prepare_openai,
 )
@@ -670,7 +671,9 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             cost_scope="metered",
             session_generation="browser-generation",
         )
-        live = SimpleNamespace(principal=SimpleNamespace(subject="owner", email="owner@example.test"))
+        live = SimpleNamespace(
+            principal=SimpleNamespace(subject="owner", email="owner@example.test")
+        )
         reserved = []
         finished = []
 
@@ -703,12 +706,14 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             )
 
         with (
-            patch("sigma.provider_gateway.role_fence", side_effect=lambda _browser: nullcontext(live)),
+            patch(
+                "sigma.provider_gateway.role_fence", side_effect=lambda _browser: nullcontext(live)
+            ),
             patch("sigma.provider_gateway.locked_quota", return_value=object()),
             patch("sigma.provider_gateway.reserve_intent", side_effect=reserve),
             patch("sigma.provider_gateway.finish_intent", side_effect=finish),
         ):
-            result = await __import__("sigma.inference_adapter", fromlist=["dispatch_openai"]).dispatch_openai(
+            result = await dispatch_openai(
                 prepared,
                 limits=LIMITS,
                 authority=authority,
@@ -734,10 +739,20 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
         browser = BrowserAuthority("owner", "browser-generation", "proof")
         registration = self.make_registration()
         binding = InferenceBinding(
-            "owner", "project", "operation", "attempt",
-            registration.connection_id("owner"), "gateway", "gateway", "api_key",
-            registration.inference_principal, None, None, registration.authorization_generation,
-            registration.model, registration.effort,
+            "owner",
+            "project",
+            "operation",
+            "attempt",
+            registration.connection_id("owner"),
+            "gateway",
+            "gateway",
+            "api_key",
+            registration.inference_principal,
+            None,
+            None,
+            registration.authorization_generation,
+            registration.model,
+            registration.effort,
             candidate_models=registration.candidate_models,
             default_candidate_model=registration.default_candidate_model,
         )
