@@ -818,7 +818,6 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             finish.assert_called_once()
             self.assertEqual(finish.call_args.args[1].state, "unknown")
 
-
     async def test_auxiliary_credential_guard_forwards_registered_gateway_adapter(self):
         from types import SimpleNamespace
 
