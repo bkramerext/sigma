@@ -73,6 +73,8 @@ class Tariff:
     def __post_init__(self) -> None:
         if not isinstance(self.revision, str) or not self.revision:
             raise ValueError("Missing tariff revision")
+        if self.input_rate is None or self.output_rate is None:
+            raise ValueError("Unknown required tariff")
         for rate in (
             self.input_rate,
             self.output_rate,
@@ -221,7 +223,7 @@ def usage_cost(
         total: int, count: int | None, parent_rate: Decimal, child_rate: Decimal | None
     ) -> int | None:
         if count is None:
-            return 0 if child_rate in (None, parent_rate) or total == 0 else None
+            return 0 if child_rate == parent_rate or total == 0 else None
         if not _tokens(count) or count > total or (count > 0 and child_rate is None):
             return None
         return count
@@ -229,8 +231,15 @@ def usage_cost(
     read = known_bucket(
         input_tokens, cached_input_tokens, profile.input_rate, profile.cached_input_rate
     )
-    write = known_bucket(
-        input_tokens, cache_write_input_tokens, profile.input_rate, profile.cache_write_input_rate
+    write = (
+        0
+        if profile.cache_write_input_rate is None and cache_write_input_tokens is None
+        else known_bucket(
+            input_tokens,
+            cache_write_input_tokens,
+            profile.input_rate,
+            profile.cache_write_input_rate,
+        )
     )
     thinking = known_bucket(
         output_tokens,
