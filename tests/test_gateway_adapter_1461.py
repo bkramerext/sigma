@@ -971,7 +971,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(request.content)["model"], "fixture/auto")
             with _transaction() as db:
                 held = db.execute(
-                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE attempt_id=? AND state='reserved'",
+                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE attempt_id=? AND state='intent'",
                     (route.binding.attempt_id,),
                 ).fetchone()[0]
             self.assertEqual(held, 1, "the registered liability hold must exist before send")
@@ -993,8 +993,12 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sent), 1)
         with _transaction() as db:
             settled = db.execute(
-                "SELECT state,observed_input,observed_output,observed_served_model,"
-                "observed_served_effort FROM provider_attempts_v1 WHERE attempt_id=?",
+                "SELECT p.state,p.observed_input,p.observed_output,"
+                "g.observed_served_model,g.observed_served_effort "
+                "FROM provider_attempts_v1 p "
+                "JOIN provider_receipt_gateway_evidence_v1 g "
+                "ON g.attempt_id=p.attempt_id AND g.digest=p.receipt_digest "
+                "WHERE p.attempt_id=?",
                 (route.binding.attempt_id,),
             ).fetchone()
         self.assertEqual(
