@@ -138,6 +138,8 @@ async def infer_agentic_step(
                 del payload["max_output_tokens"]
                 payload["stream"] = True
                 payload["input"] = [{"role": "user", "content": context}]
+            elif binding.family == "gateway":
+                payload["stream"] = True
             prepared = prepare_openai(
                 binding, payload, limits, personal_worker=route.personal_worker
             )
@@ -229,7 +231,9 @@ async def infer_proposal_text(
                 }
             },
         }
-        if binding.effective_openai_mode() == "chatgpt":
+        if binding.family == "gateway":
+            payload["stream"] = True
+        elif binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
             payload["input"] = [{"role": "user", "content": payload["input"]}]
         prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
@@ -239,7 +243,10 @@ async def infer_proposal_text(
             authority=route.authority,
             on_observation=observations.append,
         )
-        if raw.get("model") != binding.model:
+        if binding.family == "gateway":
+            if not binding.permits_served_model(raw.get("model")):
+                raise ProjectError("Proposal gateway served an unregistered model.")
+        elif raw.get("model") != binding.model:
             raise ProjectError("Proposal model binding changed.")
         text = _proposal_text(raw)
     if (

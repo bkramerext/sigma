@@ -1803,8 +1803,24 @@ async def generate_proposal(
                 schema=schema,
                 limits=limits,
             )
-            returned_model = observation.binding.model
+            returned_model = (
+                observation.receipt.observed_served_model
+                if observation.binding.family == "gateway"
+                else observation.binding.model
+            )
+            returned_effort = (
+                observation.receipt.observed_served_effort
+                if observation.binding.family == "gateway"
+                else observation.binding.effort
+            )
+            if not returned_model or not returned_effort:
+                raise ProjectError("Proposal lacks verified served-model provenance.")
             provider = observation.binding.family
+            config = {
+                **config,
+                "model": returned_model,
+                "reasoning_effort": returned_effort,
+            }
             raw = None
         else:
             assert credential is not None
