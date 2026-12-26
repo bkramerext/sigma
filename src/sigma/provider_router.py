@@ -576,6 +576,9 @@ def make_provider_router(
                     or scope.billing_project != option.project_id
                 ):
                     return "unknown"
+            elif kind == "gateway":
+                if scope.family != "gateway" or snapshot.transport_mode != "gateway":
+                    return "unknown"
             elif scope.family != "openai" or snapshot.transport_mode not in (
                 ("chatgpt",) if kind == "chatgpt" else ("chatgpt", "api_key")
             ):
