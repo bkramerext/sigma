@@ -145,7 +145,11 @@ class FixtureGatewayAdapter:
                 usage,
                 200,
                 observed_served_model=raw.get("model"),
-                observed_served_effort=raw.get("reasoning", {}).get("effort"),
+                observed_served_effort=(
+                    raw.get("reasoning", {}).get("effort")
+                    if isinstance(raw.get("reasoning"), dict)
+                    else None
+                ),
             ),
         )
 
@@ -157,7 +161,6 @@ def response_stream(
         "id": "fixture-response",
         "model": model,
         "status": status,
-        "reasoning": {"effort": effort},
         "output": [
             {
                 "type": "message",
@@ -172,6 +175,8 @@ def response_stream(
             "output_tokens_details": {"reasoning_tokens": 1},
         },
     }
+    if effort is not None:
+        raw["reasoning"] = {"effort": effort}
     if status == "incomplete":
         raw["incomplete_details"] = {"reason": "max_output_tokens"}
     created = {
@@ -305,8 +310,9 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
         )
         for model, effort, status, terminal in (
             ("vendor-c/model", "medium", "completed", "unknown"),
-            ("vendor-a/model", "incomplete", "incomplete", "terminal"),
+            ("vendor-a/model", "medium", "incomplete", "terminal"),
             ("vendor-a/model", "high", "completed", "unknown"),
+            ("vendor-a/model", None, "completed", "unknown"),
         ):
             authority = self.authority(binding)
             result = httpx.Response(
