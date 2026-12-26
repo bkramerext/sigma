@@ -154,7 +154,7 @@ def _checkpoint(record: dict[str, Any], intent: ResearchAuxiliaryIntent) -> bool
 
 
 def _observation(event: InferenceObservation) -> dict[str, Any]:
-    return {
+    result = {
         "attempt_id": event.binding.attempt_id,
         "claim_id": event.claim_id,
         "provider": event.binding.family,
@@ -167,6 +167,10 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
         "receipt_state": event.receipt.state,
         "usage": asdict(event.receipt.usage),
     }
+    if event.binding.family == "gateway":
+        result["observed_served_model"] = event.receipt.observed_served_model
+        result["observed_served_effort"] = event.receipt.observed_served_effort
+    return result
 
 
 def _usage_matches(entry: dict[str, Any], observation: dict[str, Any]) -> bool:

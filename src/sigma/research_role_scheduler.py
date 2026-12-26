@@ -1254,8 +1254,9 @@ class _SchedulerAuthority:
 
 
 def _observation(event: InferenceObservation) -> dict[str, Any]:
-    # Never persist the full binding, credential, native payload or raw response.
-    return {
+    # The requested model/effort bind the claim; served values are independent
+    # authenticated evidence for candidate-based gateway routing.
+    result = {
         "claim_id": event.claim_id,
         "attempt_id": event.binding.attempt_id,
         "provider": event.binding.family,
@@ -1269,6 +1270,10 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
         "usage": asdict(event.receipt.usage),
         "terminal_reason": event.terminal_reason,
     }
+    if event.binding.family == "gateway":
+        result["observed_served_model"] = event.receipt.observed_served_model
+        result["observed_served_effort"] = event.receipt.observed_served_effort
+    return result
 
 
 def _retain_unaccepted_observation(

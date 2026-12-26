@@ -52,7 +52,7 @@ def observe_wire(
     except ValueError as exc:
         raise ProjectError("Registered context representation changed.") from exc
     instructions = semantic["instructions"]
-    if family == "openai":
+    if family in ("openai", "gateway"):
         actual = payload.get("input")
         matches = (actual == text or actual == [{"role": "user", "content": text}]) and payload.get(
             "instructions"
@@ -212,10 +212,22 @@ def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
         or evidence.get("attempt_id") != step["id"]
         or receipt.get("attempt_id") != step["id"]
         or provenance.get("attempt_id") != step["id"]
-        or evidence.get("provider") not in ("openai", "vertex")
+        or evidence.get("provider") not in ("openai", "vertex", "gateway")
         or evidence.get("provider") != receipt.get("provider")
         or evidence.get("provider") != provenance.get("provider")
-        or provenance.get("model") != receipt.get("model")
+        or (
+            evidence.get("provider") == "gateway"
+            and (
+                not isinstance(receipt.get("observed_served_model"), str)
+                or not isinstance(receipt.get("observed_served_effort"), str)
+                or provenance.get("model") != receipt.get("observed_served_model")
+                or provenance.get("reasoning_effort") != receipt.get("observed_served_effort")
+            )
+        )
+        or (
+            evidence.get("provider") != "gateway"
+            and provenance.get("model") != receipt.get("model")
+        )
         or evidence.get("role") not in ("investigator", "skeptic")
         or evidence.get("role") != step.get("role")
         or semantic.get("role") != step.get("role")
@@ -248,15 +260,28 @@ def settled_evidence(
         return None
     receipt = step["inference_observation"]
     provenance = step["provenance"]
-    effort = provenance.get("reasoning_effort")
+    provenance_effort = provenance.get("reasoning_effort")
     if (
-        not isinstance(effort, str)
-        or not effort
-        or effort != step.get("reasoning_effort")
+        not isinstance(provenance_effort, str)
+        or not provenance_effort
         or not isinstance(receipt.get("claim_id"), str)
         or not isinstance(receipt.get("model"), str)
         or step.get("token_usage_status") != "reported"
     ):
+        return None
+    if evidence["provider"] == "gateway":
+        if (
+            provenance_effort != receipt.get("observed_served_effort")
+            or not isinstance(receipt.get("observed_served_model"), str)
+            or provenance.get("model") != receipt.get("observed_served_model")
+        ):
+            return None
+        # Settlement is keyed to the original requested binding. Served model
+        # and effort remain separate authenticated receipt evidence.
+        settlement_effort = receipt.get("reasoning_effort")
+    else:
+        settlement_effort = provenance_effort
+    if not isinstance(settlement_effort, str) or settlement_effort != step.get("reasoning_effort"):
         return None
     proof = read_research_settlement(
         path=path,
@@ -267,7 +292,7 @@ def settled_evidence(
         wire_sha256=evidence["wire_sha256"],
         family=evidence["provider"],
         model=receipt["model"],
-        effort=effort,
+        effort=settlement_effort,
         budget=budget,
     )
     if proof is None:
