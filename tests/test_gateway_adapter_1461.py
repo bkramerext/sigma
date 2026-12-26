@@ -74,8 +74,7 @@ class FixtureGatewayAdapter:
             or content.get("model") != binding.model
             or content.get("reasoning") != {"effort": binding.effort}
             or content.get("stream") is not True
-            or content.keys()
-            != {"model", "reasoning", "input", "max_output_tokens", "stream"}
+            or content.keys() != {"model", "reasoning", "input", "max_output_tokens", "stream"}
         ):
             raise ProjectError("Invalid fixture gateway request.")
         allowed = {"vendor-a/model": "medium", "vendor-b/model": "high", "fixture/auto": "medium"}
@@ -249,17 +248,26 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
                 content = payload(binding)
                 expected = FixtureGatewayAdapter().prepare(binding, content, LIMITS)
 
-                def handler(request: httpx.Request) -> httpx.Response:
-                    authority.before_dispatch.assert_awaited_once()
-                    self.assertEqual(authority.before_dispatch.await_args.args[0], expected)
+                def handler(
+                    request: httpx.Request,
+                    local_authority=authority,
+                    local_expected=expected,
+                    local_sends=sends,
+                    local_model=model,
+                    local_effort=effort,
+                ) -> httpx.Response:
+                    local_authority.before_dispatch.assert_awaited_once()
+                    self.assertEqual(
+                        local_authority.before_dispatch.await_args.args[0], local_expected
+                    )
                     self.assertEqual(str(request.url), FIXTURE_URL)
                     self.assertEqual(request.headers["Authorization"], "Bearer " + FIXTURE_TOKEN)
-                    self.assertEqual(request.content, expected.body)
-                    sends.append(request)
+                    self.assertEqual(request.content, local_expected.body)
+                    local_sends.append(request)
                     return httpx.Response(
                         200,
                         headers={"Content-Type": "text/event-stream"},
-                        text=response_stream(model, effort=effort),
+                        text=response_stream(local_model, effort=local_effort),
                     )
 
                 result = await dispatch_gateway(
@@ -300,16 +308,14 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
                 headers={"Content-Type": "text/event-stream"},
                 text=response_stream(model, status=status),
             )
-            with self.assertRaises(
-                IncompleteInference if status == "incomplete" else ProjectError
-            ):
+            with self.assertRaises(IncompleteInference if status == "incomplete" else ProjectError):
                 await dispatch_gateway(
                     FixtureGatewayAdapter(),
                     binding,
                     payload(binding),
                     limits=LIMITS,
                     authority=authority,
-                    transport=httpx.MockTransport(lambda _: result),
+                    transport=httpx.MockTransport(lambda _, saved=result: saved),
                 )
             receipt = authority.finish.await_args.args[1]
             self.assertEqual(receipt.state, terminal)
@@ -415,12 +421,10 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
         for output_tokens in (5, LIMITS.output_tokens + 1):
             authority = self.authority(binding)
             transport = httpx.MockTransport(
-                lambda _: httpx.Response(
+                lambda _, count=output_tokens: httpx.Response(
                     200,
                     headers={"Content-Type": "text/event-stream"},
-                    text=response_stream(
-                        "vendor-b/model", effort="high", output_tokens=output_tokens
-                    ),
+                    text=response_stream("vendor-b/model", effort="high", output_tokens=count),
                 )
             )
             if output_tokens > LIMITS.output_tokens:

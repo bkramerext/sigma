@@ -128,7 +128,7 @@ class InferenceBinding:
         # persistence rehydrates tuples as lists; restore the immutable shape.
         candidates = self.candidate_models
         if not isinstance(candidates, (tuple, list)):
-            raise ValueError("Invalid candidate model evidence")
+            raise TypeError("Invalid candidate model evidence")
         if any(
             not isinstance(model, str) or not model or model.strip() != model
             for model in candidates

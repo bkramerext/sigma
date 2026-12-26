@@ -85,7 +85,7 @@ class Tariff:
             if rate is not None:
                 _require_rate(rate)
         if not isinstance(self.context_bands, tuple):
-            raise ValueError("Invalid context pricing bands")
+            raise TypeError("Invalid context pricing bands")
         prior = 0
         for band in self.context_bands:
             if not isinstance(band, ContextRateBand) or band.min_input_tokens <= prior:
@@ -168,8 +168,7 @@ def maximum_liability(
     """Conservative bound across applicable bands, cached writes and candidates."""
     if isinstance(tariff, CandidateTariffs):
         return max(
-            maximum_liability(row.tariff, input_bound, output_bound)
-            for row in tariff.candidates
+            maximum_liability(row.tariff, input_bound, output_bound) for row in tariff.candidates
         )
     if tariff is None or not _tokens(input_bound) or not _tokens(output_bound):
         raise ValueError("Unknown required liability")
@@ -247,12 +246,7 @@ def usage_cost(
         profile.output_rate,
         profile.reasoning_output_rate,
     )
-    if (
-        read is None
-        or write is None
-        or thinking is None
-        or read + write > input_tokens
-    ):
+    if read is None or write is None or thinking is None or read + write > input_tokens:
         return None
     with localcontext() as context:
         context.prec = 80
@@ -261,9 +255,8 @@ def usage_cost(
             + read * (profile.cached_input_rate or Decimal(0))
             + write * (profile.cache_write_input_rate or Decimal(0))
         )
-        output_cost = (
-            (output_tokens - thinking) * profile.output_rate
-            + thinking * (profile.reasoning_output_rate or Decimal(0))
+        output_cost = (output_tokens - thinking) * profile.output_rate + thinking * (
+            profile.reasoning_output_rate or Decimal(0)
         )
         return (input_cost + output_cost) / _MILLION
 
@@ -367,12 +360,13 @@ def receipt_usage_cost(
             return None
         selected: Tariff | None
         if isinstance(tariff, CandidateTariffs):
-            if not binding.candidate_models or {
-                row.model for row in tariff.candidates
-            } != set(binding.candidate_models):
+            if not binding.candidate_models or {row.model for row in tariff.candidates} != set(
+                binding.candidate_models
+            ):
                 return None
             choices = [
-                row for row in tariff.candidates
+                row
+                for row in tariff.candidates
                 if row.model == receipt.observed_served_model
                 and (
                     receipt.observed_served_effort is None

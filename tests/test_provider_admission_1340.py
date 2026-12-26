@@ -26,6 +26,7 @@ from sigma.provider_accounting import (
     CandidateTariff,
     CandidateTariffs,
     Tariff,
+    maximum_liability,
     ordinary_vertex_settlement_tariff,
     receipt_usage_cost,
     settlement_cache_tokens,
@@ -36,6 +37,8 @@ from sigma.provider_admission import (
     _digest,
     _receipt_digest,
     _receipt_from_row,
+    _read_tariff,
+    _units,
     finish_intent,
     historical_binding,
     reconcile_short_gemini_terminal,
@@ -448,8 +451,6 @@ class AdmissionTests(unittest.TestCase):
         policy = replace(self.policy, tariff=candidates)
         reserve_intent(self.wire(binding), "claim", policy)
         before, _ = self.rows()
-        from sigma.provider_admission import _read_tariff, _units
-        from sigma.provider_accounting import maximum_liability
         self.assertEqual(
             before["held_units"],
             _units(maximum_liability(candidates, policy.input_bound, policy.output_bound)),

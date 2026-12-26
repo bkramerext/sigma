@@ -200,14 +200,12 @@ def _encode_tariff(tariff: Tariff) -> dict[str, object]:
 def _decode_tariff(row: dict[str, object]) -> Tariff:
     bands = row.get("context_bands", [])
     if not isinstance(bands, list):
-        raise ValueError("Invalid frozen context-band evidence")
+        raise TypeError("Invalid frozen context-band evidence")
     return Tariff(
         str(row["revision"]),
         Decimal(str(row["input_rate"])),
         Decimal(str(row["output_rate"])),
-        Decimal(str(row["cached_input_rate"]))
-        if row["cached_input_rate"] is not None
-        else None,
+        Decimal(str(row["cached_input_rate"])) if row["cached_input_rate"] is not None else None,
         Decimal(str(row["reasoning_output_rate"]))
         if row["reasoning_output_rate"] is not None
         else None,

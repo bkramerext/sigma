@@ -164,10 +164,18 @@ class GatewayAccountingTests(unittest.TestCase):
             ),
             Decimal("0.00068"),
         )
-        self.assertEqual(set(asdict(legacy)), {
-            "revision", "input_rate", "output_rate", "cached_input_rate",
-            "reasoning_output_rate", "cache_write_input_rate", "context_bands",
-        })
+        self.assertEqual(
+            set(asdict(legacy)),
+            {
+                "revision",
+                "input_rate",
+                "output_rate",
+                "cached_input_rate",
+                "reasoning_output_rate",
+                "cache_write_input_rate",
+                "context_bands",
+            },
+        )
 
 
 if __name__ == "__main__":
