@@ -1698,7 +1698,9 @@ with sync_playwright() as playwright:
     expect(provider).to_be_enabled()
     expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_disabled()
     expect(
-        dialog.get_by_text("ChatGPT account sign-in is unavailable in this SIGMA session.", exact=False)
+        dialog.get_by_text(
+            "ChatGPT account sign-in is unavailable in this SIGMA session.", exact=False
+        )
     ).to_be_visible()
     assert state["selected"] == personal["connection_id"]
     assert count("personal/stage/start") == 0
