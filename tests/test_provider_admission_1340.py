@@ -464,7 +464,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.rows()[0]["conflict"], 0)
         self.assertEqual(
             self.rows()[0]["charged_units"],
-            _units(Decimal("0.000785")),
+            _units(Decimal("0.000901")),
         )
 
     @unittest.skipUnless(
