@@ -706,7 +706,7 @@ def commit_inference_candidate(
 
     provider = record.get("returned_provider", "openai")
     effort = record.get("returned_effort") or record["project_settings"][5]
-    if provider not in ("openai", "vertex"):
+    if provider not in ("openai", "vertex", "gateway"):
         raise ProjectError("Invalid inference provider provenance.")
     view = create_strategy(
         path,

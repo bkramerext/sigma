@@ -404,16 +404,26 @@ async def dispatch_saved_role(
     )
     rs._validate_guidance_acknowledgments(context.get("human_guidance", []), output)
     usage = observation.receipt.usage
+    provenance = {
+        "provider": binding.family,
+        "model": binding.model,
+        "reasoning_effort": binding.effort,
+        "attempt_id": binding.attempt_id,
+    }
+    if binding.family == "gateway":
+        if (
+            not observation.receipt.observed_served_model
+            or not observation.receipt.observed_served_effort
+        ):
+            raise ProjectError("Research gateway provenance lacks its served candidate.")
+        provenance["requested_model"] = binding.model
+        provenance["model"] = observation.receipt.observed_served_model
+        provenance["reasoning_effort"] = observation.receipt.observed_served_effort
     return ResearchRoleResult(
         output=output,
         usage=usage,
         usage_status=_usage_status(usage),
-        provenance={
-            "provider": binding.family,
-            "model": binding.model,
-            "reasoning_effort": binding.effort,
-            "attempt_id": binding.attempt_id,
-        },
+        provenance=provenance,
         wire_sha256=observation.request_sha256,
         transcript_accepted_response_digest=transcript_digest,
         observation=observation,

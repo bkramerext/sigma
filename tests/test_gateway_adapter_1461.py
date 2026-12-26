@@ -1127,3 +1127,27 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
             default_candidate_model="vendor-a/model",
         )
         await self._dispatch(binding, json.dumps({"answer": "gateway candidate"}))
+
+    def test_paper_attempt_retains_routing_alias_and_exact_served_candidate(self):
+        from sigma.paper_inference import PaperAttempt
+
+        binding = replace(
+            BINDING,
+            model="fixture/auto",
+            candidate_models=("vendor-a/model", "vendor-b/model"),
+            default_candidate_model="vendor-a/model",
+        )
+        usage = UsageObservation(10, 4, 2, 1, False, 3)
+        receipt = AttemptReceipt(
+            "terminal",
+            usage,
+            200,
+            observed_served_model="vendor-b/model",
+            observed_served_effort="high",
+        )
+        attempt = PaperAttempt.from_binding(binding, usage, receipt=receipt)
+        metadata = attempt.metadata()
+        self.assertEqual(metadata["model"], "fixture/auto")
+        self.assertEqual(metadata["effort"], "medium")
+        self.assertEqual(metadata["observed_served_model"], "vendor-b/model")
+        self.assertEqual(metadata["observed_served_effort"], "high")

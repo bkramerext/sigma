@@ -412,6 +412,8 @@ class PaperAttempt:
     usage: UsageObservation | None = None
     # Only an authenticated, settled Pro response adds this historical field.
     reasoning_mode: Literal["pro"] | None = None
+    observed_served_model: str | None = None
+    observed_served_effort: str | None = None
 
     @classmethod
     def from_binding(
@@ -423,6 +425,19 @@ class PaperAttempt:
         response: Mapping[str, Any] | None = None,
     ) -> PaperAttempt:
         confirmed: Literal["pro"] | None = None
+        observed_served_model = None
+        observed_served_effort = None
+        if binding.family == "gateway":
+            if (
+                receipt is None
+                or receipt.state != "terminal"
+                or receipt.usage != usage
+                or not binding.permits_served_model(receipt.observed_served_model)
+                or not receipt.observed_served_effort
+            ):
+                raise ProjectError("Paper gateway provenance requires its exact settled candidate.")
+            observed_served_model = receipt.observed_served_model
+            observed_served_effort = receipt.observed_served_effort
         if binding.reasoning_mode == "pro":
             if (
                 receipt is None
@@ -449,6 +464,8 @@ class PaperAttempt:
             binding.connection_id,
             usage,
             confirmed,
+            observed_served_model,
+            observed_served_effort,
         )
 
     def metadata(self) -> dict[str, Any]:
@@ -463,6 +480,9 @@ class PaperAttempt:
             result["usage"].pop("cache_write_input_tokens", None)
         if self.reasoning_mode is None:
             result.pop("reasoning_mode")
+        if self.observed_served_model is None and self.observed_served_effort is None:
+            result.pop("observed_served_model", None)
+            result.pop("observed_served_effort", None)
         if self.funding is None and self.connection_id is None and self.usage is None:
             for key in ("funding", "connection_id", "usage"):
                 result.pop(key)
