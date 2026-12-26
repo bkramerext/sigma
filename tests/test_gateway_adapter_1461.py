@@ -795,3 +795,13 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sends, [])
             finish.assert_called_once()
             self.assertEqual(finish.call_args.args[1].state, "unknown")
+
+
+    async def test_auxiliary_credential_guard_forwards_registered_gateway_adapter(self):
+        from types import SimpleNamespace
+
+        from sigma.research_auxiliary_ingress import _CredentialGuard
+
+        adapter = FixtureGatewayAdapter()
+        guard = _CredentialGuard(SimpleNamespace(gateway_adapter=adapter), {})
+        self.assertIs(guard.gateway_adapter, adapter)

@@ -31,6 +31,10 @@ class _CredentialGuard:
     inner: AttemptAuthority
     semantic: dict[str, Any]
 
+    @property
+    def gateway_adapter(self):
+        return getattr(self.inner, "gateway_adapter", None)
+
     def _check(self, lease: CredentialLease, wire: bytes | None = None) -> None:
         for key in ("token", "access_token"):
             secret = lease.credential.get(key)
@@ -126,7 +130,9 @@ async def dispatch_auxiliary(
             "store": False,
             **({} if route.native_allowance else {"max_output_tokens": limits.output_tokens}),
         }
-        if binding.effective_openai_mode() == "chatgpt":
+        if binding.family == "gateway":
+            payload["stream"] = True
+        elif binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
             payload["input"] = [{"role": "user", "content": input_text}]
         prepared = prepare_openai(
