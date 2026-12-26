@@ -859,8 +859,8 @@ class ProviderSettings:
             elif (
                 not primary.model_selection_enabled
                 or primary.unresolved_legacy is not None
-                or primary_kind not in ("chatgpt", "chatgpt_sponsored", "gemini")
-                or secondary_kind not in ("chatgpt", "chatgpt_sponsored", "gemini")
+                or primary_kind not in ("chatgpt", "chatgpt_sponsored", "gemini", "gateway")
+                or secondary_kind not in ("chatgpt", "chatgpt_sponsored", "gemini", "gateway")
                 or first.model_id is None
                 or first.thinking_id is None
                 or second.model_id is None
