@@ -383,8 +383,9 @@ class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
         from sigma.inference_adapter import UsageObservation
         from sigma.provider_settlement_proof import ResearchSettlementProof
         from sigma.research_admitted_compiler import registered_auxiliary_settled
+        from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
-        attempt_id = str(uuid4())
+        attempt_id = uuid4().hex
         claim_id = str(uuid4())
         wire_sha256 = "a" * 64
         usage = UsageObservation(10, 4, 2, 1, False, 3)
@@ -405,7 +406,15 @@ class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
         )
         jobs = Mock()
         jobs.auxiliary_settlement.return_value = proof
-        intent = SimpleNamespace(attempt_id=attempt_id)
+        intent = ResearchAuxiliaryIntent(
+            path="/fixture/project.json",
+            project_id="project",
+            session_id="session",
+            task_id="fixture-task",
+            attempt_id=attempt_id,
+            purpose="reference_compiler",
+            context_sha256="a" * 64,
+        )
         observation = {
             "attempt_id": attempt_id,
             "claim_id": claim_id,
