@@ -448,9 +448,11 @@ class PaperAttempt:
         result = asdict(self)
         # Avoid changing the historical paper metadata when the optional
         # gateway cache-write bucket was not actually observed.
-        if isinstance(result.get("usage"), dict):
-            if result["usage"].get("cache_write_input_tokens") is None:
-                result["usage"].pop("cache_write_input_tokens", None)
+        if (
+            isinstance(result.get("usage"), dict)
+            and result["usage"].get("cache_write_input_tokens") is None
+        ):
+            result["usage"].pop("cache_write_input_tokens", None)
         if self.reasoning_mode is None:
             result.pop("reasoning_mode")
         if self.funding is None and self.connection_id is None and self.usage is None:

@@ -197,7 +197,6 @@ def maximum_liability(
             amounts.append((input_rate * input_bound + output_rate * output_bound) / _MILLION)
         return max(amounts)
 
-
 def usage_cost(
     tariff: Tariff | None,
     *,

@@ -35,9 +35,9 @@ from sigma.provider_admission import (
     AdmissionPolicy,
     _binding_json,
     _digest,
+    _read_tariff,
     _receipt_digest,
     _receipt_from_row,
-    _read_tariff,
     _units,
     finish_intent,
     historical_binding,
@@ -393,12 +393,20 @@ class AdmissionTests(unittest.TestCase):
             model="vendor/a",
             effort="medium",
         )
-        tariff = Tariff("gateway-v1", Decimal(4), Decimal(10), Decimal(1), Decimal(12),
-                        cache_write_input_rate=Decimal(6))
+        tariff = Tariff(
+            "gateway-v1",
+            Decimal(4),
+            Decimal(10),
+            Decimal(1),
+            Decimal(12),
+            cache_write_input_rate=Decimal(6),
+        )
         policy = replace(self.policy, tariff=tariff)
         reserve_intent(self.wire(binding), "gateway-claim", policy)
         receipt = AttemptReceipt(
-            "terminal", UsageObservation(40, 20, 10, 8, False, 5), 200,
+            "terminal",
+            UsageObservation(40, 20, 10, 8, False, 5),
+            200,
             observed_served_model="vendor/a",
             observed_served_effort="medium",
         )
@@ -434,19 +442,32 @@ class AdmissionTests(unittest.TestCase):
     def test_candidate_maximum_hold_unknown_and_late_actual_model(self):
         binding = replace(
             self.binding,
-            family="gateway", kind="gateway", funding="api_key",
-            billing_project=None, location=None, model="gateway-auto",
+            family="gateway",
+            kind="gateway",
+            funding="api_key",
+            billing_project=None,
+            location=None,
+            model="gateway-auto",
             candidate_models=("vendor/a", "vendor/b"),
             default_candidate_model="vendor/a",
         )
-        standard = Tariff("a", Decimal(2), Decimal(10), Decimal(1), Decimal(10),
-                          cache_write_input_rate=Decimal(3))
-        expensive = Tariff("b", Decimal(8), Decimal(30), Decimal(3), Decimal(30),
-                           cache_write_input_rate=Decimal(11))
+        standard = Tariff(
+            "a", Decimal(2), Decimal(10), Decimal(1), Decimal(10), cache_write_input_rate=Decimal(3)
+        )
+        expensive = Tariff(
+            "b",
+            Decimal(8),
+            Decimal(30),
+            Decimal(3),
+            Decimal(30),
+            cache_write_input_rate=Decimal(11),
+        )
         candidates = CandidateTariffs(
             "frozen-v1",
-            (CandidateTariff("vendor/a", "medium", standard),
-             CandidateTariff("vendor/b", "high", expensive)),
+            (
+                CandidateTariff("vendor/a", "medium", standard),
+                CandidateTariff("vendor/b", "high", expensive),
+            ),
         )
         policy = replace(self.policy, tariff=candidates)
         reserve_intent(self.wire(binding), "claim", policy)
@@ -457,14 +478,14 @@ class AdmissionTests(unittest.TestCase):
         )
         self.assertEqual(_read_tariff(before["tariff"]), candidates)
         unknown = AttemptReceipt(
-            "terminal", UsageObservation(40, 20, 5, 5, False, 2), 200,
+            "terminal",
+            UsageObservation(40, 20, 5, 5, False, 2),
+            200,
         )
         finish_intent(binding, unknown, "claim")
         self.assertEqual(self.rows()[0]["state"], "unknown")
         self.assertEqual(self.rows()[0]["charged_units"], None)
-        served = replace(
-            unknown, observed_served_model="vendor/b", observed_served_effort="high"
-        )
+        served = replace(unknown, observed_served_model="vendor/b", observed_served_effort="high")
         finish_intent(binding, served, "claim")
         self.assertEqual(self.rows()[0]["state"], "settled")
         self.assertEqual(self.rows()[0]["conflict"], 0)
@@ -479,21 +500,33 @@ class AdmissionTests(unittest.TestCase):
     )
     def test_gateway_invalid_cache_or_unreviewed_candidate_never_settles(self):
         binding = replace(
-            self.binding, family="gateway", kind="gateway", funding="api_key",
-            billing_project=None, location=None, model="vendor/a",
+            self.binding,
+            family="gateway",
+            kind="gateway",
+            funding="api_key",
+            billing_project=None,
+            location=None,
+            model="vendor/a",
         )
-        tariff = Tariff("gateway-v1", Decimal(4), Decimal(10), Decimal(1), Decimal(12),
-                        cache_write_input_rate=Decimal(6))
+        tariff = Tariff(
+            "gateway-v1",
+            Decimal(4),
+            Decimal(10),
+            Decimal(1),
+            Decimal(12),
+            cache_write_input_rate=Decimal(6),
+        )
         policy = replace(self.policy, tariff=tariff)
         reserve_intent(self.wire(binding), "claim", policy)
         invalid = AttemptReceipt(
-            "terminal", UsageObservation(40, 20, 38, 10, False, 5), 200,
+            "terminal",
+            UsageObservation(40, 20, 38, 10, False, 5),
+            200,
             observed_served_model="vendor/a",
         )
         finish_intent(binding, invalid, "claim")
         self.assertEqual(self.rows()[0]["state"], "unknown")
         self.assertIsNone(self.rows()[0]["charged_units"])
-
 
     def test_claim_fence_and_monotonic_receipt(self):
         reserve_intent(self.wire(), "winning", self.policy)
