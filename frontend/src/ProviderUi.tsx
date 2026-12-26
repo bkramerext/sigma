@@ -1035,7 +1035,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       {signedIn && stale && <p className="settings-hint" role="alert">
         Provider status could not be confirmed, so connection choices are temporarily disabled.{' '}
         {refresh && <button type="button" className="text-view-link" disabled={statusRefreshing}
-          onClick={() => { setStatusRefreshing(true); void refresh().finally(() => setStatusRefreshing(false)); }}>
+          onClick={() => { setStatusRefreshing(true); void refresh().catch(() => undefined).finally(() => setStatusRefreshing(false)); }}>
           {statusRefreshing ? 'Checking provider status…' : 'Check provider status'}
         </button>}
         {' '}If the saved selection has changed, close and reopen this dialog.
