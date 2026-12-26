@@ -21,12 +21,12 @@ from sigma.inference_adapter import (
     InferenceBinding,
     WireAdmission,
 )
+from sigma.projects import ProjectError
 from sigma.provider_accounting import CandidateTariffs
 from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_quota, role_fence
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
-from sigma.projects import ProjectError
 
 GatewayCredentialFence = Callable[
     [BrowserAuthority], AbstractAsyncContextManager[Mapping[str, Any]]
@@ -198,8 +198,11 @@ class GatewayAttemptAuthority:
             prior = lease.credential.get("token")
             if not isinstance(prior, str) or not hmac.compare_digest(token, prior):
                 raise ProjectError("Gateway credential rotated before dispatch.")
-            with self.project_fence(), role_fence(self.browser) as live:
-                with self.selection_fence(None, live):
+            with (
+                self.project_fence(),
+                role_fence(self.browser) as live,
+                self.selection_fence(None, live),
+            ):
                     policy = self.policy(wire, live.principal)
                     if policy.tariff != self.registration.tariffs:
                         raise ProjectError("Gateway candidate tariff evidence changed.")

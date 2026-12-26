@@ -496,10 +496,10 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
                     "medium",
                     Tariff(
                         "fixture-a-v1",
-                        Decimal("1"),
-                        Decimal("2"),
+                        Decimal(1),
+                        Decimal(2),
                         Decimal("0.5"),
-                        Decimal("2"),
+                        Decimal(2),
                         Decimal("1.5"),
                     ),
                 ),
@@ -542,6 +542,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_provider_settings_resolve_registered_candidate_binding(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
+
         from sigma.provider_lifecycle import BrowserAuthority
         from sigma.provider_resolver import AttemptRequest, binding_for
         from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
@@ -663,7 +664,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             LIMITS.output_tokens,
             4,
             100000,
-            Decimal("10"),
+            Decimal(10),
             registration.tariffs,
             True,
             cost_scope="metered",
@@ -724,7 +725,6 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
     async def test_registered_credential_rotation_fails_before_send(self):
         from contextlib import asynccontextmanager, nullcontext
         from decimal import Decimal
-        from types import SimpleNamespace
         from unittest.mock import patch
 
         from sigma.provider_admission import AdmissionPolicy
@@ -743,10 +743,9 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
         )
         policy = AdmissionPolicy(
             "operation", "workspace", 50000, LIMITS.output_tokens, 4, 100000,
-            Decimal("10"), registration.tariffs, True, cost_scope="metered",
+            Decimal(10), registration.tariffs, True, cost_scope="metered",
             session_generation="browser-generation",
         )
-        live = SimpleNamespace(principal=SimpleNamespace(subject="owner", email="owner@example.test"))
         authority = GatewayAttemptAuthority(
             browser, registration, lambda _wire, _principal: policy,
             project_fence=lambda: nullcontext(),

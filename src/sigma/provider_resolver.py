@@ -17,7 +17,9 @@ from uuid import uuid4
 
 from sigma import cloud_auth, cloud_workspaces, gemini_connection, projects
 from sigma.inference_adapter import AttemptAuthority, InferenceBinding, WireAdmission
+from sigma.provider_accounting import CandidateTariffs
 from sigma.provider_admission import AdmissionPolicy
+from sigma.provider_gateway import GatewayAttemptAuthority, GatewayProviderRegistration
 from sigma.provider_inventory import (
     VertexScopeVerifier,
     auto_dispatch_authorized,
@@ -30,11 +32,9 @@ from sigma.provider_lifecycle import (
     PersonalCompetitionFence,
 )
 from sigma.provider_openai_authority import OpenAIAttemptAuthority, competing_personal_store
-from sigma.provider_gateway import GatewayAttemptAuthority, GatewayProviderRegistration
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pmt import PMTSlot
 from sigma.provider_pricing import reviewed_gateway_bounds, reviewed_openai_bounds
-from sigma.provider_accounting import CandidateTariffs
 from sigma.provider_project_fence import (
     ExecutionIdentity,
     execution_locator,

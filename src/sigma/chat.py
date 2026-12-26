@@ -351,9 +351,7 @@ async def _respond_admitted_result(
         }:
             raise ProjectError("Chat request model or thinking binding changed.")
         payload = {**payload, "reasoning": openai_reasoning_payload(binding)}
-        if binding.family == "gateway":
-            payload["stream"] = True
-        elif binding.effective_openai_mode() == "chatgpt":
+        if binding.family == "gateway" or binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
         if route.native_allowance:
             payload.pop("max_output_tokens", None)

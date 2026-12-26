@@ -34,13 +34,13 @@ from sigma.provider_auxiliary_jobs import (
     start_auxiliary,
 )
 from sigma.provider_catalog_cache import CatalogCache
+from sigma.provider_gateway import GatewayProviderRegistration
 from sigma.provider_inventory import (
     VertexScopeVerifier,
     make_snapshot_fence,
     opaque_connection_id,
     reviewed_vertex_capability,
 )
-from sigma.provider_gateway import GatewayProviderRegistration
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
@@ -151,7 +151,9 @@ class ProviderRegistration:
                 option = registration.option(browser)
                 scope = registration.scope(browser)
                 if any(row.connection_id == option.connection_id for row in snapshot.options):
-                    raise projects.ProjectError("Gateway connection identity conflicts with inventory.")
+                    raise projects.ProjectError(
+                        "Gateway connection identity conflicts with inventory."
+                    )
                 options = (*snapshot.options, option)
                 scopes = (*snapshot.connection_scopes, scope)
                 if connection_id == option.connection_id:
@@ -250,9 +252,12 @@ class ProviderRegistration:
                     return "native_sponsored"
                 if selected.transport_mode == "api_key":
                     return "registered"
-        elif selected.family == "gateway" and selected.kind == "gateway":
-            if selected.transport_mode == "gateway":
-                return "registered"
+        elif (
+            selected.family == "gateway"
+            and selected.kind == "gateway"
+            and selected.transport_mode == "gateway"
+        ):
+            return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
 
     async def research_selection(
