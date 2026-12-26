@@ -826,3 +826,178 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
         adapter = FixtureGatewayAdapter()
         guard = _CredentialGuard(SimpleNamespace(gateway_adapter=adapter), {})
         self.assertIs(guard.gateway_adapter, adapter)
+
+
+class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from test_provider_sponsored_route_1340 import SponsoredRouteTests
+
+        await SponsoredRouteTests.asyncSetUp(self)
+
+    async def test_provider_registration_research_route_claims_and_settles_mocked_gateway(self):
+        from contextlib import asynccontextmanager
+        from decimal import Decimal
+        from pathlib import Path
+        from sigma.cloud_research import _transaction
+        from sigma.provider_accounting import CandidateTariff, CandidateTariffs, Tariff
+        from sigma.provider_gateway import GatewayProviderRegistration
+        from sigma.provider_registration import ProviderRegistration
+        from sigma.provider_router import _authorized, _inventory
+
+        principal = "registered-gateway-fixture-principal"
+        generation = "registered-gateway-fixture-generation"
+
+        @asynccontextmanager
+        async def credential_fence(_browser):
+            yield {
+                "mode": "gateway",
+                "status": "connected",
+                "token": FIXTURE_TOKEN,
+                "inference_principal": principal,
+                "authorization_generation": generation,
+            }
+
+        tariffs = CandidateTariffs(
+            "registered-gateway-fixture-tariffs-v1",
+            (
+                CandidateTariff(
+                    "vendor-a/model",
+                    "medium",
+                    Tariff(
+                        "registered-gateway-vendor-a-v1",
+                        Decimal(1),
+                        Decimal(2),
+                        Decimal("0.5"),
+                        Decimal(2),
+                        Decimal("1.5"),
+                    ),
+                ),
+                CandidateTariff(
+                    "vendor-b/model",
+                    "high",
+                    Tariff(
+                        "registered-gateway-vendor-b-v1",
+                        Decimal("1.2"),
+                        Decimal("2.2"),
+                        Decimal("0.6"),
+                        Decimal("2.2"),
+                        Decimal("1.8"),
+                    ),
+                ),
+            ),
+        )
+        adapter = FixtureGatewayAdapter()
+        gateway = GatewayProviderRegistration(
+            adapter,
+            tariffs,
+            credential_fence,
+            principal,
+            generation,
+            "vendor-a/model",
+            model="fixture/auto",
+            effort="medium",
+        )
+        self.registration = ProviderRegistration(
+            Path(self.view.path).parent,
+            gateway_registration=gateway,
+        )
+        self.store = self.registration.store
+        self.snapshot = self.registration.snapshot_fence(self.browser)
+        self.connection = gateway.connection_id(self.owner)
+        current = self.store.initialize(self.owner)
+
+        async with self.snapshot(self.session, self.connection) as snapshot:
+            _inventory(self.store, self.session, snapshot)
+            self.assertEqual(_authorized(snapshot)[self.connection], "gateway")
+            self.assertEqual(snapshot.scope, gateway.scope(self.browser))
+            capability, evidence = snapshot.models[0]
+            selected = self.store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="select",
+                expected_revision=current.revision,
+                connection_id=self.connection,
+                verified_connections=_authorized(snapshot),
+            )
+            self.assertEqual(selected["status"], "applied")
+            preference = self.store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="preference",
+                expected_revision="0",
+                connection_id=self.connection,
+                verified_connections=_authorized(snapshot),
+                model_id=gateway.model,
+                thinking_id=gateway.effort,
+                transport_mode="gateway",
+                current_scope=snapshot.scope,
+                capability=capability,
+                evidence=evidence,
+                expected_selection_revision=selected["revision"],
+            )
+            self.assertEqual(preference["status"], "applied")
+
+        selected_provider = await self.registration.research_selection(
+            self.browser, self.view.project.id, self.view.path
+        )
+        self.assertEqual(selected_provider.kind, "gateway")
+        self.assertEqual(selected_provider.transport_mode, "gateway")
+        self.assertEqual(selected_provider.scope, gateway.scope(self.browser))
+
+        request = replace(self.request, attempt_id=str(uuid4()))
+        route = await self.registration._resolver(self.browser).route(
+            request, require_intent=lambda _binding: None
+        )
+        self.assertEqual(route.binding.family, "gateway")
+        self.assertEqual(route.binding.funding, "api_key")
+        self.assertEqual(route.binding.model, "fixture/auto")
+        self.assertIs(route.authority.gateway_adapter, adapter)
+
+        content = {
+            "model": route.binding.model,
+            "reasoning": {"effort": route.binding.effort},
+            "input": "A bounded, offline scientific research fixture.",
+            "max_output_tokens": LIMITS.output_tokens,
+            "stream": True,
+        }
+        prepared = prepare_openai(route.binding, content, LIMITS)
+        sent = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), FIXTURE_URL)
+            self.assertEqual(request.headers["Authorization"], "Bearer " + FIXTURE_TOKEN)
+            self.assertEqual(json.loads(request.content)["model"], "fixture/auto")
+            with _transaction() as db:
+                held = db.execute(
+                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE attempt_id=? AND state='reserved'",
+                    (route.binding.attempt_id,),
+                ).fetchone()[0]
+            self.assertEqual(held, 1, "the registered liability hold must exist before send")
+            sent.append(request)
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text=response_stream("vendor-a/model", effort="medium"),
+            )
+
+        result = await dispatch_openai(
+            prepared,
+            limits=LIMITS,
+            authority=route.authority,
+            transport=httpx.MockTransport(handler),
+        )
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["model"], "vendor-a/model")
+        self.assertEqual(len(sent), 1)
+        with _transaction() as db:
+            settled = db.execute(
+                "SELECT state,observed_input,observed_output,observed_served_model,"
+                "observed_served_effort FROM provider_attempts_v1 WHERE attempt_id=?",
+                (route.binding.attempt_id,),
+            ).fetchone()
+        self.assertEqual(
+            tuple(settled),
+            ("settled", 10, 4, "vendor-a/model", "medium"),
+        )
