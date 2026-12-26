@@ -746,21 +746,26 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             Decimal(10), registration.tariffs, True, cost_scope="metered",
             session_generation="browser-generation",
         )
+        fence_calls = 0
+
+        @asynccontextmanager
+        async def rotating(_browser):
+            nonlocal fence_calls
+            fence_calls += 1
+            yield {
+                "mode": "gateway",
+                "status": "connected",
+                "token": FIXTURE_TOKEN if fence_calls == 1 else "rotated-token",
+                "inference_principal": registration.inference_principal,
+                "authorization_generation": registration.authorization_generation,
+            }
+
+        registration = __import__("dataclasses").replace(registration, credential_fence=rotating)
         authority = GatewayAttemptAuthority(
             browser, registration, lambda _wire, _principal: policy,
             project_fence=lambda: nullcontext(),
             selection_fence=lambda _service, _live: nullcontext(),
         )
-        lease = await authority.resolve(binding)
-        changed = {**dict(lease.credential), "token": "rotated-token"}
-
-        @asynccontextmanager
-        async def rotated(_browser):
-            yield changed
-
-        registration = __import__("dataclasses").replace(registration, credential_fence=rotated)
-        authority.registration = registration
-        authority.gateway_adapter = registration.adapter
         prepared = prepare_openai(binding, payload(binding), LIMITS)
         sends = []
         with patch("sigma.provider_gateway.finish_intent") as finish:
