@@ -85,10 +85,7 @@ def registered_auxiliary_settled(
         )
         or (
             family != "gateway"
-            and (
-                "observed_served_model" in observation
-                or "observed_served_effort" in observation
-            )
+            and ("observed_served_model" in observation or "observed_served_effort" in observation)
         )
     ):
         return False
