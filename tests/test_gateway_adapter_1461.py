@@ -838,6 +838,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         from contextlib import asynccontextmanager
         from decimal import Decimal
         from pathlib import Path
+
         from sigma.cloud_research import _transaction
         from sigma.provider_accounting import CandidateTariff, CandidateTariffs, Tariff
         from sigma.provider_gateway import GatewayProviderRegistration
