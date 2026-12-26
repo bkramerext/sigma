@@ -23,6 +23,8 @@ from sigma.inference_adapter import (
     WireAdmission,
 )
 from sigma.provider_accounting import (
+    CandidateTariff,
+    CandidateTariffs,
     Tariff,
     ordinary_vertex_settlement_tariff,
     receipt_usage_cost,
@@ -226,6 +228,8 @@ class AdmissionTests(unittest.TestCase):
         legacy = asdict(self.binding)
         self.assertIsNone(legacy.pop("openai_mode"))
         self.assertEqual(legacy.pop("reasoning_mode"), "standard")
+        self.assertEqual(legacy.pop("candidate_models", ()), ())
+        self.assertIsNone(legacy.pop("default_candidate_model", None))
         expected = json.dumps(legacy, sort_keys=True, separators=(",", ":"))
         self.assertEqual(_binding_json(self.binding), expected)
         self.assertEqual(_digest(self.binding), hashlib.sha256(expected.encode()).hexdigest())
@@ -279,6 +283,9 @@ class AdmissionTests(unittest.TestCase):
         receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
         legacy = asdict(receipt)
         self.assertIsNone(legacy.pop("observed_effective_mode"))
+        self.assertIsNone(legacy.pop("observed_served_model", None))
+        self.assertIsNone(legacy.pop("observed_served_effort", None))
+        self.assertIsNone(legacy["usage"].pop("cache_write_input_tokens", None))
         expected = hashlib.sha256(
             json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -367,6 +374,120 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.rows()[0]["conflict"], 1)
         with self.assertRaises(cloud_research.CloudResearchUnavailable):
             reserve_intent(self.wire(binding), "second", self.policy)
+
+    @unittest.skipUnless(
+        "observed_served_model" in AttemptReceipt.__dataclass_fields__,
+        "Cyan's agreed gateway receipt fields integrate with this isolated Blue patch",
+    )
+    def test_gateway_terminal_settlement_reopens_exact_receipt_and_legacy_stays_unchanged(self):
+        binding = replace(
+            self.binding,
+            family="gateway",
+            kind="gateway",
+            funding="api_key",
+            billing_project=None,
+            location=None,
+            model="vendor/a",
+            effort="medium",
+        )
+        tariff = Tariff("gateway-v1", Decimal(4), Decimal(10), Decimal(1), Decimal(12),
+                        cache_write_input_rate=Decimal(6))
+        policy = replace(self.policy, tariff=tariff)
+        reserve_intent(self.wire(binding), "gateway-claim", policy)
+        receipt = AttemptReceipt(
+            "terminal", UsageObservation(40, 20, 10, 8, False, 5), 200,
+            observed_served_model="vendor/a",
+            observed_served_effort="medium",
+        )
+        finish_intent(binding, receipt, "gateway-claim")
+        saved, projection = self.rows()
+        self.assertEqual(saved["state"], "settled")
+        self.assertEqual(saved["conflict"], 0)
+        self.assertEqual(projection["status"], "usage_estimated")
+        self.assertEqual(saved["receipt_digest"], _receipt_digest(receipt))
+        with self.transaction() as db:
+            raw = db.execute(
+                "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (binding.attempt_id,)
+            ).fetchone()
+            self.assertEqual(_receipt_from_row(raw), receipt)
+            self.assertEqual(raw["cache_write_input_tokens"], 5)
+            self.assertEqual(raw["observed_served_model"], "vendor/a")
+        finish_intent(binding, receipt, "gateway-claim")
+        self.assertEqual(self.rows(), (saved, projection))
+        wrong = replace(receipt, observed_served_model="vendor/b")
+        finish_intent(binding, wrong, "gateway-claim")
+        self.assertEqual(self.rows()[0]["conflict"], 1)
+        self.assertEqual(self.rows()[0]["charged_units"], saved["charged_units"])
+
+    @unittest.skipUnless(
+        "observed_served_model" in AttemptReceipt.__dataclass_fields__,
+        "Cyan's agreed gateway receipt fields integrate with this isolated Blue patch",
+    )
+    def test_candidate_maximum_hold_unknown_and_late_actual_model(self):
+        binding = replace(
+            self.binding,
+            family="gateway", kind="gateway", funding="api_key",
+            billing_project=None, location=None, model="gateway-auto",
+            candidate_models=("vendor/a", "vendor/b"),
+            default_candidate_model="vendor/a",
+        )
+        standard = Tariff("a", Decimal(2), Decimal(10), Decimal(1), Decimal(10),
+                          cache_write_input_rate=Decimal(3))
+        expensive = Tariff("b", Decimal(8), Decimal(30), Decimal(3), Decimal(30),
+                           cache_write_input_rate=Decimal(11))
+        candidates = CandidateTariffs(
+            "frozen-v1",
+            (CandidateTariff("vendor/a", "medium", standard),
+             CandidateTariff("vendor/b", "high", expensive)),
+        )
+        policy = replace(self.policy, tariff=candidates)
+        reserve_intent(self.wire(binding), "claim", policy)
+        before, _ = self.rows()
+        from sigma.provider_admission import _read_tariff, _units
+        from sigma.provider_accounting import maximum_liability
+        self.assertEqual(
+            before["held_units"],
+            _units(maximum_liability(candidates, policy.input_bound, policy.output_bound)),
+        )
+        self.assertEqual(_read_tariff(before["tariff"]), candidates)
+        unknown = AttemptReceipt(
+            "terminal", UsageObservation(40, 20, 5, 5, False, 2), 200,
+        )
+        finish_intent(binding, unknown, "claim")
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+        self.assertEqual(self.rows()[0]["charged_units"], None)
+        served = replace(
+            unknown, observed_served_model="vendor/b", observed_served_effort="high"
+        )
+        finish_intent(binding, served, "claim")
+        self.assertEqual(self.rows()[0]["state"], "settled")
+        self.assertEqual(self.rows()[0]["conflict"], 0)
+        self.assertEqual(
+            self.rows()[0]["charged_units"],
+            _units(Decimal("0.000901")),
+        )
+
+    @unittest.skipUnless(
+        "observed_served_model" in AttemptReceipt.__dataclass_fields__,
+        "Cyan's agreed gateway receipt fields integrate with this isolated Blue patch",
+    )
+    def test_gateway_invalid_cache_or_unreviewed_candidate_never_settles(self):
+        binding = replace(
+            self.binding, family="gateway", kind="gateway", funding="api_key",
+            billing_project=None, location=None, model="vendor/a",
+        )
+        tariff = Tariff("gateway-v1", Decimal(4), Decimal(10), Decimal(1), Decimal(12),
+                        cache_write_input_rate=Decimal(6))
+        policy = replace(self.policy, tariff=tariff)
+        reserve_intent(self.wire(binding), "claim", policy)
+        invalid = AttemptReceipt(
+            "terminal", UsageObservation(40, 20, 38, 10, False, 5), 200,
+            observed_served_model="vendor/a",
+        )
+        finish_intent(binding, invalid, "claim")
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+        self.assertIsNone(self.rows()[0]["charged_units"])
+
 
     def test_claim_fence_and_monotonic_receipt(self):
         reserve_intent(self.wire(), "winning", self.policy)
