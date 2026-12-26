@@ -27,6 +27,7 @@ from sigma.inference_adapter import (
     prepare_openai,
 )
 from sigma.projects import ProjectError
+from sigma.provider_accounting import Tariff
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_personal_evidence import (
@@ -273,7 +274,7 @@ class DualPMTContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire.binding.model, "gpt-6-luna")
         self.assertEqual(wire.binding.effort, "medium")
         tariff = reviewed_openai_bounds(wire).tariff
-        assert tariff is not None
+        assert isinstance(tariff, Tariff)
         self.assertEqual(tariff.output_rate, Decimal("0.5"))
         with self.assertRaises(ProjectError):
             prepare_openai(physical, {**payload, "model": "gpt-6.1-sol"}, limits)
