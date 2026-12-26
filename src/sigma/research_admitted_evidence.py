@@ -221,7 +221,6 @@ def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
                 not isinstance(receipt.get("observed_served_model"), str)
                 or not isinstance(receipt.get("observed_served_effort"), str)
                 or provenance.get("requested_model") != receipt.get("model")
-                or provenance.get("requested_model") != receipt.get("model")
                 or provenance.get("model") != receipt.get("observed_served_model")
                 or provenance.get("reasoning_effort") != receipt.get("observed_served_effort")
             )
@@ -298,6 +297,11 @@ def settled_evidence(
         budget=budget,
     )
     if proof is None:
+        return None
+    if evidence["provider"] == "gateway" and (
+        proof.observed_served_model != receipt.get("observed_served_model")
+        or proof.observed_served_effort != receipt.get("observed_served_effort")
+    ):
         return None
     saved_usage = receipt.get("usage")
     expected_usage = asdict(proof.usage)
