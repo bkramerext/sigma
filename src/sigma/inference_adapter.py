@@ -708,6 +708,7 @@ async def dispatch_openai(
             limits=limits,
             authority=authority,
             transport=transport,
+            on_text_delta=on_text_delta,
             on_observation=on_observation,
         )
     if not isinstance(payload, dict) or prepared != prepare_openai(

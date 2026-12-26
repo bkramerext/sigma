@@ -23,7 +23,7 @@ from sigma.research_sessions import MODEL_OUTPUT_LIMITS, TOKEN_PRICES_PER_MILLIO
 class ReviewedBounds:
     input_tokens: int
     output_tokens: int
-    tariff: Tariff | None
+    tariff: Tariff | CandidateTariffs | None
     estimate_kind: str
 
 

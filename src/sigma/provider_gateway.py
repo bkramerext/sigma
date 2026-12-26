@@ -20,10 +20,9 @@ from sigma.inference_adapter import (
     GatewayResponsesAdapter,
     InferenceBinding,
     WireAdmission,
-    finish_intent,
 )
 from sigma.provider_accounting import CandidateTariffs
-from sigma.provider_admission import AdmissionPolicy, reserve_intent
+from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_quota, role_fence
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
@@ -130,7 +129,9 @@ class GatewayProviderRegistration:
         # the live credential generation is revalidated by the attempt fence.
         return True
 
-    def _token(self, browser: BrowserAuthority, binding: InferenceBinding, value: Mapping[str, Any]) -> str:
+    def _token(
+        self, browser: BrowserAuthority, binding: InferenceBinding, value: Mapping[str, Any]
+    ) -> str:
         if (
             binding.family != "gateway"
             or binding.kind != "gateway"

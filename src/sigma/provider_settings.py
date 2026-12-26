@@ -728,7 +728,7 @@ class ProviderSettings:
             _identifier(value)
         if expected_primary_id is not None:
             _identifier(expected_primary_id)
-        if verified_kind not in ("chatgpt", "chatgpt_sponsored", "gemini", "gateway"):
+        if verified_kind not in ("chatgpt", "chatgpt_sponsored", "gemini"):
             raise ValueError("Invalid verified provider kind.")
         if verified_mode not in ("standard", "pro"):
             raise ValueError("Invalid verified reasoning mode.")

@@ -475,3 +475,304 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deltas, [])
         authority.finish.assert_awaited_once()
         self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+
+
+class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def make_registration(adapter=None, *, token=FIXTURE_TOKEN):
+        from contextlib import asynccontextmanager
+        from decimal import Decimal
+
+        from sigma.provider_accounting import CandidateTariff, CandidateTariffs, Tariff
+        from sigma.provider_gateway import GatewayProviderRegistration
+
+        principal = "fixture-gateway-principal"
+        generation = "gateway-credential-generation-1"
+        tariffs = CandidateTariffs(
+            "fixture-tariffs-v1",
+            (
+                CandidateTariff(
+                    "vendor-a/model",
+                    "medium",
+                    Tariff(
+                        "fixture-a-v1",
+                        Decimal("1"),
+                        Decimal("2"),
+                        Decimal("0.5"),
+                        Decimal("2"),
+                        Decimal("1.5"),
+                    ),
+                ),
+                CandidateTariff(
+                    "vendor-b/model",
+                    "high",
+                    Tariff(
+                        "fixture-b-v1",
+                        Decimal("1.2"),
+                        Decimal("2.2"),
+                        Decimal("0.6"),
+                        Decimal("2.2"),
+                        Decimal("1.8"),
+                    ),
+                ),
+            ),
+        )
+
+        @asynccontextmanager
+        async def credential_fence(_browser):
+            yield {
+                "mode": "gateway",
+                "status": "connected",
+                "token": token,
+                "inference_principal": principal,
+                "authorization_generation": generation,
+            }
+
+        return GatewayProviderRegistration(
+            adapter or FixtureGatewayAdapter(),
+            tariffs,
+            credential_fence,
+            principal,
+            generation,
+            "vendor-a/model",
+            model="fixture/auto",
+            effort="medium",
+        )
+
+    async def test_explicit_provider_settings_resolve_registered_candidate_binding(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from sigma.provider_lifecycle import BrowserAuthority
+        from sigma.provider_resolver import AttemptRequest, binding_for
+        from sigma.provider_router import ProviderSnapshot, VerifiedSession, read_selection
+        from sigma.provider_settings import ProviderSettings
+
+        browser = BrowserAuthority("owner", "browser-generation", "proof")
+        registration = self.make_registration()
+        option = registration.option(browser)
+        scope = registration.scope(browser)
+        models = registration.catalog(scope)
+
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def fence(session, connection_id):
+            selected = connection_id == option.connection_id
+            yield ProviderSnapshot(
+                session.owner,
+                session.generation,
+                (option,),
+                False,
+                False,
+                None,
+                scope if selected else None,
+                models if selected else (),
+                "gateway" if selected else None,
+                registration.catalog_current if selected else None,
+                connection_scopes=(scope,),
+            )
+
+        with TemporaryDirectory() as directory:
+            store = ProviderSettings(Path(directory) / "provider-settings.sqlite3", explicit_only=True)
+            initial = store.initialize(browser.owner)
+            selected = store.mutate(
+                browser.owner,
+                browser.generation,
+                "select-gateway-fixture-operation-0001",
+                action="select",
+                expected_revision=initial.revision,
+                connection_id=option.connection_id,
+                verified_connections={option.connection_id: "gateway"},
+            )
+            self.assertEqual(selected["status"], "applied")
+            preference = store.mutate(
+                browser.owner,
+                browser.generation,
+                "preference-gateway-fixture-operation-01",
+                action="preference",
+                expected_revision="0",
+                connection_id=option.connection_id,
+                verified_connections={option.connection_id: "gateway"},
+                model_id=registration.model,
+                thinking_id=registration.effort,
+                transport_mode="gateway",
+                current_scope=scope,
+                capability=models[0][0],
+                evidence=models[0][1],
+                expected_selection_revision=selected["revision"],
+            )
+            self.assertEqual(preference["status"], "applied")
+            resolved = await read_selection(
+                store, fence, VerifiedSession(browser.owner, browser.generation)
+            )
+            request = AttemptRequest(
+                "project",
+                "/not-used-by-binding-test",
+                "operation",
+                "operation",
+                4,
+                100000,
+                1.0,
+                "metered",
+                attempt_id="attempt",
+            )
+            binding = binding_for(
+                browser, resolved, request, gateway_registration=registration
+            )
+            self.assertEqual(binding.family, "gateway")
+            self.assertEqual(binding.kind, "gateway")
+            self.assertEqual(binding.funding, "api_key")
+            self.assertEqual(binding.model, "fixture/auto")
+            self.assertEqual(binding.candidate_models, ("vendor-a/model", "vendor-b/model"))
+            self.assertEqual(binding.default_candidate_model, "vendor-a/model")
+
+    async def test_registered_dispatch_claims_then_uses_only_the_injected_adapter(self):
+        from contextlib import nullcontext
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from sigma.provider_admission import AdmissionPolicy
+        from sigma.provider_gateway import GatewayAttemptAuthority
+        from sigma.provider_lifecycle import BrowserAuthority
+
+        browser = BrowserAuthority("owner", "browser-generation", "proof")
+        registration = self.make_registration()
+        binding = InferenceBinding(
+            owner=browser.owner,
+            project="project",
+            operation_id="operation",
+            attempt_id="attempt",
+            connection_id=registration.connection_id(browser.owner),
+            family="gateway",
+            kind="gateway",
+            funding="api_key",
+            inference_principal=registration.inference_principal,
+            billing_project=None,
+            location=None,
+            authorization_generation=registration.authorization_generation,
+            model=registration.model,
+            effort=registration.effort,
+            candidate_models=registration.candidate_models,
+            default_candidate_model=registration.default_candidate_model,
+        )
+        policy = AdmissionPolicy(
+            "operation",
+            "workspace",
+            50000,
+            LIMITS.output_tokens,
+            4,
+            100000,
+            Decimal("10"),
+            registration.tariffs,
+            True,
+            cost_scope="metered",
+            session_generation="browser-generation",
+        )
+        live = SimpleNamespace(principal=SimpleNamespace(subject="owner", email="owner@example.test"))
+        reserved = []
+        finished = []
+
+        def reserve(*args, **kwargs):
+            reserved.append((args, kwargs))
+
+        def finish(*args, **kwargs):
+            finished.append((args, kwargs))
+
+        authority = GatewayAttemptAuthority(
+            browser,
+            registration,
+            lambda _wire, _principal: policy,
+            project_fence=lambda: nullcontext(),
+            selection_fence=lambda _service, _live: nullcontext(),
+        )
+        content = payload(binding)
+        prepared = prepare_openai(binding, content, LIMITS)
+        sends = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(len(reserved), 1, "durable admission must precede gateway send")
+            self.assertEqual(str(request.url), FIXTURE_URL)
+            self.assertEqual(request.headers["Authorization"], "Bearer " + FIXTURE_TOKEN)
+            sends.append(request)
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text=response_stream("vendor-a/model"),
+            )
+
+        with (
+            patch("sigma.provider_gateway.role_fence", side_effect=lambda _browser: nullcontext(live)),
+            patch("sigma.provider_gateway.locked_quota", return_value=object()),
+            patch("sigma.provider_gateway.reserve_intent", side_effect=reserve),
+            patch("sigma.provider_gateway.finish_intent", side_effect=finish),
+        ):
+            result = await __import__("sigma.inference_adapter", fromlist=["dispatch_openai"]).dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handler),
+            )
+
+        self.assertEqual(result["model"], "vendor-a/model")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(len(reserved), 1)
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0][0][0], binding)
+        self.assertEqual(finished[0][0][1].observed_served_model, "vendor-a/model")
+
+    async def test_registered_credential_rotation_fails_before_send(self):
+        from contextlib import asynccontextmanager, nullcontext
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from sigma.provider_admission import AdmissionPolicy
+        from sigma.provider_gateway import GatewayAttemptAuthority
+        from sigma.provider_lifecycle import BrowserAuthority
+
+        browser = BrowserAuthority("owner", "browser-generation", "proof")
+        registration = self.make_registration()
+        binding = InferenceBinding(
+            "owner", "project", "operation", "attempt",
+            registration.connection_id("owner"), "gateway", "gateway", "api_key",
+            registration.inference_principal, None, None, registration.authorization_generation,
+            registration.model, registration.effort,
+            candidate_models=registration.candidate_models,
+            default_candidate_model=registration.default_candidate_model,
+        )
+        policy = AdmissionPolicy(
+            "operation", "workspace", 50000, LIMITS.output_tokens, 4, 100000,
+            Decimal("10"), registration.tariffs, True, cost_scope="metered",
+            session_generation="browser-generation",
+        )
+        live = SimpleNamespace(principal=SimpleNamespace(subject="owner", email="owner@example.test"))
+        authority = GatewayAttemptAuthority(
+            browser, registration, lambda _wire, _principal: policy,
+            project_fence=lambda: nullcontext(),
+            selection_fence=lambda _service, _live: nullcontext(),
+        )
+        lease = await authority.resolve(binding)
+        changed = {**dict(lease.credential), "token": "rotated-token"}
+
+        @asynccontextmanager
+        async def rotated(_browser):
+            yield changed
+
+        registration = __import__("dataclasses").replace(registration, credential_fence=rotated)
+        authority.registration = registration
+        authority.gateway_adapter = registration.adapter
+        prepared = prepare_openai(binding, payload(binding), LIMITS)
+        sends = []
+        with patch("sigma.provider_gateway.finish_intent") as finish:
+            with self.assertRaises(ProjectError):
+                from sigma.inference_adapter import dispatch_openai
+                await dispatch_openai(
+                    prepared,
+                    limits=LIMITS,
+                    authority=authority,
+                    transport=httpx.MockTransport(lambda request: sends.append(request)),
+                )
+            self.assertEqual(sends, [])
+            finish.assert_called_once()
+            self.assertEqual(finish.call_args.args[1].state, "unknown")

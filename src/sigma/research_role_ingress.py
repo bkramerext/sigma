@@ -119,6 +119,10 @@ class _RoleAuthority:
     prepared: optimization.AdmittedInput
     peer_lineage: dict[str, Any] | None = None
 
+    @property
+    def gateway_adapter(self):
+        return getattr(self.inner, "gateway_adapter", None)
+
     def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
         source = json.loads(self.semantic["input"])
         for field in ("token", "access_token"):

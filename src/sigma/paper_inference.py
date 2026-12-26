@@ -371,6 +371,10 @@ class _ObserveReceipt:
         self.claim: tuple[InferenceBinding, str] | None = None
         self.settled_claim: tuple[InferenceBinding, str] | None = None
 
+    @property
+    def gateway_adapter(self):
+        return getattr(self.authority, "gateway_adapter", None)
+
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         return await self.authority.resolve(binding)
 
