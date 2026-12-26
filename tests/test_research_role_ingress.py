@@ -289,7 +289,6 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(claim, authority.before_dispatch.await_args.args[2])
         self.assertEqual(rs._read(view.path, operation)["steps"][0]["output"], saved)
 
-
     def test_gateway_admitted_evidence_keeps_requested_alias_separate_from_served_candidate(self):
         import hashlib
 

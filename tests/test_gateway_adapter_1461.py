@@ -1037,7 +1037,9 @@ class ProposalFixtureGatewayAdapter(FixtureGatewayAdapter):
 class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
     async def _dispatch(self, binding: InferenceBinding, output_text: str):
         from unittest.mock import patch
+
         from pydantic import BaseModel, ConfigDict
+
         from sigma.inference_adapter import dispatch_openai
         from sigma.strategy_inference_ingress import (
             AdmittedAgenticRoute,
