@@ -130,8 +130,6 @@ class CandidateTariffs:
             raise ValueError("Duplicate candidate tariff evidence")
 
 
-
-
 def covers_requested_cost(ceiling: Decimal | None, requested: object) -> bool:
     """An explicit dollar cap requires a finite, no-larger all-payer ceiling.
 
@@ -196,6 +194,7 @@ def maximum_liability(
             output_rate = max(profile.output_rate, profile.reasoning_output_rate)
             amounts.append((input_rate * input_bound + output_rate * output_bound) / _MILLION)
         return max(amounts)
+
 
 def usage_cost(
     tariff: Tariff | None,
