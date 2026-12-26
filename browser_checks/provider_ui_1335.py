@@ -1697,6 +1697,9 @@ with sync_playwright() as playwright:
     expect(provider).to_have_attribute("data-value", "chatgpt")
     expect(provider).to_be_enabled()
     expect(dialog.get_by_role("button", name="Change account...", exact=True)).to_be_disabled()
+    expect(
+        dialog.get_by_text("ChatGPT account sign-in is unavailable in this SIGMA session.", exact=False)
+    ).to_be_visible()
     assert state["selected"] == personal["connection_id"]
     assert count("personal/stage/start") == 0
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1706,6 +1709,26 @@ with sync_playwright() as playwright:
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     role_pill.click(position={"x": 15, "y": 5})
+    # A transient inventory read failure freezes method choice but must not
+    # strand the account sign-in user in a silent, disabled radio group.
+    account_radio = dialog.get_by_role("radio", name="Account sign-in", exact=True)
+    key_radio = dialog.get_by_role("radio", name="API key", exact=True)
+    expect(account_radio).to_be_enabled()
+    state["inventory_failure"] = True
+    with page.expect_response(re.compile(r"/api/ai/providers$")):
+        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(
+        dialog.get_by_text("Provider status could not be confirmed", exact=False)
+    ).to_be_visible()
+    expect(account_radio).to_be_disabled()
+    expect(key_radio).to_be_disabled()
+    before_selection = count("providers/select")
+    state["inventory_failure"] = False
+    with page.expect_response(re.compile(r"/api/ai/providers$")):
+        dialog.get_by_role("button", name="Check provider status").click()
+    expect(account_radio).to_be_enabled()
+    expect(key_radio).to_be_enabled()
+    assert count("providers/select") == before_selection
     # A terminal policy denial is visible, does not commit, and can be cancelled.
     state["personal_policy_denied"] = True
     state["personal_waiting"] = True
