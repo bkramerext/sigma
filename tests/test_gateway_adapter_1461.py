@@ -8,10 +8,9 @@ import asyncio
 import hashlib
 import json
 import unittest
-from typing import cast
 from collections.abc import Mapping
 from dataclasses import asdict, replace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
