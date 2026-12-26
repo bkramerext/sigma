@@ -722,6 +722,8 @@ async def agentic_events(
                     served_model = binding.model
                     served_effort = binding.effort
                 observed_provider = (binding.family, served_model, served_effort)
+                if current_step is None:
+                    raise ProjectError("Strategy step checkpoint unavailable for provider provenance.")
                 current_step["provider"] = {
                     "name": binding.family,
                     "mode": binding.kind,
