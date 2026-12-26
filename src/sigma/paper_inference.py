@@ -594,8 +594,7 @@ def valid_attempt_metadata(value: Any) -> bool:
         "cache_write_input_tokens" not in usage
         or usage["cache_write_input_tokens"] is None
         or usage["cached_input_tokens"] is None
-        or usage["cache_write_input_tokens"] + usage["cached_input_tokens"]
-        <= usage["input_tokens"]
+        or usage["cache_write_input_tokens"] + usage["cached_input_tokens"] <= usage["input_tokens"]
     )
 
 
