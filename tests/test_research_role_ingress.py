@@ -378,12 +378,11 @@ class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
 
     def test_gateway_auxiliary_settlement_matches_receipt_served_candidate(self):
         from dataclasses import asdict
-        from types import SimpleNamespace
 
         from sigma.inference_adapter import UsageObservation
+        from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
         from sigma.provider_settlement_proof import ResearchSettlementProof
         from sigma.research_admitted_compiler import registered_auxiliary_settled
-        from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
         attempt_id = uuid4().hex
         claim_id = str(uuid4())
