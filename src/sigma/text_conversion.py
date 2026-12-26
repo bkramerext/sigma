@@ -801,7 +801,11 @@ async def _convert_text(
                         "claim_id": observation.claim_id,
                         "wire_sha256": observation.request_sha256,
                         "receipt_state": observation.receipt.state,
-                        "usage": asdict(observation.receipt.usage),
+                        "usage": {
+                            key: value
+                            for key, value in asdict(observation.receipt.usage).items()
+                            if key != "cache_write_input_tokens" or value is not None
+                        },
                     }
             else:
                 if native is not None:

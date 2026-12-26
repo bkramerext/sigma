@@ -516,26 +516,29 @@ def _schema(db: sqlite3.Connection) -> None:
             invalid INTEGER NOT NULL,
             observed_effective_mode TEXT
                 CHECK(observed_effective_mode IS NULL OR observed_effective_mode='pro'),
-            cache_write_input_tokens INTEGER,
-            observed_served_model TEXT,
-            observed_served_effort TEXT,
             PRIMARY KEY(attempt_id,digest)
         )
     """)
     receipt_columns = {
         row[1] for row in db.execute("PRAGMA table_info(provider_receipt_evidence_v1)")
     }
-    for column, definition in (
-        (
-            "observed_effective_mode",
-            "TEXT CHECK(observed_effective_mode IS NULL OR observed_effective_mode='pro')",
-        ),
-        ("cache_write_input_tokens", "INTEGER"),
-        ("observed_served_model", "TEXT"),
-        ("observed_served_effort", "TEXT"),
-    ):
-        if column not in receipt_columns:
-            db.execute(f"ALTER TABLE provider_receipt_evidence_v1 ADD COLUMN {column} {definition}")
+    if "observed_effective_mode" not in receipt_columns:
+        db.execute(
+            "ALTER TABLE provider_receipt_evidence_v1 ADD COLUMN observed_effective_mode TEXT "
+            "CHECK(observed_effective_mode IS NULL OR observed_effective_mode='pro')"
+        )
+    # Keep the original receipt table's legacy ten-column shape. Gateway-only
+    # observations belong in an additive keyed sidecar, never a second ledger.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_receipt_gateway_evidence_v1 (
+            attempt_id TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            cache_write_input_tokens INTEGER,
+            observed_served_model TEXT,
+            observed_served_effort TEXT,
+            PRIMARY KEY(attempt_id,digest)
+        )
+    """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS provider_job_caps_v1 (
             workspace_id TEXT NOT NULL,
@@ -941,7 +944,10 @@ def _record_observation(
     attempt_id = binding.attempt_id
     digest = _receipt_digest(receipt)
     prior = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
+        "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+        "FROM provider_receipt_evidence_v1 r LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+        "ON g.attempt_id=r.attempt_id AND g.digest=r.digest WHERE r.attempt_id=?",
+        (attempt_id,),
     ).fetchall()
     recorded = any(row["digest"] == digest for row in prior)
     if not recorded and len(prior) >= 16:
@@ -1015,21 +1021,19 @@ def _record_observation(
         db.execute(
             "INSERT INTO provider_receipt_evidence_v1 "
             "(attempt_id,digest,state,http_status,input_tokens,output_tokens,"
-            "cached_input_tokens,reasoning_output_tokens,invalid,observed_effective_mode,"
-            "cache_write_input_tokens,observed_served_model,observed_served_effort) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                attempt_id,
-                digest,
-                receipt.state,
-                *fields,
-                int(usage.invalid),
-                mode,
-                write,
-                served_model,
-                served_effort,
-            ),
+            "cached_input_tokens,reasoning_output_tokens,invalid,observed_effective_mode) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (attempt_id, digest, receipt.state, *fields, int(usage.invalid), mode),
         )
+        if binding.family == "gateway" and (
+            write is not None or served_model is not None or served_effort is not None
+        ):
+            db.execute(
+                "INSERT INTO provider_receipt_gateway_evidence_v1 "
+                "(attempt_id,digest,cache_write_input_tokens,"
+                "observed_served_model,observed_served_effort) VALUES (?,?,?,?,?)",
+                (attempt_id, digest, write, served_model, served_effort),
+            )
     return digest, contradiction
 
 

@@ -407,7 +407,12 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(saved["receipt_digest"], _receipt_digest(receipt))
         with self.transaction() as db:
             raw = db.execute(
-                "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (binding.attempt_id,)
+                "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+                "FROM provider_receipt_evidence_v1 r "
+                "LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+                "ON g.attempt_id=r.attempt_id AND g.digest=r.digest "
+                "WHERE r.attempt_id=?",
+                (binding.attempt_id,),
             ).fetchone()
             self.assertEqual(_receipt_from_row(raw), receipt)
             self.assertEqual(raw["cache_write_input_tokens"], 5)
