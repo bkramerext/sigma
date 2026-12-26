@@ -152,6 +152,7 @@ class ReasoningModeSettings(unittest.TestCase):
             before = db.execute("SELECT * FROM provider_mutations ORDER BY operation_id").fetchall()
             for table in ("provider_preferences", "provider_secondary_preferences"):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN mode_id")
+                db.execute(f"ALTER TABLE {table} DROP COLUMN prefer_pro")
             db.execute("PRAGMA user_version=6")
         self.store = ProviderSettings(self.path, explicit_only=True)
         self.assertEqual(self.store.preference(self.owner, self.connection).mode_id, "standard")
