@@ -148,6 +148,8 @@ class GatewayProviderRegistration:
             or binding.connection_id != self.connection_id(browser.owner)
             or binding.inference_principal != self.inference_principal
             or binding.authorization_generation != self.authorization_generation
+            or binding.model != self.model
+            or binding.effort != self.effort
             or binding.candidate_models != self.candidate_models
             or binding.default_candidate_model != self.default_candidate_model
             or value.get("mode") != "gateway"

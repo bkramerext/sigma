@@ -1011,6 +1011,11 @@ async def dispatch_gateway(
             observed = result.receipt
             observed_model = _gateway_evidence_id(observed.observed_served_model, token)
             observed_effort = _gateway_evidence_id(observed.observed_served_effort, token)
+            raw_reasoning = raw.get("reasoning")
+            raw_effort = _gateway_evidence_id(
+                raw_reasoning.get("effort") if isinstance(raw_reasoning, dict) else None,
+                token,
+            )
             terminal = (
                 observed.state == "terminal"
                 and observed.http_status == 200
@@ -1018,6 +1023,7 @@ async def dispatch_gateway(
                 and observed_model is not None
                 and binding.permits_served_model(observed_model)
                 and raw.get("model") == observed_model
+                and raw_effort == observed_effort
                 and raw.get("status") in ("completed", "failed", "incomplete")
                 and (
                     observed.observed_served_effort is None

@@ -155,7 +155,7 @@ class FixtureGatewayAdapter:
 
 
 def response_stream(
-    model: str, *, effort: str = "medium", status: str = "completed", output_tokens: int = 4
+    model: str, *, effort: str | None = "medium", status: str = "completed", output_tokens: int = 4
 ) -> str:
     raw: dict[str, Any] = {
         "id": "fixture-response",
