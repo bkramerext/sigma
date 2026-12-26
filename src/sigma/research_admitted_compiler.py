@@ -74,6 +74,22 @@ def registered_auxiliary_settled(
         or not model
         or not isinstance(effort, str)
         or not effort
+        or (
+            family == "gateway"
+            and (
+                not isinstance(observation.get("observed_served_model"), str)
+                or not observation.get("observed_served_model")
+                or not isinstance(observation.get("observed_served_effort"), str)
+                or not observation.get("observed_served_effort")
+            )
+        )
+        or (
+            family != "gateway"
+            and (
+                "observed_served_model" in observation
+                or "observed_served_effort" in observation
+            )
+        )
     ):
         return False
     proof = jobs.auxiliary_settlement(
