@@ -1048,7 +1048,6 @@ class RegisteredGatewayIngressTests(unittest.IsolatedAsyncioTestCase):
             infer_proposal_text,
         )
 
-
         class FixtureAnswer(BaseModel):
             model_config = ConfigDict(extra="forbid", strict=True)
             answer: str
