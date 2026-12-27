@@ -24879,9 +24879,11 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                     f"Reference compilation failed on attempt {attempt_number} "
                     f"({failure_detail}); original frozen references retained."
                     if stage["status"] == "fallback"
-                    else f"Reference compilation delivery, usage or settlement uncertain "
-                    f"on attempt {attempt_number} ({failure_detail}). Not retried; "
-                    "the original frozen references remain available."
+                    else research_reference_compiler.interrupted_reason(
+                        attempt_number,
+                        failure_detail,
+                        compiler_failure_fields.get("diagnostic_provider_error_code"),
+                    )
                 )
                 retry_decision, retry_delay = research_reference_compiler.retry_plan(
                     attempt_number=attempt_number,
