@@ -1057,6 +1057,60 @@ class AdmissionTests(unittest.TestCase):
         ):
             reserve_intent(self.wire(replace(self.binding, attempt_id="next")), "next", self.policy)
 
+    def test_gateway_reviewed_token_bound_is_independent_of_wire_bytes(self):
+        binding = replace(
+            self.binding,
+            family="gateway",
+            kind="gateway",
+            funding="api_key",
+            billing_project=None,
+            location=None,
+            model="vendor/a",
+            effort="medium",
+            candidate_models=("vendor/a",),
+            default_candidate_model="vendor/a",
+        )
+        tariff = Tariff(
+            "gateway-v1",
+            Decimal(4),
+            Decimal(10),
+            Decimal(1),
+            Decimal(12),
+            cache_write_input_rate=Decimal(6),
+        )
+        tariffs = CandidateTariffs("reviewed-v1", (CandidateTariff("vendor/a", "medium", tariff),))
+        policy = replace(self.policy, tariff=tariffs, input_bound=4)
+        wire = self.wire(binding)
+        self.assertGreater(wire.body_bytes, policy.input_bound)
+        for proof in (None, 3, True):
+            with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "billable bound"):
+                reserve_intent(wire, "claim", policy, reviewed_gateway_input_bound=proof)
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "billable bound"):
+            reserve_intent(
+                self.wire(),
+                "claim",
+                replace(self.policy, input_bound=4),
+                reviewed_gateway_input_bound=4,
+            )
+        reserve_intent(wire, "claim", policy, reviewed_gateway_input_bound=4)
+        held, projection = self.rows()
+        self.assertEqual(held["input_bound"], 4)
+        self.assertEqual(held["wire_bytes"], wire.body_bytes)
+        self.assertEqual(held["token_hold"], 54)
+        self.assertEqual(projection["token_reservation"], 54)
+        self.assertEqual(held["held_units"], _units(maximum_liability(tariffs, 4, 50)))
+        receipt = AttemptReceipt(
+            "terminal",
+            UsageObservation(3, 4, 0, 0, False, 0),
+            200,
+            observed_served_model="vendor/a",
+            observed_served_effort="medium",
+        )
+        finish_intent(binding, receipt, "claim")
+        settled, _ = self.rows()
+        self.assertEqual(settled["state"], "settled")
+        self.assertEqual(settled["conflict"], 0)
+
     def test_wrong_owner_wire_and_unknown_tariff_fail_closed(self):
         for wire, policy in (
             (self.wire(replace(self.binding, owner="other")), self.policy),

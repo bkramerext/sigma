@@ -294,7 +294,10 @@ def _read(
         or row["state"] != "settled"
         or row["conflict"] != 0
         or type(row["wire_bytes"]) is not int
-        or not 0 < row["wire_bytes"] <= row["input_bound"]
+        or row["wire_bytes"] <= 0
+        or type(row["input_bound"]) is not int
+        or row["input_bound"] <= 0
+        or (family != "gateway" and row["wire_bytes"] > row["input_bound"])
         or type(row["output_bound"]) is not int
         or row["output_bound"] < 1
         or not row["receipt_digest"]

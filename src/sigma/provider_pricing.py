@@ -88,7 +88,7 @@ def reviewed_gateway_bounds(
     ):
         raise ValueError("Unreviewed gateway candidate or wire bounds.")
     bound = wire.body_bytes + 8192 if input_bound is None else input_bound
-    if type(bound) is not int or bound < wire.body_bytes:
+    if type(bound) is not int or bound <= 0:
         raise ValueError("Unreviewed gateway input bound.")
     return ReviewedBounds(
         bound,

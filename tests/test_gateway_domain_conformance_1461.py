@@ -6,6 +6,7 @@ import json
 import os
 import unittest
 from collections.abc import Mapping
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -87,8 +88,12 @@ def make_domain_fixture(method):
             self.real_principal = cloud_auth.current_principal
             await super().asyncSetUp()
             self.adapter = DomainGatewayAdapter()
-            self.gateway = gateway_fixture.RegisteredGatewayPathTests.make_registration(
-                self.adapter
+            self.gateway = replace(
+                gateway_fixture.RegisteredGatewayPathTests.make_registration(self.adapter),
+                reviewed_input_capacity=100000,
+                # Fixture-only token evidence: the simulated edge reports 10 input
+                # tokens. This is not a production tokenizer or capacity estimate.
+                reviewed_input_bound=lambda _wire: 16,
             )
             self.registration = ProviderRegistration(
                 Path(self.view.path).parent, gateway_registration=self.gateway
@@ -140,10 +145,13 @@ def terminal(wire, request, answer):
     assert request.headers["Authorization"] == "Bearer " + FIXTURE_TOKEN
     with cloud_research._transaction() as db:
         row = db.execute(
-            "SELECT state,wire_sha,funding FROM provider_attempts_v1 WHERE attempt_id=?",
+            "SELECT state,wire_sha,funding,wire_bytes,input_bound "
+            "FROM provider_attempts_v1 WHERE attempt_id=?",
             (wire.binding.attempt_id,),
         ).fetchone()
-        assert tuple(row) == ("intent", hashlib.sha256(request.content).hexdigest(), "api_key")
+        assert tuple(row)[:3] == ("intent", hashlib.sha256(request.content).hexdigest(), "api_key")
+        assert row["wire_bytes"] == len(request.content)
+        assert 10 <= row["input_bound"] < row["wire_bytes"]
     return httpx.Response(
         200,
         headers={"Content-Type": "text/event-stream"},

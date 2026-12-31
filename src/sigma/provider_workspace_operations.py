@@ -614,7 +614,11 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
         )
         or (incoming, outgoing, incoming + outgoing)
         != (row["observed_input"], row["observed_output"], row["token_hold"])
-        or not 0 < row["wire_bytes"] <= row["input_bound"]
+        or type(row["wire_bytes"]) is not int
+        or row["wire_bytes"] <= 0
+        or type(row["input_bound"]) is not int
+        or row["input_bound"] <= 0
+        or (binding.family != "gateway" and row["wire_bytes"] > row["input_bound"])
         or row["input_bound"] + row["output_bound"] > saved["token_limit"]
     ):
         raise ProjectError("Workspace settlement usage changed.")

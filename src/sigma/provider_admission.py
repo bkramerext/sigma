@@ -577,6 +577,7 @@ def reserve_intent(
     policy: AdmissionPolicy,
     *,
     quota: FencedQuota | None = None,
+    reviewed_gateway_input_bound: int | None = None,
 ) -> None:
     """Called only while the authoritative credential fence is held.
 
@@ -607,7 +608,18 @@ def reserve_intent(
         )
         or wire.body_bytes != len(wire.body)
         or hashlib.sha256(wire.body).hexdigest() != wire.body_sha256
-        or policy.input_bound < wire.body_bytes
+        # Native paths keep their existing conservative byte-based guard.
+        # Only the trusted registered gateway fence can attest an independent
+        # reviewed token bound (wire bytes are verified separately above).
+        or (reviewed_gateway_input_bound is None and policy.input_bound < wire.body_bytes)
+        or (
+            reviewed_gateway_input_bound is not None
+            and (
+                binding.family != "gateway"
+                or type(reviewed_gateway_input_bound) is not int
+                or reviewed_gateway_input_bound != policy.input_bound
+            )
+        )
         or policy.output_bound != wire.output_limit
     ):
         raise _ERROR("Provider admission binding or billable bound is invalid.")

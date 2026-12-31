@@ -154,7 +154,7 @@ class GatewayProviderRegistration:
         if capacity is None:
             return wire.body_bytes + 8192
         bound = self.reviewed_input_bound(wire) if self.reviewed_input_bound else capacity
-        if type(bound) is not int or not wire.body_bytes <= bound <= capacity:
+        if type(bound) is not int or not 0 < bound <= capacity:
             raise ProjectError("Gateway input bound is outside reviewed capacity.")
         return bound
 
@@ -295,12 +295,18 @@ class GatewayAttemptAuthority:
                 policy = self.policy(wire, live.principal)
                 if policy.tariff != self.registration.tariffs_for(binding.model, binding.effort):
                     raise ProjectError("Gateway candidate tariff evidence changed.")
-                if (
-                    self.registration.reviewed_input_capacity is not None
-                    and policy.input_bound != self.registration.input_tokens_bound(wire)
-                ):
-                    raise ProjectError("Gateway reviewed input bound changed.")
-                reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
+                reviewed_bound = None
+                if self.registration.reviewed_input_capacity is not None:
+                    reviewed_bound = self.registration.input_tokens_bound(wire)
+                    if policy.input_bound != reviewed_bound:
+                        raise ProjectError("Gateway reviewed input bound changed.")
+                reserve_intent(
+                    wire,
+                    claim_id,
+                    policy,
+                    quota=locked_quota(live, binding),
+                    reviewed_gateway_input_bound=reviewed_bound,
+                )
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
