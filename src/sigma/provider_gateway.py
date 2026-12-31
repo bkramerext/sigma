@@ -126,7 +126,9 @@ class GatewayProviderRegistration:
             return self.tariffs
         return CandidateTariffs(
             self.tariffs.revision,
-            tuple(row for row in self.tariffs.candidates if (row.model, row.effort) == (model, effort)),
+            tuple(
+                row for row in self.tariffs.candidates if (row.model, row.effort) == (model, effort)
+            ),
         )
 
     def connection_id(self, owner: str) -> str:

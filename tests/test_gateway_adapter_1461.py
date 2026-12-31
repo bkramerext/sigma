@@ -558,7 +558,9 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             model="fixture/auto",
             effort="medium",
             named_capabilities=(
-                ReviewedCapability("vendor-a/model", "Vendor A", (("medium", "Medium"),), True, True),
+                ReviewedCapability(
+                    "vendor-a/model", "Vendor A", (("medium", "Medium"),), True, True
+                ),
                 ReviewedCapability("vendor-b/model", "Vendor B", (("high", "High"),), True, True),
             ),
         )
@@ -681,9 +683,11 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(named.model, model)
                 self.assertEqual(named.candidate_models, (model,))
                 self.assertEqual(named.default_candidate_model, model)
-                self.assertFalse(named.permits_served_model(
-                    "vendor-b/model" if model == "vendor-a/model" else "vendor-a/model"
-                ))
+                self.assertFalse(
+                    named.permits_served_model(
+                        "vendor-b/model" if model == "vendor-a/model" else "vendor-a/model"
+                    )
+                )
                 self.assertEqual(len(registration.tariffs_for(model, effort).candidates), 1)
                 with self.assertRaises(ProjectError):
                     registration.tariffs_for(model, "unsupported")
@@ -890,6 +894,15 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         await self.fixture.asyncSetUp()
 
     async def test_provider_registration_research_route_claims_and_settles_mocked_gateway(self):
+        await self._registered_route("fixture/auto", "medium", "vendor-a/model")
+
+    async def test_registered_named_vendor_a_claim_and_settlement(self):
+        await self._registered_route("vendor-a/model", "medium", "vendor-a/model")
+
+    async def test_registered_named_vendor_b_claim_and_settlement(self):
+        await self._registered_route("vendor-b/model", "high", "vendor-b/model")
+
+    async def _registered_route(self, model: str, effort: str, served: str):
         from contextlib import asynccontextmanager
         from decimal import Decimal
         from pathlib import Path
@@ -899,6 +912,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         from sigma.provider_gateway import GatewayProviderRegistration
         from sigma.provider_registration import ProviderRegistration
         from sigma.provider_router import _authorized, _inventory
+        from sigma.provider_routing import ReviewedCapability
 
         principal = "registered-gateway-fixture-principal"
         generation = "registered-gateway-fixture-generation"
@@ -952,6 +966,12 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             "vendor-a/model",
             model="fixture/auto",
             effort="medium",
+            named_capabilities=(
+                ReviewedCapability(
+                    "vendor-a/model", "Vendor A", (("medium", "Medium"),), True, True
+                ),
+                ReviewedCapability("vendor-b/model", "Vendor B", (("high", "High"),), True, True),
+            ),
         )
         self.registration = ProviderRegistration(
             Path(self.fixture.view.path).parent,
@@ -966,7 +986,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             _inventory(self.store, self.fixture.session, snapshot)
             self.assertEqual(_authorized(snapshot)[self.connection], "gateway")
             self.assertEqual(snapshot.scope, gateway.scope(self.fixture.browser))
-            capability, evidence = snapshot.models[0]
+            capability, evidence = next(row for row in snapshot.models if row[0].model_id == model)
             selected = self.store.mutate(
                 self.fixture.owner,
                 self.fixture.browser.generation,
@@ -985,8 +1005,8 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
                 expected_revision="0",
                 connection_id=self.connection,
                 verified_connections=_authorized(snapshot),
-                model_id=gateway.model,
-                thinking_id=gateway.effort,
+                model_id=model,
+                thinking_id=effort,
                 transport_mode="gateway",
                 current_scope=snapshot.scope,
                 capability=capability,
@@ -1008,7 +1028,12 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(route.binding.family, "gateway")
         self.assertEqual(route.binding.funding, "api_key")
-        self.assertEqual(route.binding.model, "fixture/auto")
+        self.assertEqual(route.binding.model, model)
+        self.assertEqual(route.binding.effort, effort)
+        self.assertEqual(
+            route.binding.candidate_models,
+            gateway.candidate_models if model == gateway.model else (model,),
+        )
         self.assertIs(getattr(route.authority, "gateway_adapter", None), adapter)
 
         content = {
@@ -1024,7 +1049,8 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             self.assertEqual(str(request.url), FIXTURE_URL)
             self.assertEqual(request.headers["Authorization"], "Bearer " + FIXTURE_TOKEN)
-            self.assertEqual(json.loads(request.content)["model"], "fixture/auto")
+            self.assertEqual(json.loads(request.content)["model"], model)
+            self.assertEqual(json.loads(request.content)["reasoning"], {"effort": effort})
             with _transaction() as db:
                 held = db.execute(
                     "SELECT COUNT(*) FROM provider_attempts_v1 WHERE attempt_id=? AND state='intent'",
@@ -1035,7 +1061,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                text=response_stream("vendor-a/model", effort="medium"),
+                text=response_stream(served, effort=effort),
             )
 
         result = await dispatch_openai(
@@ -1045,7 +1071,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.MockTransport(handler),
         )
         self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["model"], "vendor-a/model")
+        self.assertEqual(result["model"], served)
         self.assertEqual(len(sent), 1)
         with _transaction() as db:
             settled = db.execute(
@@ -1059,7 +1085,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             ).fetchone()
         self.assertEqual(
             tuple(settled),
-            ("settled", 10, 4, "vendor-a/model", "medium"),
+            ("settled", 10, 4, served, effort),
         )
 
 
