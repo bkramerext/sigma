@@ -1207,7 +1207,18 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
     </div>
     {providerDialog && <ModelProviderDialog allowGemini={allowGemini} initialSlot={dialogSlot} inventory={inventory}
       transport={transport} runMutation={runMutation} stale={stale} refresh={refresh} sponsorAllowance={sponsorAllowance}
-      onClose={() => { setProviderDialog(false); onRequestedClose?.(); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
+      onClose={() => {
+        const target = anchor.current;
+        setProviderDialog(false); onRequestedClose?.();
+        requestAnimationFrame(() => {
+          // Restore focus only when closing left it unassigned. A subsequent
+          // keyboard or pointer interaction may already have moved focus.
+          if (!target?.isConnected) return;
+          const doc = target.ownerDocument;
+          const active = doc.activeElement;
+          if (!active || !active.isConnected || active === doc.body || active === doc.documentElement) target.focus();
+        });
+      }}/>}
     {stale && <button type="button" className="text-view-link" onClick={() => void refresh()}>Check provider status</button>}
   </>;
   return <>
