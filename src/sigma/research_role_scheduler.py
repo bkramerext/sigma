@@ -1330,6 +1330,14 @@ class _SchedulerAuthority:
     state_lock: asyncio.Lock
     iteration: dict[str, Any] | None = None
 
+    @property
+    def gateway_adapter(self):
+        return getattr(self.inner, "gateway_adapter", None)
+
+    @property
+    def gateway_candidate_efforts(self):
+        return getattr(self.inner, "gateway_candidate_efforts", ())
+
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         return await self.inner.resolve(binding)
 

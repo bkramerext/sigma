@@ -309,6 +309,7 @@ def start_workspace(
         "chatgpt_sponsored": "sponsored",
         "gemini": "google_project",
         "api_key": "api_key",
+        "gateway": "api_key",
     }.get(_physical_kind(selected))
     if funding is None:
         raise ProjectError("Workspace provider grant unavailable.")
@@ -562,7 +563,9 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
         "SELECT * FROM provider_binding_evidence_v1 WHERE attempt_id=?", (attempt,)
     ).fetchone()
     receipt = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+        "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+        "FROM provider_receipt_evidence_v1 r LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+        "ON g.attempt_id=r.attempt_id AND g.digest=r.digest WHERE r.attempt_id=? AND r.digest=?",
         (attempt, row["receipt_digest"]),
     ).fetchone()
     if (

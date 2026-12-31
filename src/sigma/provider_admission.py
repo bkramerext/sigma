@@ -363,7 +363,9 @@ def _freeze_input_cap(
 def _verified_settled_input(db: sqlite3.Connection, row: sqlite3.Row) -> int:
     """Release capacity only against reconstructed, conflict-free terminal usage."""
     raw = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+        "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+        "FROM provider_receipt_evidence_v1 r LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+        "ON g.attempt_id=r.attempt_id AND g.digest=r.digest WHERE r.attempt_id=? AND r.digest=?",
         (row["attempt_id"], row["receipt_digest"]),
     ).fetchone()
     if raw is None or raw["state"] != "terminal" or raw["invalid"] != 0 or row["conflict"]:

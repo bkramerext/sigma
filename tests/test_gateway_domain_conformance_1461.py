@@ -13,21 +13,35 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+import test_gateway_adapter_1461 as gateway_fixture
+import test_provider_sponsored_route_1340 as sponsored_fixture
+import test_registered_paper_http_acceptance_1341 as paper_fixture
 from fastapi import Depends, FastAPI
 from research_sessions_part1 import investigation, skeptic
-import test_gateway_adapter_1461 as gateway_fixture
 from test_gateway_adapter_1461 import (
     FIXTURE_TOKEN,
     FIXTURE_URL,
     FixtureGatewayAdapter,
     response_stream,
 )
-import test_provider_sponsored_route_1340 as sponsored_fixture
-import test_registered_paper_http_acceptance_1341 as paper_fixture
 
-from sigma import api, chat, cloud_auth, cloud_research, cloud_workspaces, projects, research_sessions
+from sigma import (
+    api,
+    chat,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    projects,
+    research_sessions,
+)
 from sigma.context_optimization import OptimizationConfig
-from sigma.inference_adapter import GatewayExchange, InferenceBinding, Limits, WireAdmission, admit_wire
+from sigma.inference_adapter import (
+    GatewayExchange,
+    InferenceBinding,
+    Limits,
+    WireAdmission,
+    admit_wire,
+)
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_router import _authorized, _inventory
 
@@ -73,7 +87,9 @@ def make_domain_fixture(method):
             self.real_principal = cloud_auth.current_principal
             await super().asyncSetUp()
             self.adapter = DomainGatewayAdapter()
-            self.gateway = gateway_fixture.RegisteredGatewayPathTests.make_registration(self.adapter)
+            self.gateway = gateway_fixture.RegisteredGatewayPathTests.make_registration(
+                self.adapter
+            )
             self.registration = ProviderRegistration(
                 Path(self.view.path).parent, gateway_registration=self.gateway
             )
@@ -89,17 +105,29 @@ def make_domain_fixture(method):
                     row for row in snapshot.models if row[0].model_id == "vendor-a/model"
                 )
                 selected = self.store.mutate(
-                    self.owner, self.browser.generation, str(uuid4()),
-                    action="select", expected_revision=current.revision,
-                    connection_id=self.connection, verified_connections=_authorized(snapshot),
+                    self.owner,
+                    self.browser.generation,
+                    str(uuid4()),
+                    action="select",
+                    expected_revision=current.revision,
+                    connection_id=self.connection,
+                    verified_connections=_authorized(snapshot),
                 )
                 self.assertEqual(selected["status"], "applied")
                 preference = self.store.mutate(
-                    self.owner, self.browser.generation, str(uuid4()),
-                    action="preference", expected_revision="0", connection_id=self.connection,
-                    verified_connections=_authorized(snapshot), model_id="vendor-a/model",
-                    thinking_id="medium", transport_mode="gateway",
-                    current_scope=snapshot.scope, capability=capability, evidence=evidence,
+                    self.owner,
+                    self.browser.generation,
+                    str(uuid4()),
+                    action="preference",
+                    expected_revision="0",
+                    connection_id=self.connection,
+                    verified_connections=_authorized(snapshot),
+                    model_id="vendor-a/model",
+                    thinking_id="medium",
+                    transport_mode="gateway",
+                    current_scope=snapshot.scope,
+                    capability=capability,
+                    evidence=evidence,
                     expected_selection_revision=selected["revision"],
                 )
                 self.assertEqual(preference["status"], "applied")
@@ -160,14 +188,29 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
         digest = hashlib.sha256(excerpt.encode()).hexdigest()
         url = "https://example.org/proof"
         catalog = {
-            "version": "methodology-catalog-v2", "status": "selected",
-            "mode": "mathematical", "branch": None, "selection_key": "fixture-guides",
-            "sources": [{
-                "id": "proof", "tier": "discipline", "title": "Proof methods",
-                "url": url, "notes": "Check base cases.", "project_type_id": "mathematical",
-                "retrieval": {"status": "retrieved", "url": url, "excerpt": excerpt,
-                              "excerpt_sha256": digest, "content_sha256": digest, "reason": None},
-            }],
+            "version": "methodology-catalog-v2",
+            "status": "selected",
+            "mode": "mathematical",
+            "branch": None,
+            "selection_key": "fixture-guides",
+            "sources": [
+                {
+                    "id": "proof",
+                    "tier": "discipline",
+                    "title": "Proof methods",
+                    "url": url,
+                    "notes": "Check base cases.",
+                    "project_type_id": "mathematical",
+                    "retrieval": {
+                        "status": "retrieved",
+                        "url": url,
+                        "excerpt": excerpt,
+                        "excerpt_sha256": digest,
+                        "content_sha256": digest,
+                        "reason": None,
+                    },
+                }
+            ],
         }
         guidance = "Check boundary cases and independent counterexamples."
         sends = []
@@ -191,8 +234,12 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
             name = body.get("text", {}).get("format", {}).get("name")
             if name == "research_reference_compilation":
                 self.assertFalse(sends)
-                answer = {"guidance": guidance, "selected_source_ids": ["proof"],
-                          "omitted_source_ids": [], "rationale": "Relevant method."}
+                answer = {
+                    "guidance": guidance,
+                    "selected_source_ids": ["proof"],
+                    "omitted_source_ids": [],
+                    "rationale": "Relevant method.",
+                }
             elif name in ("research_investigator", "research_skeptic"):
                 text = body["input"]
                 if isinstance(text, list):
@@ -205,11 +252,18 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
                 name = "research_supervisor"
                 answer = {
                     "assessment": "Independent review",
-                    "dimensions": {"objective_alignment": 6, "originality": 5,
-                                   "substantive_advancement": 5, "evidence_validation": 4,
-                                   "research_health": 7},
-                    "action": "continue", "recipient": None, "guidance": "",
-                    "breakthrough_candidate": False, "breakthrough_detail": "",
+                    "dimensions": {
+                        "objective_alignment": 6,
+                        "originality": 5,
+                        "substantive_advancement": 5,
+                        "evidence_validation": 4,
+                        "research_health": 7,
+                    },
+                    "action": "continue",
+                    "recipient": None,
+                    "guidance": "",
+                    "breakthrough_candidate": False,
+                    "breakthrough_detail": "",
                 }
             sends.append((wire.binding.attempt_id, name))
             return terminal(wire, request, json.dumps(answer))
@@ -223,10 +277,14 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
 
         def ledger(run_id):
             with cloud_research._transaction() as db:
-                return [tuple(row) for row in db.execute(
-                    "SELECT attempt_id,state,wire_sha,receipt_digest,held_units,charged_units "
-                    "FROM provider_attempts_v1 WHERE job_id=? ORDER BY rowid", (run_id,),
-                )]
+                return [
+                    tuple(row)
+                    for row in db.execute(
+                        "SELECT attempt_id,state,wire_sha,receipt_digest,held_units,charged_units "
+                        "FROM provider_attempts_v1 WHERE job_id=? ORDER BY rowid",
+                        (run_id,),
+                    )
+                ]
 
         profile = {
             "SIGMA_REFERENCE_COMPILATION_ENABLED": "true",
@@ -251,13 +309,18 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
             patch.object(chat, "respond", side_effect=AssertionError("Legacy supervisor")),
         ):
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://localhost:9999",
-                cookies={"sigma_session": fixture.raw}, headers={"Origin": "http://localhost:9999"},
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": fixture.raw},
+                headers={"Origin": "http://localhost:9999"},
             ) as client:
                 endpoint = "/api/projects/research-sessions"
                 payload = {
-                    "path": path, "strategy_id": strategy.id, "expected_project_id": project_id,
-                    "expected_binding": fixture.connection, "idempotency_key": str(uuid4()),
+                    "path": path,
+                    "strategy_id": strategy.id,
+                    "expected_project_id": project_id,
+                    "expected_binding": fixture.connection,
+                    "idempotency_key": str(uuid4()),
                     "session_settings": {"turn_limit": 2, "supervisor_mode": "none"},
                 }
                 try:
@@ -267,7 +330,9 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
                     task = rs._tasks[run_id]
                     waiter = asyncio.create_task(reached.wait())
                     try:
-                        await asyncio.wait({task, waiter}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+                        await asyncio.wait(
+                            {task, waiter}, timeout=30, return_when=asyncio.FIRST_COMPLETED
+                        )
                         self.assertTrue(reached.is_set(), read(run_id).get("message"))
                     finally:
                         waiter.cancel()
@@ -291,7 +356,7 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(final["artifacts"][:1], saved["artifacts"])
                     self.assertEqual(len(final["artifacts"]), 2, final.get("message"))
                     after = ledger(run_id)
-                    self.assertEqual(after[:len(before)], before)
+                    self.assertEqual(after[: len(before)], before)
                     self.assertTrue(all(row[1] == "settled" for row in after))
                     names = [name for _, name in sends]
                     self.assertEqual(names.count("research_reference_compilation"), 1)
@@ -322,7 +387,9 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
             def assert_provider_rows(self, rows, fixture, db):
                 outer.assertTrue(rows)
                 for row in rows:
-                    outer.assertEqual(tuple(row)[4:], ("settled", "api_key", 10, 4, "terminal", 10, 4))
+                    outer.assertEqual(
+                        tuple(row)[4:], ("settled", "api_key", 10, 4, "terminal", 10, 4)
+                    )
                     observed = db.execute(
                         "SELECT g.observed_served_model,g.observed_served_effort "
                         "FROM provider_attempts_v1 p JOIN provider_receipt_gateway_evidence_v1 g "
@@ -346,7 +413,9 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
         assert workspace is not None
         with cloud_research._transaction() as db:
             db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
-        budget = ExecutionBudget(1, 1000000, Decimal(4), "metered", Limits(30, 500000, 1000000, 4000))
+        budget = ExecutionBudget(
+            1, 1000000, Decimal(4), "metered", Limits(30, 500000, 1000000, 4000)
+        )
         application = FastAPI()
         application.exception_handlers.update(api.app.exception_handlers)
         application.router.routes.extend(api.app.router.routes)
@@ -410,7 +479,9 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
                     "messages": [{"speaker": "human", "text": "Gateway workspace question"}],
                 }
                 result = events(await client.post("/api/chat/turn", json=turn))
-                self.assertEqual(result[-1], {"type": "complete", "text": "Gateway workspace reply"})
+                self.assertEqual(
+                    result[-1], {"type": "complete", "text": "Gateway workspace reply"}
+                )
                 replay = events(await client.post("/api/chat/turn", json=turn))
                 self.assertEqual(replay[-1], result[-1])
                 self.assertEqual(len(sends), 1)

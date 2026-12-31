@@ -551,16 +551,27 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(attempt["effort"], binding["effort"])
                     self.assertEqual(attempt["provider"], binding["family"])
                     self.assertEqual(attempt["model"], binding["model"])
-                    self.assertEqual(
-                        attempt["usage"],
-                        {
-                            "input_tokens": incoming,
-                            "output_tokens": outgoing,
-                            "cached_input_tokens": cached,
-                            "reasoning_output_tokens": reasoning,
-                            "invalid": bool(invalid),
-                        },
-                    )
+                    expected_usage = {
+                        "input_tokens": incoming,
+                        "output_tokens": outgoing,
+                        "cached_input_tokens": cached,
+                        "reasoning_output_tokens": reasoning,
+                        "invalid": bool(invalid),
+                    }
+                    if binding["family"] == "gateway":
+                        gateway = db.execute(
+                            "SELECT g.cache_write_input_tokens,g.observed_served_model,"
+                            "g.observed_served_effort FROM provider_attempts_v1 p "
+                            "JOIN provider_receipt_gateway_evidence_v1 g "
+                            "ON g.attempt_id=p.attempt_id AND g.digest=p.receipt_digest "
+                            "WHERE p.attempt_id=?",
+                            (attempt["attempt_id"],),
+                        ).fetchone()
+                        self.assertIsNotNone(gateway)
+                        expected_usage["cache_write_input_tokens"] = gateway[0]
+                        self.assertEqual(attempt["observed_served_model"], gateway[1])
+                        self.assertEqual(attempt["observed_served_effort"], gateway[2])
+                    self.assertEqual(attempt["usage"], expected_usage)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
         finally:
             try:
