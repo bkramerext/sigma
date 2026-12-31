@@ -538,15 +538,21 @@ class ProviderRegistration:
         return router
 
     def _resolver(self, browser: BrowserAuthority) -> RouteResolver:
-        gateway_tariffs = (
-            self._gateway_registration.tariffs if self._gateway_registration is not None else None
-        )
+        gateway_registration = self._gateway_registration
         return RouteResolver(
             browser,
             self.store,
             self.snapshot_fence(browser),
             lambda request, wire, principal: reviewed_policy(
-                browser, request, wire, principal, gateway_tariffs=gateway_tariffs
+                browser,
+                request,
+                wire,
+                principal,
+                gateway_tariffs=(
+                    gateway_registration.tariffs_for(wire.binding.model, wire.binding.effort)
+                    if gateway_registration is not None and wire.binding.family == "gateway"
+                    else None
+                ),
             ),
             vertex_source=self._vertex_source,
             bounded_vertex_admission=self._bounded_vertex_admission,

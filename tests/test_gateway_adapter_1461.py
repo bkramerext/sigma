@@ -504,6 +504,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
 
         from sigma.provider_accounting import CandidateTariff, CandidateTariffs, Tariff
         from sigma.provider_gateway import GatewayProviderRegistration
+        from sigma.provider_routing import ReviewedCapability
 
         principal = "fixture-gateway-principal"
         generation = "gateway-credential-generation-1"
@@ -556,6 +557,10 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             "vendor-a/model",
             model="fixture/auto",
             effort="medium",
+            named_capabilities=(
+                ReviewedCapability("vendor-a/model", "Vendor A", (("medium", "Medium"),), True, True),
+                ReviewedCapability("vendor-b/model", "Vendor B", (("high", "High"),), True, True),
+            ),
         )
 
     async def test_explicit_provider_settings_resolve_registered_candidate_binding(self):
@@ -646,6 +651,42 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(binding.model, "fixture/auto")
             self.assertEqual(binding.candidate_models, ("vendor-a/model", "vendor-b/model"))
             self.assertEqual(binding.default_candidate_model, "vendor-a/model")
+            for model, effort in (("vendor-a/model", "medium"), ("vendor-b/model", "high")):
+                capability, evidence = next(row for row in models if row[0].model_id == model)
+                old = store.preference(browser.owner, option.connection_id)
+                current = store.selection(browser.owner)
+                changed = store.mutate(
+                    browser.owner,
+                    browser.generation,
+                    str(uuid4()),
+                    action="preference",
+                    expected_revision=old.revision,
+                    connection_id=option.connection_id,
+                    verified_connections={option.connection_id: "gateway"},
+                    model_id=model,
+                    thinking_id=effort,
+                    transport_mode="gateway",
+                    current_scope=scope,
+                    capability=capability,
+                    evidence=evidence,
+                    expected_selection_revision=current.revision,
+                )
+                self.assertEqual(changed["status"], "applied")
+                resolved = await read_selection(
+                    store, fence, VerifiedSession(browser.owner, browser.generation)
+                )
+                named = binding_for(browser, resolved, request, gateway_registration=registration)
+                self.assertEqual(named.connection_id, binding.connection_id)
+                self.assertEqual(named.inference_principal, binding.inference_principal)
+                self.assertEqual(named.model, model)
+                self.assertEqual(named.candidate_models, (model,))
+                self.assertEqual(named.default_candidate_model, model)
+                self.assertFalse(named.permits_served_model(
+                    "vendor-b/model" if model == "vendor-a/model" else "vendor-a/model"
+                ))
+                self.assertEqual(len(registration.tariffs_for(model, effort).candidates), 1)
+                with self.assertRaises(ProjectError):
+                    registration.tariffs_for(model, "unsupported")
 
     async def test_registered_dispatch_claims_then_uses_only_the_injected_adapter(self):
         from contextlib import nullcontext

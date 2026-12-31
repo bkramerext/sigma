@@ -49,6 +49,7 @@ class GatewayProviderRegistration:
     model: str = "gateway/auto"
     effort: str = "medium"
     label: str = "Gateway"
+    named_capabilities: tuple[ReviewedCapability, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -84,6 +85,20 @@ class GatewayProviderRegistration:
             )
         ):
             raise ValueError("Gateway registration requires one reviewed tariff per candidate.")
+        identities = {(row.model, row.effort) for row in self.tariffs.candidates}
+        named_ids = [cap.model_id for cap in self.named_capabilities]
+        if (
+            not isinstance(self.named_capabilities, tuple)
+            or len(set(named_ids)) != len(named_ids)
+            or any(
+                not cap.label
+                or len(cap.efforts) != 1
+                or not cap.efforts[0][1]
+                or (cap.model_id, cap.efforts[0][0]) not in identities
+                for cap in self.named_capabilities
+            )
+        ):
+            raise ValueError("Invalid named gateway capability evidence.")
 
     @property
     def candidate_models(self) -> tuple[str, ...]:
@@ -92,6 +107,27 @@ class GatewayProviderRegistration:
     @property
     def candidate_efforts(self) -> tuple[tuple[str, str], ...]:
         return tuple((row.model, row.effort) for row in self.tariffs.candidates)
+
+    def allows_choice(self, model: str, effort: str) -> bool:
+        if (model, effort) == (self.model, self.effort):
+            return True
+        return any(
+            cap.model_id == model
+            and cap.structured_output
+            and cap.streaming
+            and effort in {key for key, _ in cap.efforts}
+            for cap in self.named_capabilities
+        )
+
+    def tariffs_for(self, model: str, effort: str) -> CandidateTariffs:
+        if not self.allows_choice(model, effort):
+            raise ProjectError("Registered gateway model or effort changed.")
+        if model == self.model:
+            return self.tariffs
+        return CandidateTariffs(
+            self.tariffs.revision,
+            tuple(row for row in self.tariffs.candidates if (row.model, row.effort) == (model, effort)),
+        )
 
     def connection_id(self, owner: str) -> str:
         return opaque_connection_id(owner, "gateway", self.inference_principal)
@@ -130,8 +166,10 @@ class GatewayProviderRegistration:
             True,
             True,
         )
-        evidence = ModelEvidence(scope, self.model, True, True, "available", True)
-        return ((capability, evidence),)
+        return tuple(
+            (cap, ModelEvidence(scope, cap.model_id, True, True, "available", True))
+            for cap in (capability, *self.named_capabilities)
+        )
 
     @staticmethod
     def catalog_current() -> bool:
@@ -142,6 +180,9 @@ class GatewayProviderRegistration:
     def _token(
         self, browser: BrowserAuthority, binding: InferenceBinding, value: Mapping[str, Any]
     ) -> str:
+        tariffs = self.tariffs_for(binding.model, binding.effort)
+        candidates = tuple(row.model for row in tariffs.candidates)
+        default = self.default_candidate_model if binding.model == self.model else binding.model
         if (
             binding.family != "gateway"
             or binding.kind != "gateway"
@@ -150,10 +191,8 @@ class GatewayProviderRegistration:
             or binding.connection_id != self.connection_id(browser.owner)
             or binding.inference_principal != self.inference_principal
             or binding.authorization_generation != self.authorization_generation
-            or binding.model != self.model
-            or binding.effort != self.effort
-            or binding.candidate_models != self.candidate_models
-            or binding.default_candidate_model != self.default_candidate_model
+            or binding.candidate_models != candidates
+            or binding.default_candidate_model != default
             or value.get("mode") != "gateway"
             or value.get("status") != "connected"
             or value.get("inference_principal") != self.inference_principal
@@ -220,7 +259,7 @@ class GatewayAttemptAuthority:
                 self.selection_fence(None, live),
             ):
                 policy = self.policy(wire, live.principal)
-                if policy.tariff != self.registration.tariffs:
+                if policy.tariff != self.registration.tariffs_for(binding.model, binding.effort):
                     raise ProjectError("Gateway candidate tariff evidence changed.")
                 reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
 

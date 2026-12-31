@@ -114,10 +114,10 @@ def binding_for(
             gateway_registration is None
             or scope != gateway_registration.scope(browser)
             or selected.transport_mode != "gateway"
-            or selected.model != gateway_registration.model
-            or selected.effort != gateway_registration.effort
+            or not gateway_registration.allows_choice(selected.model, selected.effort)
         ):
             raise projects.ProjectError("Registered gateway selection changed.")
+        tariffs = gateway_registration.tariffs_for(selected.model, selected.effort)
         return InferenceBinding(
             browser.owner,
             request.project_id,
@@ -133,8 +133,12 @@ def binding_for(
             scope.authorization_generation,
             selected.model,
             selected.effort,
-            candidate_models=gateway_registration.candidate_models,
-            default_candidate_model=gateway_registration.default_candidate_model,
+            candidate_models=tuple(row.model for row in tariffs.candidates),
+            default_candidate_model=(
+                gateway_registration.default_candidate_model
+                if selected.model == gateway_registration.model
+                else selected.model
+            ),
         )
     builder = _BINDING_BUILDERS.get(selected.kind)
     if builder is None:
@@ -333,8 +337,7 @@ class RouteResolver:
             self.gateway_registration is None
             or selected.transport_mode != "gateway"
             or selected.scope != self.gateway_registration.scope(self.browser)
-            or selected.model != self.gateway_registration.model
-            or selected.effort != self.gateway_registration.effort
+            or not self.gateway_registration.allows_choice(selected.model, selected.effort)
         ):
             raise projects.ProjectError("Registered gateway selection is unavailable.")
         if (
