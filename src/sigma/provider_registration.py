@@ -172,7 +172,7 @@ class ProviderRegistration:
                         scope=scope,
                         models=registration.catalog(scope),
                         transport_mode="gateway",
-                        catalog_current=registration.catalog_current,
+                        catalog_current=lambda: self._gateway_for(browser) == registration,
                         connection_scopes=scopes,
                     )
                 else:
@@ -573,6 +573,7 @@ class ProviderRegistration:
             vertex_scope_verifier=self._vertex_scope_verifier,
             personal_source=self._personal_source,
             gateway_registration=gateway_registration,
+            gateway_registration_current=lambda: self._gateway_for(browser) == gateway_registration,
         )
 
     async def workspace_selection(self, browser: BrowserAuthority) -> SelectedProvider:

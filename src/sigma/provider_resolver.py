@@ -261,6 +261,7 @@ class RouteResolver:
         personal_source: VerifiedPersonalBoundSource | None = None,
         sponsored_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
         gateway_registration: GatewayProviderRegistration | None = None,
+        gateway_registration_current: Callable[[], bool] | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
@@ -272,6 +273,7 @@ class RouteResolver:
         self.personal_source = personal_source
         self.sponsored_bound_verifier = sponsored_bound_verifier
         self.gateway_registration = gateway_registration
+        self.gateway_registration_current = gateway_registration_current
 
     async def selection(
         self,
@@ -338,6 +340,12 @@ class RouteResolver:
             or selected.transport_mode != "gateway"
             or selected.scope != self.gateway_registration.scope(self.browser)
             or not self.gateway_registration.allows_choice(selected.model, selected.effort)
+            or selected.catalog_current is None
+            or not selected.catalog_current()
+            or (
+                self.gateway_registration_current is not None
+                and not self.gateway_registration_current()
+            )
         ):
             raise projects.ProjectError("Registered gateway selection is unavailable.")
         if (
@@ -647,6 +655,15 @@ class RouteResolver:
                     selection.catalog_current is None or not selection.catalog_current()
                 ):
                     raise projects.ProjectError("Direct API-key model evidence changed.")
+                if binding.kind == "gateway" and (
+                    selection.catalog_current is None
+                    or not selection.catalog_current()
+                    or (
+                        self.gateway_registration_current is not None
+                        and not self.gateway_registration_current()
+                    )
+                ):
+                    raise projects.ProjectError("Gateway registration changed before dispatch.")
                 yield
 
         authority: AttemptAuthority

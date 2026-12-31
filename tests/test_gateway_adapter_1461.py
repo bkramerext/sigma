@@ -34,6 +34,7 @@ from sigma.inference_adapter import (
 )
 from sigma.plan_stream import completed
 from sigma.projects import ProjectError
+from sigma.provider_pmt import PMTSlot
 
 FIXTURE_URL = "https://synthetic-gateway.invalid/responses"
 FIXTURE_TOKEN = "gateway-fixture-token"
@@ -941,7 +942,12 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
     async def test_registered_named_vendor_b_claim_and_settlement(self):
         await self._registered_route("vendor-b/model", "high", "vendor-b/model")
 
-    async def _registered_route(self, model: str, effort: str, served: str):
+    async def test_registered_named_secondary_claim_and_settlement(self):
+        await self._registered_route("vendor-a/model", "medium", "vendor-a/model", slot="secondary")
+
+    async def _registered_route(
+        self, model: str, effort: str, served: str, *, slot: PMTSlot = "primary"
+    ):
         from contextlib import asynccontextmanager
         from decimal import Decimal
         from pathlib import Path
@@ -955,9 +961,14 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
 
         principal = "registered-gateway-fixture-principal"
         generation = "registered-gateway-fixture-generation"
+        active_gateway: GatewayProviderRegistration | None = None
+        changes_on_fence: list[GatewayProviderRegistration | None] = []
 
         @asynccontextmanager
         async def credential_fence(_browser):
+            nonlocal active_gateway
+            if changes_on_fence:
+                active_gateway = changes_on_fence.pop(0)
             yield {
                 "mode": "gateway",
                 "status": "connected",
@@ -1031,10 +1042,11 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
                 ReviewedCapability("vendor-b/model", "Vendor B", (("high", "High"),), True, True),
             ),
         )
+        active_gateway = gateway
         self.registration = ProviderRegistration(
             Path(self.fixture.view.path).parent,
             gateway_registration=lambda browser: (
-                gateway if browser.owner == self.fixture.owner else None
+                active_gateway if browser.owner == self.fixture.owner else None
             ),
         )
         self.assertIsNone(
@@ -1064,6 +1076,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
                 expected_revision=current.revision,
                 connection_id=self.connection,
                 verified_connections=_authorized(snapshot),
+                slot=slot,
             )
             self.assertEqual(selected["status"], "applied")
             preference = self.store.mutate(
@@ -1081,17 +1094,19 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
                 capability=capability,
                 evidence=evidence,
                 expected_selection_revision=selected["revision"],
+                slot=slot,
             )
             self.assertEqual(preference["status"], "applied")
 
         selected_provider = await self.registration.research_selection(
-            self.fixture.browser, self.fixture.view.project.id, self.fixture.view.path
+            self.fixture.browser, self.fixture.view.project.id, self.fixture.view.path, slot=slot
         )
         self.assertEqual(selected_provider.kind, "gateway")
+        self.assertEqual(selected_provider.slot, slot)
         self.assertEqual(selected_provider.transport_mode, "gateway")
         self.assertEqual(selected_provider.scope, gateway.scope(self.fixture.browser))
 
-        request = replace(self.fixture.request, attempt_id=str(uuid4()))
+        request = replace(self.fixture.request, attempt_id=str(uuid4()), slot=slot)
         route = await self.registration._resolver(self.fixture.browser).route(
             request, require_intent=lambda _binding: None
         )
@@ -1221,6 +1236,39 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(unknown_sends), 1)
         self.assertEqual(attempt_evidence(second.binding.attempt_id), unknown)
         self.assertEqual(attempt_evidence(route.binding.attempt_id), original)
+
+        # Remove or revise the registration on the second credential-fence entry,
+        # after lease resolution but before reservation. No credential, slot or
+        # preference revision changes; the registration itself must be fenced.
+        replacements = (
+            None,
+            replace(gateway, tariffs=replace(tariffs, revision="revised-tariffs")),
+            replace(gateway, reviewed_input_capacity=30000),
+        )
+        for replacement in replacements:
+            active_gateway = gateway
+            stale_request = replace(request, attempt_id=str(uuid4()))
+            stale = await self.registration._resolver(self.fixture.browser).route(
+                stale_request, require_intent=lambda _binding: None
+            )
+            stale_wire = prepare_openai(stale.binding, content, LIMITS)
+            changes_on_fence.extend((gateway, replacement))
+            with self.assertRaisesRegex(ProjectError, "Gateway registration changed"):
+                await dispatch_openai(
+                    stale_wire,
+                    limits=LIMITS,
+                    authority=stale.authority,
+                    transport=httpx.MockTransport(handler),
+                )
+            self.assertEqual(changes_on_fence, [])
+            self.assertEqual(len(sent), 1)
+            with _transaction() as db:
+                row = db.execute(
+                    "SELECT attempt_id FROM provider_attempts_v1 WHERE attempt_id=?",
+                    (stale.binding.attempt_id,),
+                ).fetchone()
+            self.assertIsNone(row)
+            self.assertEqual(attempt_evidence(route.binding.attempt_id), original)
 
 
 class ProposalFixtureGatewayAdapter(FixtureGatewayAdapter):
