@@ -9,10 +9,10 @@ from typing import Literal
 
 from sigma.reasoning_modes import ReasoningMode, available_reasoning_modes
 
-Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored"]
+Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored", "gateway"]
 Health = Literal["available", "unavailable", "temporarily_throttled"]
 Availability = Literal["available", "advertised", "unavailable", "temporarily_throttled"]
-_ORDER = ("chatgpt", "gemini", "chatgpt_sponsored")
+_ORDER = ("chatgpt", "gemini", "gateway", "chatgpt_sponsored")
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,8 @@ def resolve_selection(
             or option.connection_id in by_id
             or option.kind not in _ORDER
             or option.connection_method not in (None, "account", "api_key")
-            or (option.connection_method is not None and option.kind != "chatgpt")
+            or (option.connection_method is not None and option.kind not in ("chatgpt", "gateway"))
+            or (option.kind == "gateway" and option.connection_method != "api_key")
             or option.health not in ("available", "unavailable", "temporarily_throttled")
         ):
             raise ValueError("Invalid connection inventory")
@@ -172,7 +173,7 @@ class CatalogScope:
                     self.capability_revision,
                 )
             )
-            or self.family not in ("openai", "vertex")
+            or self.family not in ("openai", "vertex", "gateway")
             or (
                 self.family == "vertex"
                 and not all(
@@ -181,7 +182,7 @@ class CatalogScope:
                 )
             )
             or (
-                self.family == "openai"
+                self.family in ("openai", "gateway")
                 and (self.billing_project is not None or self.location is not None)
             )
         ):
@@ -293,6 +294,7 @@ def catalog_dto(
     require_streaming: bool,
     selected_mode_id: ReasoningMode | None = None,
     transport_mode: str | None = None,
+    prefer_pro: bool | None = None,
 ) -> dict:
     """Project reviewed metadata, preserving unavailable historical preferences."""
     if (
@@ -339,14 +341,29 @@ def catalog_dto(
         if capability.relative_cost in ("$", "$$", "$$$"):
             row["relative_cost"] = capability.relative_cost
         rows.append(row)
-    result = {
+    result: dict = {
         "connection_id": scope.connection_id,
         "revision": revision,
         "models": rows,
         "selected_model_id": selected_model_id,
         "selected_thinking_id": selected_thinking_id,
     }
-    if (
+    if prefer_pro is not None:
+        # A policy is not a physical mode. Resolve only from the exact current
+        # verified catalog; never send an unreviewed mode or modify old intent.
+        result["prefer_pro"] = prefer_pro
+        if selected_model_id is not None:
+            result["selected_mode_id"] = (
+                "pro"
+                if prefer_pro
+                and any(
+                    row["id"] == selected_model_id
+                    and any(mode["id"] == "pro" for mode in row.get("modes", ()))
+                    for row in rows
+                )
+                else "standard"
+            )
+    elif (
         selected_model_id is not None
         and selected_mode_id is not None
         and any(row["id"] == selected_model_id and row.get("modes") for row in rows)

@@ -617,6 +617,7 @@ class DualPMTSettingsTests(unittest.TestCase):
                         "INSERT INTO provider_preferences (owner,connection_id,revision,model_id,thinking_id) "
                         "VALUES ('owner','existing',7,'model','high')"
                     )
+                    db.execute("ALTER TABLE provider_preferences DROP COLUMN prefer_pro")
                     db.execute("ALTER TABLE provider_preferences DROP COLUMN mode_id")
                     db.execute("DROP TABLE provider_secondary_preferences")
                     db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_requested")
@@ -633,7 +634,7 @@ class DualPMTSettingsTests(unittest.TestCase):
                     migrated.preference("owner", "existing", slot="secondary").model_id
                 )
                 with sqlite3.connect(path) as db:
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
 
 
 if __name__ == "__main__":

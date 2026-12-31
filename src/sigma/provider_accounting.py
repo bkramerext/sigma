@@ -17,11 +17,49 @@ def _tokens(value: int | None) -> bool:
 
 
 @dataclass(frozen=True)
-class Tariff:
-    """Frozen USD per million inclusive token rates, for one reviewed binding.
+class ContextRateBand:
+    """A reviewed pricing tier beginning at this inclusive input-token count."""
 
-    Cached input and reasoning output are subsets, not additional totals.
-    None means that rate is unknown, never a free token price.
+    min_input_tokens: int
+    input_rate: Decimal
+    output_rate: Decimal
+    cached_input_rate: Decimal
+    reasoning_output_rate: Decimal
+    cache_write_input_rate: Decimal
+
+    def __post_init__(self) -> None:
+        if type(self.min_input_tokens) is not int or not 0 < self.min_input_tokens < 2**53:
+            raise ValueError("Invalid context pricing threshold")
+        for rate in (
+            self.input_rate,
+            self.output_rate,
+            self.cached_input_rate,
+            self.reasoning_output_rate,
+            self.cache_write_input_rate,
+        ):
+            _require_rate(rate)
+
+
+def _require_rate(rate: Decimal) -> None:
+    exponent = rate.as_tuple().exponent if isinstance(rate, Decimal) else None
+    if (
+        not isinstance(rate, Decimal)
+        or not rate.is_finite()
+        or rate < 0
+        or rate > Decimal(1000000)
+        or len(rate.as_tuple().digits) > 24
+        or not isinstance(exponent, int)
+        or exponent < -18
+    ):
+        raise ValueError("Invalid tariff")
+
+
+@dataclass(frozen=True)
+class Tariff:
+    """Frozen USD per million inclusive tokens and optional disjoint cache writes.
+
+    Cached reads/writes are disjoint subsets of input; reasoning is a subset
+    of output. Historical five-field Tariff serialization remains unchanged.
     """
 
     revision: str
@@ -29,29 +67,67 @@ class Tariff:
     output_rate: Decimal
     cached_input_rate: Decimal | None = None
     reasoning_output_rate: Decimal | None = None
+    cache_write_input_rate: Decimal | None = None
+    context_bands: tuple[ContextRateBand, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.revision:
+        if not isinstance(self.revision, str) or not self.revision:
             raise ValueError("Missing tariff revision")
+        if self.input_rate is None or self.output_rate is None:
+            raise ValueError("Unknown required tariff")
         for rate in (
             self.input_rate,
             self.output_rate,
             self.cached_input_rate,
             self.reasoning_output_rate,
+            self.cache_write_input_rate,
         ):
-            exponent = rate.as_tuple().exponent if isinstance(rate, Decimal) else None
-            if rate is not None and (
-                not isinstance(rate, Decimal)
-                or not rate.is_finite()
-                or rate < 0
-                or rate > Decimal(1000000)
-                or len(rate.as_tuple().digits) > 24
-                or not isinstance(exponent, int)
-                or exponent < -18
-            ):
-                raise ValueError("Invalid tariff")
-        if self.input_rate is None or self.output_rate is None:
-            raise ValueError("Unknown required tariff")
+            if rate is not None:
+                _require_rate(rate)
+        if not isinstance(self.context_bands, tuple):
+            raise TypeError("Invalid context pricing bands")
+        prior = 0
+        for band in self.context_bands:
+            if not isinstance(band, ContextRateBand) or band.min_input_tokens <= prior:
+                raise ValueError("Unordered context pricing bands")
+            prior = band.min_input_tokens
+
+
+@dataclass(frozen=True)
+class CandidateTariff:
+    model: str
+    effort: str
+    tariff: Tariff
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.model, str)
+            or not self.model.strip()
+            or self.model.strip() != self.model
+            or not isinstance(self.effort, str)
+            or not self.effort.strip()
+            or not isinstance(self.tariff, Tariff)
+        ):
+            raise ValueError("Invalid candidate tariff")
+
+
+@dataclass(frozen=True)
+class CandidateTariffs:
+    """One frozen reviewed rate universe for an authorized gateway candidate set."""
+
+    revision: str
+    candidates: tuple[CandidateTariff, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.revision, str) or not self.revision or not self.candidates:
+            raise ValueError("Missing candidate tariff evidence")
+        if not isinstance(self.candidates, tuple) or any(
+            not isinstance(row, CandidateTariff) for row in self.candidates
+        ):
+            raise ValueError("Invalid candidate tariff evidence")
+        identities = [(row.model, row.effort) for row in self.candidates]
+        if len(set(identities)) != len(identities):
+            raise ValueError("Duplicate candidate tariff evidence")
 
 
 def covers_requested_cost(ceiling: Decimal | None, requested: object) -> bool:
@@ -73,25 +149,51 @@ def covers_requested_cost(ceiling: Decimal | None, requested: object) -> bool:
     )
 
 
+def _rate_profile(tariff: Tariff, input_count: int) -> Tariff | ContextRateBand:
+    profile: Tariff | ContextRateBand = tariff
+    for band in tariff.context_bands:
+        if input_count < band.min_input_tokens:
+            break
+        profile = band
+    return profile
+
+
 def maximum_liability(
-    tariff: Tariff | None,
+    tariff: Tariff | CandidateTariffs | None,
     input_bound: int,
     output_bound: int,
 ) -> Decimal:
-    """Conservative ceiling without assuming any cache discount."""
+    """Conservative bound across applicable bands, cached writes and candidates."""
+    if isinstance(tariff, CandidateTariffs):
+        return max(
+            maximum_liability(row.tariff, input_bound, output_bound) for row in tariff.candidates
+        )
     if tariff is None or not _tokens(input_bound) or not _tokens(output_bound):
         raise ValueError("Unknown required liability")
     if output_bound == 0:
         raise ValueError("Missing output bound")
-    if tariff.cached_input_rate is None or tariff.reasoning_output_rate is None:
-        raise ValueError("Unknown required child tariff")
-    input_rate = max(tariff.input_rate, tariff.cached_input_rate)
-    output_rate = max(tariff.output_rate, tariff.reasoning_output_rate)
-    # Bounded coefficients and token counts make precision 80 exact, even
-    # when a caller has changed the ambient Decimal context.
+    eligible: tuple[Tariff | ContextRateBand, ...] = (
+        tariff,
+        *(band for band in tariff.context_bands if band.min_input_tokens <= input_bound),
+    )
     with localcontext() as context:
         context.prec = 80
-        return (input_rate * input_bound + output_rate * output_bound) / _MILLION
+        amounts: list[Decimal] = []
+        for profile in eligible:
+            if profile.cached_input_rate is None or profile.reasoning_output_rate is None:
+                raise ValueError("Unknown required child tariff")
+            input_rate = max(
+                rate
+                for rate in (
+                    profile.input_rate,
+                    profile.cached_input_rate,
+                    profile.cache_write_input_rate,
+                )
+                if rate is not None
+            )
+            output_rate = max(profile.output_rate, profile.reasoning_output_rate)
+            amounts.append((input_rate * input_bound + output_rate * output_bound) / _MILLION)
+        return max(amounts)
 
 
 def usage_cost(
@@ -102,35 +204,58 @@ def usage_cost(
     cached_input_tokens: int | None,
     reasoning_output_tokens: int | None,
     invalid_usage: bool = False,
+    cache_write_input_tokens: int | None = None,
 ) -> Decimal | None:
-    """Return known cost, or None for missing/invalid usage or unknown rate.
+    """Exact billable input/read/write and inclusive output when evidence suffices.
 
-    A missing child count is acceptable only when the child's price is exactly
-    the same as its parent. A missing total is never treated as zero.
+    An unobserved child is harmless only when its price equals the parent
+    price (or no parent tokens exist). Never imply that missing means zero.
     """
     if invalid_usage or tariff is None or not _tokens(input_tokens) or not _tokens(output_tokens):
         return None
     assert input_tokens is not None and output_tokens is not None
+    profile = _rate_profile(tariff, input_tokens)
 
-    def subtotal(total: int, child: int | None, rate: Decimal, child_rate: Decimal | None):
-        if child is None:
-            return total * rate if child_rate == rate or total == 0 else None
-        if not _tokens(child) or child > total:
+    def known_bucket(
+        total: int, count: int | None, parent_rate: Decimal, child_rate: Decimal | None
+    ) -> int | None:
+        if count is None:
+            return 0 if child_rate == parent_rate or total == 0 else None
+        if not _tokens(count) or count > total or (count > 0 and child_rate is None):
             return None
-        if child and child_rate is None:
-            return None
-        return (total - child) * rate + child * (child_rate or Decimal(0))
+        return count
 
+    read = known_bucket(
+        input_tokens, cached_input_tokens, profile.input_rate, profile.cached_input_rate
+    )
+    write = (
+        0
+        if profile.cache_write_input_rate is None and cache_write_input_tokens is None
+        else known_bucket(
+            input_tokens,
+            cache_write_input_tokens,
+            profile.input_rate,
+            profile.cache_write_input_rate,
+        )
+    )
+    thinking = known_bucket(
+        output_tokens,
+        reasoning_output_tokens,
+        profile.output_rate,
+        profile.reasoning_output_rate,
+    )
+    if read is None or write is None or thinking is None or read + write > input_tokens:
+        return None
     with localcontext() as context:
         context.prec = 80
-        input_cost = subtotal(
-            input_tokens, cached_input_tokens, tariff.input_rate, tariff.cached_input_rate
+        input_cost = (
+            (input_tokens - read - write) * profile.input_rate
+            + read * (profile.cached_input_rate or Decimal(0))
+            + write * (profile.cache_write_input_rate or Decimal(0))
         )
-        output_cost = subtotal(
-            output_tokens, reasoning_output_tokens, tariff.output_rate, tariff.reasoning_output_rate
+        output_cost = (output_tokens - thinking) * profile.output_rate + thinking * (
+            profile.reasoning_output_rate or Decimal(0)
         )
-        if input_cost is None or output_cost is None:
-            return None
         return (input_cost + output_cost) / _MILLION
 
 
@@ -212,7 +337,7 @@ def ordinary_vertex_settlement_tariff(binding: InferenceBinding, tariff: Tariff)
 
 
 def receipt_usage_cost(
-    tariff: Tariff | None, binding: InferenceBinding, receipt: AttemptReceipt
+    tariff: Tariff | CandidateTariffs | None, binding: InferenceBinding, receipt: AttemptReceipt
 ) -> Decimal | None:
     """Reproduce the immutable tariff's receipt-based estimated liability.
 
@@ -222,6 +347,55 @@ def receipt_usage_cost(
     This is a local budget estimate, not Google's invoice or a new charge.
     """
     if receipt.state != "terminal":
+        return None
+    if binding.family == "gateway":
+        usage = receipt.usage
+        if (
+            receipt.http_status != 200
+            or usage.invalid
+            or not binding.permits_served_model(receipt.observed_served_model)
+        ):
+            return None
+        selected: Tariff | None
+        if isinstance(tariff, CandidateTariffs):
+            if not binding.candidate_models or {row.model for row in tariff.candidates} != set(
+                binding.candidate_models
+            ):
+                return None
+            choices = [
+                row
+                for row in tariff.candidates
+                if row.model == receipt.observed_served_model
+                and (
+                    receipt.observed_served_effort is None
+                    or row.effort == receipt.observed_served_effort
+                )
+            ]
+            if len(choices) != 1:
+                return None
+            selected = choices[0].tariff
+        else:
+            if binding.candidate_models:
+                return None
+            if receipt.observed_served_effort not in (None, binding.effort):
+                return None
+            selected = tariff
+        if (
+            selected is None
+            or selected.cache_write_input_rate is None
+            or any(band.cache_write_input_rate is None for band in selected.context_bands)
+        ):
+            return None
+        return usage_cost(
+            selected,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cached_input_tokens=usage.cached_input_tokens,
+            cache_write_input_tokens=usage.cache_write_input_tokens,
+            reasoning_output_tokens=usage.reasoning_output_tokens,
+            invalid_usage=usage.invalid,
+        )
+    if isinstance(tariff, CandidateTariffs):
         return None
     expected = _vertex_cache_upper_revision(binding)
     if (

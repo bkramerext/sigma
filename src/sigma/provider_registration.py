@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
@@ -34,6 +34,7 @@ from sigma.provider_auxiliary_jobs import (
     start_auxiliary,
 )
 from sigma.provider_catalog_cache import CatalogCache
+from sigma.provider_gateway import GatewayProviderRegistration
 from sigma.provider_inventory import (
     VertexScopeVerifier,
     make_snapshot_fence,
@@ -107,6 +108,9 @@ class ProviderRegistration:
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
         managed_local_candidate: bool = False,
+        gateway_registration: GatewayProviderRegistration
+        | Callable[[BrowserAuthority], GatewayProviderRegistration | None]
+        | None = None,
     ) -> None:
         if bounded_vertex_admission and (
             vertex_source is not None or vertex_scope_verifier is not None
@@ -123,6 +127,7 @@ class ProviderRegistration:
         self._personal_source = personal_source
         self._vertex_source = vertex_source
         self._vertex_scope_verifier = vertex_scope_verifier if vertex_source is not None else None
+        self._gateway_registration = gateway_registration
 
     def _request_fence(self, request: Request, session: VerifiedSession) -> SnapshotFence:
         try:
@@ -135,13 +140,54 @@ class ProviderRegistration:
             return self._managed_snapshot_fence(browser)
         return self.snapshot_fence(browser)
 
+    def _gateway_for(self, browser: BrowserAuthority) -> GatewayProviderRegistration | None:
+        source = self._gateway_registration
+        return source(browser) if callable(source) else source
+
+    def _with_gateway(self, browser: BrowserAuthority, base: SnapshotFence) -> SnapshotFence:
+        if self._gateway_registration is None:
+            return base
+
+        @asynccontextmanager
+        async def composed(session: VerifiedSession, connection_id: str | None):
+            async with base(session, connection_id) as snapshot:
+                if session.owner != browser.owner or session.generation != browser.generation:
+                    raise projects.ProjectError("Gateway registration session changed.")
+                registration = self._gateway_for(browser)
+                if registration is None:
+                    yield snapshot
+                    return
+                option = registration.option(browser)
+                scope = registration.scope(browser)
+                if any(row.connection_id == option.connection_id for row in snapshot.options):
+                    raise projects.ProjectError(
+                        "Gateway connection identity conflicts with inventory."
+                    )
+                options = (*snapshot.options, option)
+                scopes = (*snapshot.connection_scopes, scope)
+                if connection_id == option.connection_id:
+                    yield replace(
+                        snapshot,
+                        options=options,
+                        scope=scope,
+                        models=registration.catalog(scope),
+                        transport_mode="gateway",
+                        catalog_current=lambda: self._gateway_for(browser) == registration,
+                        connection_scopes=scopes,
+                    )
+                else:
+                    yield replace(snapshot, options=options, connection_scopes=scopes)
+
+        return composed
+
     def _managed_snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
-        return make_snapshot_fence(
+        base = make_snapshot_fence(
             browser,
             self.cache,
             bounded_vertex_admission=True,
             legacy_native_selection=True,
         )
+        return self._with_gateway(browser, base)
 
     def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
         if (
@@ -149,14 +195,16 @@ class ProviderRegistration:
             and self._vertex_scope_verifier is None
             and self._personal_source is None
         ):
-            return make_snapshot_fence(browser, self.cache)
-        return make_snapshot_fence(
-            browser,
-            self.cache,
-            vertex_scope_verifier=self._vertex_scope_verifier,
-            bounded_vertex_admission=self._bounded_vertex_admission,
-            personal_source=self._personal_source,
-        )
+            base = make_snapshot_fence(browser, self.cache)
+        else:
+            base = make_snapshot_fence(
+                browser,
+                self.cache,
+                vertex_scope_verifier=self._vertex_scope_verifier,
+                bounded_vertex_admission=self._bounded_vertex_admission,
+                personal_source=self._personal_source,
+            )
+        return self._with_gateway(browser, base)
 
     async def managed_launch_selection(
         self, browser: BrowserAuthority, *, slot: PMTSlot = "primary", task: str | None = None
@@ -213,6 +261,12 @@ class ProviderRegistration:
                     return "native_sponsored"
                 if selected.transport_mode == "api_key":
                     return "registered"
+        elif (
+            selected.family == "gateway"
+            and selected.kind == "gateway"
+            and selected.transport_mode == "gateway"
+        ):
+            return "registered"
         raise projects.ProjectError("Verified provider transport is unavailable.")
 
     async def research_selection(
@@ -455,10 +509,14 @@ class ProviderRegistration:
             return "google_project"
         if selected.kind == "chatgpt":
             return "api_key" if selected.transport_mode == "api_key" else "personal"
+        if selected.kind == "gateway":
+            return "api_key"
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def _capability(self, route: AdmittedRoute) -> VertexCapability | None:
         binding = route.binding
+        if binding.family == "gateway":
+            return None
         if binding.kind == "gemini" and (
             self._bounded_vertex_admission or self._vertex_source is not None
         ):
@@ -489,15 +547,33 @@ class ProviderRegistration:
         return router
 
     def _resolver(self, browser: BrowserAuthority) -> RouteResolver:
+        gateway_registration = self._gateway_for(browser)
         return RouteResolver(
             browser,
             self.store,
             self.snapshot_fence(browser),
-            lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
+            lambda request, wire, principal: reviewed_policy(
+                browser,
+                request,
+                wire,
+                principal,
+                gateway_tariffs=(
+                    gateway_registration.tariffs_for(wire.binding.model, wire.binding.effort)
+                    if gateway_registration is not None and wire.binding.family == "gateway"
+                    else None
+                ),
+                gateway_input_bound=(
+                    gateway_registration.input_tokens_bound(wire)
+                    if gateway_registration is not None and wire.binding.family == "gateway"
+                    else None
+                ),
+            ),
             vertex_source=self._vertex_source,
             bounded_vertex_admission=self._bounded_vertex_admission,
             vertex_scope_verifier=self._vertex_scope_verifier,
             personal_source=self._personal_source,
+            gateway_registration=gateway_registration,
+            gateway_registration_current=lambda: self._gateway_for(browser) == gateway_registration,
         )
 
     async def workspace_selection(self, browser: BrowserAuthority) -> SelectedProvider:
@@ -566,6 +642,7 @@ class ProviderRegistration:
                 browser, budget, intent, verify_checkpoint=verify_checkpoint
             )
 
+        gateway_registration = self._gateway_for(browser)
         return FundedResearchJobs(
             browser,
             budget.auxiliary_budget(),
@@ -576,6 +653,14 @@ class ProviderRegistration:
                 budget.limits,
                 vertex_enabled=self._bounded_vertex_admission
                 or (self._vertex_source is not None and self._vertex_scope_verifier is not None),
+                gateway_tariffs=(
+                    gateway_registration.tariffs if gateway_registration is not None else None
+                ),
+                gateway_input_capacity=(
+                    gateway_registration.reviewed_input_capacity
+                    if gateway_registration is not None
+                    else None
+                ),
             ),
         )
 

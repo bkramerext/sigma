@@ -517,7 +517,7 @@ def exercise(origin: str) -> None:
         dismiss_sponsor_welcome(page)
         fallback_pill = page.locator(".api-connection > summary")
         expect(fallback_pill).to_have_attribute(
-            "aria-label", re.compile(r"^ChatGPT Sponsored; connected; Allocation: \d+\.\d{2}$")
+            "aria-label", re.compile(r"^Sponsored; connected; Allocation: \d+\.\d{2}$")
         )
         page.goto(origin + "/", wait_until="domcontentloaded")
         dismiss_sponsor_welcome(page)
@@ -530,7 +530,7 @@ def exercise(origin: str) -> None:
         page.evaluate("window.dispatchEvent(new Event('sigma-sponsored-budget-refresh'))")
         pill = page.locator(".api-connection > summary")
         expect(pill).to_be_visible()
-        expect(pill).to_contain_text("ChatGPT Sponsored")
+        expect(pill).to_contain_text("Sponsored")
         expect(pill.locator(".sponsored-allowance-inline")).to_have_text("Allocation: 1.50")
         allowance = pill.locator(".sponsored-allowance-inline")
         # The allowance is text inside one clickable summary, not a separate
@@ -548,10 +548,10 @@ def exercise(origin: str) -> None:
         page.set_viewport_size({"width": 390, "height": 844})
         # Clicking the lower text is the same action as clicking the header.
         allowance.click()
-        expect(pill).to_contain_text("ChatGPT Sponsored")
+        expect(pill).to_contain_text("Sponsored")
         assert not any(path.endswith("/api/ai/auth/begin") for path, _ in posts), posts
         pill.click()
-        expect(pill).to_contain_text("ChatGPT Sponsored")
+        expect(pill).to_contain_text("Sponsored")
         expect(allowance_text).to_contain_text("$1.25 remaining.")
         expect(page.get_by_text("Request Failed", exact=True)).to_have_count(0)
         assert not any(path.endswith("/api/ai/mode") for path, _ in posts), posts
@@ -570,12 +570,10 @@ def exercise(origin: str) -> None:
         posts.clear()
         page.reload(wait_until="domcontentloaded")
         forced_pill = page.locator(".api-connection > summary")
-        expect(forced_pill).to_contain_text("ChatGPT Sponsored")
+        expect(forced_pill).to_contain_text("Sponsored")
         expect(forced_pill).to_have_attribute(
             "aria-label",
-            re.compile(
-                r"^ChatGPT Sponsored; sponsored mode required; connected; Allocation: \d+\.\d{2}$"
-            ),
+            re.compile(r"^Sponsored; sponsored mode required; connected; Allocation: \d+\.\d{2}$"),
         )
         forced_pill.hover()
         assert forced_pill.get_attribute("data-tooltip") is None
@@ -585,7 +583,7 @@ def exercise(origin: str) -> None:
         forced_pill.click()
         assert not any(path.endswith("/api/ai/mode") for path, _ in posts), posts
         page.reload(wait_until="domcontentloaded")
-        expect(page.locator(".api-connection > summary")).to_contain_text("ChatGPT Sponsored")
+        expect(page.locator(".api-connection > summary")).to_contain_text("Sponsored")
 
         def assert_account_pill_geometry() -> None:
             geometry = page.evaluate(
@@ -626,7 +624,7 @@ def exercise(origin: str) -> None:
         page.goto(origin + "/", wait_until="domcontentloaded")
         dismiss_sponsor_welcome(page)
         api_pill = page.locator(".api-connection > summary")
-        expect(api_pill.get_by_role("status")).to_have_text("ChatGPT Sponsored")
+        expect(api_pill.get_by_role("status")).to_have_text("Sponsored")
         expect(api_pill.locator(".sponsored-allowance-inline")).to_have_text("Unlimited")
         assert_account_pill_geometry()
         # Enlarged provider text must grow both pills, not overflow a Google-sized column.
@@ -677,7 +675,7 @@ def exercise(origin: str) -> None:
             sum(path.endswith("/api/ai/sponsor-auth/begin") for path, _ in posts)
             == sponsor_auth_calls
         )
-        expect(api_pill.get_by_role("status")).to_have_text("ChatGPT Sponsored")
+        expect(api_pill.get_by_role("status")).to_have_text("Sponsored")
         assert api_pill.get_attribute("data-tooltip") is None
 
         # Admin-only sponsor sign-in writes OAuth credentials directly on the
@@ -686,7 +684,7 @@ def exercise(origin: str) -> None:
         page.goto(origin + "/", wait_until="domcontentloaded")
         dismiss_sponsor_welcome(page)
         sponsor_pill = page.locator(".api-connection > summary")
-        expect(sponsor_pill.get_by_role("status")).to_have_text("ChatGPT Sponsored")
+        expect(sponsor_pill.get_by_role("status")).to_have_text("Sponsored")
         assert_account_pill_geometry()
         assert sponsor_pill.get_attribute("data-tooltip") is None
         calls_before = sum(path.endswith("/api/ai/sponsor-auth/begin") for path, _ in posts)
@@ -695,7 +693,7 @@ def exercise(origin: str) -> None:
             "Hosted ChatGPT sponsor credentials are not connected"
         )
         assert sum(path.endswith("/api/ai/sponsor-auth/begin") for path, _ in posts) == calls_before
-        expect(sponsor_pill.get_by_role("status")).to_have_text("ChatGPT Sponsored")
+        expect(sponsor_pill.get_by_role("status")).to_have_text("Sponsored")
         assert not failures, failures
         if os.environ.get("SIGMA_HOSTED_CONNECTION_FOCUSED") == "1":
             browser.close()
@@ -984,12 +982,12 @@ def exercise(origin: str) -> None:
         posts.clear()
         reload_button = page.get_by_role("button", name="Reload me!")
         hosted_summary = page.locator(".api-connection > summary")
-        expect(hosted_summary.get_by_role("status")).to_have_text("ChatGPT Sponsored")
+        expect(hosted_summary.get_by_role("status")).to_have_text("Sponsored")
         expect(hosted_summary).to_have_class(re.compile("has-sponsored-allowance"))
         assert hosted_summary.get_attribute("data-tooltip") is None
         expect(page.get_by_role("button", name="Reload me!")).to_have_count(0)
         hosted_summary.click()
-        expect(hosted_summary.get_by_role("status")).to_have_text("ChatGPT Sponsored")
+        expect(hosted_summary.get_by_role("status")).to_have_text("Sponsored")
         assert any(
             path.endswith("/api/ai/mode") and body == {"mode": "sponsored"} for path, body in posts
         ), posts
@@ -1036,13 +1034,13 @@ def exercise(origin: str) -> None:
             sponsored_summary.click()
         assert disconnect_request.value.method == "POST"
         expect(sponsored_summary).to_have_attribute(
-            "aria-label", re.compile(r"^ChatGPT Sponsored; connected; Allocation: \d+\.\d{2}$")
+            "aria-label", re.compile(r"^Sponsored; connected; Allocation: \d+\.\d{2}$")
         )
         assert any(
             path.endswith("/api/ai/mode") and body == {"mode": "sponsored"} for path, body in posts
         ), posts
         expect(sponsored_summary).to_have_attribute(
-            "aria-label", re.compile(r"^ChatGPT Sponsored; connected; Allocation: \d+\.\d{2}$")
+            "aria-label", re.compile(r"^Sponsored; connected; Allocation: \d+\.\d{2}$")
         )
 
         for personal_status in ("disconnected", "reauth_required", "unavailable"):
@@ -1099,7 +1097,7 @@ def exercise(origin: str) -> None:
         page.reload(wait_until="domcontentloaded")
         sponsored_summary = page.locator(".api-connection > summary")
         expect(sponsored_summary).to_have_attribute(
-            "aria-label", re.compile(r"^ChatGPT Sponsored; Allocation: \d+\.\d{2}$")
+            "aria-label", re.compile(r"^Sponsored; Allocation: \d+\.\d{2}$")
         )
         assert sponsored_summary.get_attribute("data-tooltip") is None
         details = sponsored_summary.locator(".sponsored-allowance-inline")
@@ -1126,7 +1124,7 @@ def exercise(origin: str) -> None:
         expect(page.locator("#invitation-welcome-dialog")).to_have_count(0)
         posts.clear()
         admin_summary = page.locator(".api-connection > summary")
-        expect(admin_summary).to_have_attribute("aria-label", "ChatGPT Sponsored; Unlimited")
+        expect(admin_summary).to_have_attribute("aria-label", "Sponsored; Unlimited")
         with page.expect_request("**/api/ai/auth/begin"):
             admin_summary.click(position={"x": 20, "y": 14})
         assert any(path.endswith("/api/ai/auth/begin") for path, _ in posts), posts
@@ -1189,7 +1187,7 @@ def exercise(origin: str) -> None:
         expect(sponsored_summary.locator("button")).to_have_count(0)
         allowance.click()
         expect(sponsored_summary).to_have_attribute(
-            "aria-label", re.compile(r"^ChatGPT Sponsored; connected; Allocation: \d+\.\d{2}$")
+            "aria-label", re.compile(r"^Sponsored; connected; Allocation: \d+\.\d{2}$")
         )
         expect(sponsored_summary.locator(".connection-dot")).to_have_css(
             "background-color", "rgb(198, 160, 100)"
@@ -1197,7 +1195,7 @@ def exercise(origin: str) -> None:
         page.reload(wait_until="domcontentloaded")
         sponsored_summary = page.locator(".api-connection > summary")
         expect(sponsored_summary).to_have_attribute(
-            "aria-label", re.compile(r"^ChatGPT Sponsored; connected; Allocation: \d+\.\d{2}$")
+            "aria-label", re.compile(r"^Sponsored; connected; Allocation: \d+\.\d{2}$")
         )
         expect(page.get_by_text("MOCK AUTH · LOCAL ONLY")).to_be_visible()
         browser.close()

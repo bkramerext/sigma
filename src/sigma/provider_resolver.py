@@ -17,7 +17,9 @@ from uuid import uuid4
 
 from sigma import cloud_auth, cloud_workspaces, gemini_connection, projects
 from sigma.inference_adapter import AttemptAuthority, InferenceBinding, WireAdmission
+from sigma.provider_accounting import CandidateTariffs
 from sigma.provider_admission import AdmissionPolicy
+from sigma.provider_gateway import GatewayAttemptAuthority, GatewayProviderRegistration
 from sigma.provider_inventory import (
     VertexScopeVerifier,
     auto_dispatch_authorized,
@@ -32,7 +34,7 @@ from sigma.provider_lifecycle import (
 from sigma.provider_openai_authority import OpenAIAttemptAuthority, competing_personal_store
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pmt import PMTSlot
-from sigma.provider_pricing import reviewed_openai_bounds
+from sigma.provider_pricing import reviewed_gateway_bounds, reviewed_openai_bounds
 from sigma.provider_project_fence import (
     ExecutionIdentity,
     execution_locator,
@@ -44,7 +46,7 @@ from sigma.provider_router import (
     VerifiedSession,
     read_selection,
 )
-from sigma.provider_routing import CatalogScope
+from sigma.provider_routing import CatalogScope, Kind
 from sigma.provider_settings import ProviderSettings, SavedSelection
 from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
 from sigma.provider_workspace_operations import (
@@ -86,7 +88,11 @@ class AdmittedRoute:
 
 
 def binding_for(
-    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+    browser: BrowserAuthority,
+    selected: SelectedProvider,
+    request: AttemptRequest,
+    *,
+    gateway_registration: GatewayProviderRegistration | None = None,
 ) -> InferenceBinding:
     scope = selected.scope
     if (
@@ -103,54 +109,101 @@ def binding_for(
         or not selected.catalog_current()
     ):
         raise projects.ProjectError("Pro reasoning requires verified Sponsored API-key selection.")
-    if selected.kind == "gemini":
-        if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
-            raise projects.ProjectError("Selected provider transport changed.")
+    if selected.kind == "gateway":
+        if (
+            gateway_registration is None
+            or scope != gateway_registration.scope(browser)
+            or selected.transport_mode != "gateway"
+            or not gateway_registration.allows_choice(selected.model, selected.effort)
+        ):
+            raise projects.ProjectError("Registered gateway selection changed.")
+        tariffs = gateway_registration.tariffs_for(selected.model, selected.effort)
         return InferenceBinding(
             browser.owner,
             request.project_id,
             request.operation_id,
             request.attempt_id or uuid4().hex,
             scope.connection_id,
-            "vertex",
-            "gemini",
-            "google_project",
-            scope.inference_principal,
-            scope.billing_project,
-            scope.location,
-            scope.authorization_generation,
-            selected.model,
-            selected.effort,
-            reasoning_mode=selected.reasoning_mode,
-        )
-    if selected.kind == "chatgpt":
-        if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt", "api_key"):
-            raise projects.ProjectError("Selected provider transport changed.")
-        direct_key = selected.transport_mode == "api_key"
-        if direct_key != scope.inference_principal.startswith("cloud_personal_api_key:"):
-            raise projects.ProjectError("Selected provider credential method changed.")
-        return InferenceBinding(
-            browser.owner,
-            request.project_id,
-            request.operation_id,
-            request.attempt_id or uuid4().hex,
-            scope.connection_id,
-            "openai",
-            "api_key" if direct_key else "chatgpt",
-            "api_key" if direct_key else "personal",
+            "gateway",
+            "gateway",
+            "api_key",
             scope.inference_principal,
             None,
             None,
             scope.authorization_generation,
             selected.model,
             selected.effort,
-            reasoning_mode=selected.reasoning_mode,
+            candidate_models=tuple(dict.fromkeys(row.model for row in tariffs.candidates)),
+            default_candidate_model=(
+                gateway_registration.default_candidate_model
+                if selected.model == gateway_registration.model
+                else selected.model
+            ),
         )
-    if (
-        selected.kind != "chatgpt_sponsored"
-        or scope.family != "openai"
-        or selected.transport_mode not in (None, "api_key", "chatgpt")
-    ):
+    builder = _BINDING_BUILDERS.get(selected.kind)
+    if builder is None:
+        raise projects.ProjectError("Selected provider transport changed.")
+    return builder(browser, selected, request)
+
+
+def _gemini_binding(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.family != "vertex" or selected.transport_mode not in (None, "gemini"):
+        raise projects.ProjectError("Selected provider transport changed.")
+    return InferenceBinding(
+        browser.owner,
+        request.project_id,
+        request.operation_id,
+        request.attempt_id or uuid4().hex,
+        scope.connection_id,
+        "vertex",
+        "gemini",
+        "google_project",
+        scope.inference_principal,
+        scope.billing_project,
+        scope.location,
+        scope.authorization_generation,
+        selected.model,
+        selected.effort,
+        reasoning_mode=selected.reasoning_mode,
+    )
+
+
+def _personal_binding(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.family != "openai" or selected.transport_mode not in (None, "chatgpt", "api_key"):
+        raise projects.ProjectError("Selected provider transport changed.")
+    direct_key = selected.transport_mode == "api_key"
+    if direct_key != scope.inference_principal.startswith("cloud_personal_api_key:"):
+        raise projects.ProjectError("Selected provider credential method changed.")
+    return InferenceBinding(
+        browser.owner,
+        request.project_id,
+        request.operation_id,
+        request.attempt_id or uuid4().hex,
+        scope.connection_id,
+        "openai",
+        "api_key" if direct_key else "chatgpt",
+        "api_key" if direct_key else "personal",
+        scope.inference_principal,
+        None,
+        None,
+        scope.authorization_generation,
+        selected.model,
+        selected.effort,
+        reasoning_mode=selected.reasoning_mode,
+    )
+
+
+def _sponsored_binding(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.family != "openai" or selected.transport_mode not in (None, "api_key", "chatgpt"):
         raise projects.ProjectError("Selected provider transport changed.")
     return InferenceBinding(
         browser.owner,
@@ -172,6 +225,17 @@ def binding_for(
         openai_mode=selected.transport_mode,
         reasoning_mode=selected.reasoning_mode,
     )
+
+
+# The resolver owns exact scope and policy validation. Provider builders own
+# transport, funding and physical credential identity; no default builder.
+_BINDING_BUILDERS: dict[
+    Kind, Callable[[BrowserAuthority, SelectedProvider, AttemptRequest], InferenceBinding]
+] = {
+    "gemini": _gemini_binding,
+    "chatgpt": _personal_binding,
+    "chatgpt_sponsored": _sponsored_binding,
+}
 
 
 class RouteResolver:
@@ -196,6 +260,8 @@ class RouteResolver:
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
         sponsored_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
+        gateway_registration: GatewayProviderRegistration | None = None,
+        gateway_registration_current: Callable[[], bool] | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
@@ -206,6 +272,8 @@ class RouteResolver:
         self.vertex_scope_verifier = vertex_scope_verifier
         self.personal_source = personal_source
         self.sponsored_bound_verifier = sponsored_bound_verifier
+        self.gateway_registration = gateway_registration
+        self.gateway_registration_current = gateway_registration_current
 
     async def selection(
         self,
@@ -267,6 +335,19 @@ class RouteResolver:
                 raise projects.ProjectError("Saved provider selection changed.")
         if selected.transport_mode is None:
             raise projects.ProjectError("Verified provider transport is unavailable.")
+        if selected.kind == "gateway" and (
+            self.gateway_registration is None
+            or selected.transport_mode != "gateway"
+            or selected.scope != self.gateway_registration.scope(self.browser)
+            or not self.gateway_registration.allows_choice(selected.model, selected.effort)
+            or selected.catalog_current is None
+            or not selected.catalog_current()
+            or (
+                self.gateway_registration_current is not None
+                and not self.gateway_registration_current()
+            )
+        ):
+            raise projects.ProjectError("Registered gateway selection is unavailable.")
         if (
             selected.kind == "chatgpt_sponsored"
             and selected.transport_mode == "chatgpt"
@@ -386,7 +467,9 @@ class RouteResolver:
         )
         if workspace_job is not None:
             require_selection(workspace_job, selection)
-        binding = binding_for(self.browser, selection, request)
+        binding = binding_for(
+            self.browser, selection, request, gateway_registration=self.gateway_registration
+        )
         saved = (
             self.store.initialize(self.browser.owner)
             if selection.slot == "primary"
@@ -532,6 +615,9 @@ class RouteResolver:
                 raise projects.ProjectError("Personal project entitlement expired or changed.")
 
             def authorized(saved: SavedSelection) -> bool:
+                if binding.kind == "gateway":
+                    # Gateway credentials are explicitly selected; never Auto-fallback.
+                    return False
                 if self.bounded_vertex_admission:
                     # No Auto dispatch in the new explicitly selected mode.
                     return False
@@ -569,10 +655,29 @@ class RouteResolver:
                     selection.catalog_current is None or not selection.catalog_current()
                 ):
                     raise projects.ProjectError("Direct API-key model evidence changed.")
+                if binding.kind == "gateway" and (
+                    selection.catalog_current is None
+                    or not selection.catalog_current()
+                    or (
+                        self.gateway_registration_current is not None
+                        and not self.gateway_registration_current()
+                    )
+                ):
+                    raise projects.ProjectError("Gateway registration changed before dispatch.")
                 yield
 
         authority: AttemptAuthority
-        if binding.family == "vertex":
+        if binding.family == "gateway":
+            if self.gateway_registration is None:
+                raise projects.ProjectError("No registered gateway authority.")
+            authority = GatewayAttemptAuthority(
+                self.browser,
+                self.gateway_registration,
+                policy,
+                project_fence=project_fence,
+                selection_fence=selection_fence,
+            )
+        elif binding.family == "vertex":
             authority = GeminiAttemptAuthority(
                 self.browser,
                 vertex_policy,
@@ -603,6 +708,8 @@ def reviewed_policy(
     principal: cloud_auth.Principal,
     *,
     vertex_evidence: PreparedVertexEvidence | None = None,
+    gateway_tariffs: CandidateTariffs | None = None,
+    gateway_input_bound: int | None = None,
 ) -> AdmissionPolicy:
     """Pure quota policy after independent project/execution authorization.
 
@@ -621,6 +728,10 @@ def reviewed_policy(
         if vertex_evidence is None:
             raise projects.ProjectError("No reviewed Vertex entitlement evidence.")
         bounds = vertex_evidence.bounds(wire, now=int(time.time()))
+    elif wire.binding.family == "gateway":
+        if gateway_tariffs is None:
+            raise projects.ProjectError("No reviewed gateway tariff evidence.")
+        bounds = reviewed_gateway_bounds(wire, gateway_tariffs, input_bound=gateway_input_bound)
     else:
         bounds = reviewed_openai_bounds(wire)
     return AdmissionPolicy(

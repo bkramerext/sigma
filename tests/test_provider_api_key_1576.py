@@ -46,7 +46,7 @@ class RegisteredApiKeyTest(IsolatedAsyncioTestCase):
                     state["mode"] = "chatgpt"
                 self.assertEqual(
                     await provider_api_key.key_status(owner),
-                    {"configured": False, "revision": "0"},
+                    {"configured": False, "revision": "0", "key_length": 0},
                 )
                 synthetic = "synthetic-test-only-not-a-real-key"
                 first = await provider_api_key.configure_key(
@@ -57,10 +57,12 @@ class RegisteredApiKeyTest(IsolatedAsyncioTestCase):
                     expected_key_revision="0",
                 )
                 self.assertTrue(first["configured"])
+                self.assertEqual(first["key_length"], len(synthetic))
+                self.assertEqual(await provider_api_key.key_status(owner), first)
                 self.assertNotIn(synthetic, repr(first))
                 self.assertEqual(
                     await provider_api_key.key_status(other),
-                    {"configured": False, "revision": "0"},
+                    {"configured": False, "revision": "0", "key_length": 0},
                 )
                 async with provider_api_key.credential_fence(owner) as credential:
                     assert credential is not None

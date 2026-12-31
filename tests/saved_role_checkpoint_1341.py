@@ -369,7 +369,7 @@ async def run(
                                     view.path, operation, select_role
                                 )
                             except ProjectError as exc:
-                                assert "explicit attempt reconciliation" in str(exc)
+                                assert "earlier provider request has an unknown" in str(exc)
                             else:
                                 raise AssertionError("Uncertain attempt was replayed")
                         else:

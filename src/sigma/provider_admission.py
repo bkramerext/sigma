@@ -25,6 +25,9 @@ from sigma.inference_adapter import (
     WireAdmission,
 )
 from sigma.provider_accounting import (
+    CandidateTariff,
+    CandidateTariffs,
+    ContextRateBand,
     Tariff,
     maximum_liability,
     receipt_usage_cost,
@@ -75,7 +78,7 @@ class AdmissionPolicy:
     call_limit: int
     token_limit: int
     cost_limit: Decimal | None
-    tariff: Tariff | None
+    tariff: Tariff | CandidateTariffs | None
     complete_billable_bounds: bool
     cost_scope: Literal["all_provider", "metered"] = "all_provider"
     session_generation: str = ""
@@ -95,6 +98,10 @@ def _binding_json(binding: InferenceBinding) -> str:
         snapshot.pop("openai_mode")
     if binding.reasoning_mode == "standard":
         snapshot.pop("reasoning_mode")
+    if not getattr(binding, "candidate_models", ()):
+        snapshot.pop("candidate_models", None)
+    if getattr(binding, "default_candidate_model", None) is None:
+        snapshot.pop("default_candidate_model", None)
     return json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
 
 
@@ -107,18 +114,37 @@ def _receipt_digest(receipt: AttemptReceipt) -> str:
     # Historical Standard receipts had no effective-mode field.
     if receipt.observed_effective_mode is None:
         snapshot.pop("observed_effective_mode")
+    if getattr(receipt, "observed_served_model", None) is None:
+        snapshot.pop("observed_served_model", None)
+    if getattr(receipt, "observed_served_effort", None) is None:
+        snapshot.pop("observed_served_effort", None)
+    if getattr(receipt.usage, "cache_write_input_tokens", None) is None:
+        snapshot["usage"].pop("cache_write_input_tokens", None)
     return hashlib.sha256(
         json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
 
 def _receipt_from_row(raw: sqlite3.Row) -> AttemptReceipt:
-    """Reconstruct authenticated evidence, including pre-migration rows."""
-    mode = (
-        raw["observed_effective_mode"] if "observed_effective_mode" in tuple(raw.keys()) else None
-    )
+    """Reconstruct authenticated evidence including original legacy rows."""
+    names = set(raw.keys())
+    mode = raw["observed_effective_mode"] if "observed_effective_mode" in names else None
     if mode not in (None, "pro"):
         raise _ERROR("Invalid provider receipt mode evidence.")
+    usage_fields = {}
+    if "cache_write_input_tokens" in names:
+        usage_fields["cache_write_input_tokens"] = raw["cache_write_input_tokens"]
+    receipt_fields = {}
+    for name in ("observed_served_model", "observed_served_effort"):
+        if name in names:
+            receipt_fields[name] = raw[name]
+    # Blue's isolated branch is based before Cyan's shared optional fields.
+    # The combined branch has the exact agreed dataclasses and consumes these
+    # fields; retain old readers on this isolated branch until integration.
+    if "cache_write_input_tokens" not in UsageObservation.__dataclass_fields__:
+        usage_fields.clear()
+    if "observed_served_model" not in AttemptReceipt.__dataclass_fields__:
+        receipt_fields.clear()
     return AttemptReceipt(
         raw["state"],
         UsageObservation(
@@ -127,9 +153,11 @@ def _receipt_from_row(raw: sqlite3.Row) -> AttemptReceipt:
             raw["cached_input_tokens"],
             raw["reasoning_output_tokens"],
             bool(raw["invalid"]),
+            **usage_fields,
         ),
         raw["http_status"],
         observed_effective_mode=mode,
+        **receipt_fields,
     )
 
 
@@ -139,26 +167,97 @@ def _units(amount: Decimal) -> int:
     return cloud_research._money_units(amount, upward=True)
 
 
-def _tariff_json(tariff: Tariff | None) -> str | None:
-    if tariff is None:
-        return None
-    return json.dumps(
-        {key: str(value) if value is not None else None for key, value in asdict(tariff).items()},
-        sort_keys=True,
+def _encode_tariff(tariff: Tariff) -> dict[str, object]:
+    # Preserve byte-for-byte legacy five-field serialization.
+    result: dict[str, object] = {
+        "revision": tariff.revision,
+        "input_rate": str(tariff.input_rate),
+        "output_rate": str(tariff.output_rate),
+        "cached_input_rate": (
+            str(tariff.cached_input_rate) if tariff.cached_input_rate is not None else None
+        ),
+        "reasoning_output_rate": (
+            str(tariff.reasoning_output_rate) if tariff.reasoning_output_rate is not None else None
+        ),
+    }
+    if tariff.cache_write_input_rate is not None:
+        result["cache_write_input_rate"] = str(tariff.cache_write_input_rate)
+    if tariff.context_bands:
+        result["context_bands"] = [
+            {
+                "min_input_tokens": band.min_input_tokens,
+                "input_rate": str(band.input_rate),
+                "output_rate": str(band.output_rate),
+                "cached_input_rate": str(band.cached_input_rate),
+                "reasoning_output_rate": str(band.reasoning_output_rate),
+                "cache_write_input_rate": str(band.cache_write_input_rate),
+            }
+            for band in tariff.context_bands
+        ]
+    return result
+
+
+def _decode_tariff(row: dict[str, object]) -> Tariff:
+    bands = row.get("context_bands", [])
+    if not isinstance(bands, list):
+        raise TypeError("Invalid frozen context-band evidence")
+    return Tariff(
+        str(row["revision"]),
+        Decimal(str(row["input_rate"])),
+        Decimal(str(row["output_rate"])),
+        Decimal(str(row["cached_input_rate"])) if row["cached_input_rate"] is not None else None,
+        Decimal(str(row["reasoning_output_rate"]))
+        if row["reasoning_output_rate"] is not None
+        else None,
+        Decimal(str(row["cache_write_input_rate"]))
+        if row.get("cache_write_input_rate") is not None
+        else None,
+        tuple(
+            ContextRateBand(
+                int(band["min_input_tokens"]),
+                Decimal(str(band["input_rate"])),
+                Decimal(str(band["output_rate"])),
+                Decimal(str(band["cached_input_rate"])),
+                Decimal(str(band["reasoning_output_rate"])),
+                Decimal(str(band["cache_write_input_rate"])),
+            )
+            for band in bands
+        ),
     )
 
 
-def _read_tariff(raw: str | None) -> Tariff | None:
+def _tariff_json(tariff: Tariff | CandidateTariffs | None) -> str | None:
+    if tariff is None:
+        return None
+    if isinstance(tariff, CandidateTariffs):
+        data = {
+            "kind": "candidate_tariffs_v1",
+            "revision": tariff.revision,
+            "candidates": [
+                {"model": item.model, "effort": item.effort, "tariff": _encode_tariff(item.tariff)}
+                for item in tariff.candidates
+            ],
+        }
+    else:
+        data = _encode_tariff(tariff)
+    return json.dumps(data, sort_keys=True)
+
+
+def _read_tariff(raw: str | None) -> Tariff | CandidateTariffs | None:
     if raw is None:
         return None
     row = json.loads(raw)
-    return Tariff(
-        row["revision"],
-        Decimal(row["input_rate"]),
-        Decimal(row["output_rate"]),
-        Decimal(row["cached_input_rate"]) if row["cached_input_rate"] is not None else None,
-        Decimal(row["reasoning_output_rate"]) if row["reasoning_output_rate"] is not None else None,
-    )
+    if row.get("kind") == "candidate_tariffs_v1":
+        return CandidateTariffs(
+            row["revision"],
+            tuple(
+                CandidateTariff(item["model"], item["effort"], _decode_tariff(item["tariff"]))
+                for item in row["candidates"]
+            ),
+        )
+    if "kind" in row:
+        raise ValueError("Unknown frozen tariff kind")
+    return _decode_tariff(row)
 
 
 def _input_cap_schema(db: sqlite3.Connection) -> None:
@@ -264,7 +363,9 @@ def _freeze_input_cap(
 def _verified_settled_input(db: sqlite3.Connection, row: sqlite3.Row) -> int:
     """Release capacity only against reconstructed, conflict-free terminal usage."""
     raw = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+        "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+        "FROM provider_receipt_evidence_v1 r LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+        "ON g.attempt_id=r.attempt_id AND g.digest=r.digest WHERE r.attempt_id=? AND r.digest=?",
         (row["attempt_id"], row["receipt_digest"]),
     ).fetchone()
     if raw is None or raw["state"] != "terminal" or raw["invalid"] != 0 or row["conflict"]:
@@ -426,6 +527,18 @@ def _schema(db: sqlite3.Connection) -> None:
             "ALTER TABLE provider_receipt_evidence_v1 ADD COLUMN observed_effective_mode TEXT "
             "CHECK(observed_effective_mode IS NULL OR observed_effective_mode='pro')"
         )
+    # Keep the original receipt table's legacy ten-column shape. Gateway-only
+    # observations belong in an additive keyed sidecar, never a second ledger.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_receipt_gateway_evidence_v1 (
+            attempt_id TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            cache_write_input_tokens INTEGER,
+            observed_served_model TEXT,
+            observed_served_effort TEXT,
+            PRIMARY KEY(attempt_id,digest)
+        )
+    """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS provider_job_caps_v1 (
             workspace_id TEXT NOT NULL,
@@ -464,6 +577,7 @@ def reserve_intent(
     policy: AdmissionPolicy,
     *,
     quota: FencedQuota | None = None,
+    reviewed_gateway_input_bound: int | None = None,
 ) -> None:
     """Called only while the authoritative credential fence is held.
 
@@ -494,7 +608,18 @@ def reserve_intent(
         )
         or wire.body_bytes != len(wire.body)
         or hashlib.sha256(wire.body).hexdigest() != wire.body_sha256
-        or policy.input_bound < wire.body_bytes
+        # Native paths keep their existing conservative byte-based guard.
+        # Only the trusted registered gateway fence can attest an independent
+        # reviewed token bound (wire bytes are verified separately above).
+        or (reviewed_gateway_input_bound is None and policy.input_bound < wire.body_bytes)
+        or (
+            reviewed_gateway_input_bound is not None
+            and (
+                binding.family != "gateway"
+                or type(reviewed_gateway_input_bound) is not int
+                or reviewed_gateway_input_bound != policy.input_bound
+            )
+        )
         or policy.output_bound != wire.output_limit
     ):
         raise _ERROR("Provider admission binding or billable bound is invalid.")
@@ -507,6 +632,30 @@ def reserve_intent(
     cap_units = (
         cloud_research._ceiling_units(policy.cost_limit) if policy.cost_limit is not None else None
     )
+    # The candidate universe and every applicable rate are frozen before
+    # physical dispatch. Browser/catalog choices cannot extend this authority.
+    candidates = getattr(binding, "candidate_models", ())
+    if binding.family == "gateway":
+        if isinstance(policy.tariff, CandidateTariffs):
+            if (
+                not candidates
+                or {row.model for row in policy.tariff.candidates} != set(candidates)
+                or getattr(binding, "default_candidate_model", None) not in candidates
+            ):
+                raise _ERROR("Gateway candidate tariff universe conflicts with the binding.")
+            approved_tariffs = [row.tariff for row in policy.tariff.candidates]
+        elif isinstance(policy.tariff, Tariff) and not candidates:
+            approved_tariffs = [policy.tariff]
+        else:
+            raise _ERROR("Gateway has no reviewed tariff for the frozen model set.")
+        if any(
+            tariff.cache_write_input_rate is None
+            or any(band.cache_write_input_rate is None for band in tariff.context_bands)
+            for tariff in approved_tariffs
+        ):
+            raise _ERROR("Gateway cache-write liability is not reviewed.")
+    elif isinstance(policy.tariff, CandidateTariffs) or candidates:
+        raise _ERROR("Non-gateway provider cannot use candidate model pricing.")
     if binding.funding == "personal":
         if policy.tariff is not None or (cap_units is not None and policy.cost_scope != "metered"):
             raise _ERROR("Subscription dollar liability is unknown.")
@@ -803,16 +952,22 @@ def historical_binding(attempt_id: str) -> InferenceBinding | None:
 def _record_observation(
     db: sqlite3.Connection, binding: InferenceBinding, receipt: AttemptReceipt
 ) -> tuple[str, bool]:
-    """Append bounded credential-free facts; conflicting terminals never reprice."""
+    """Append credential-free evidence; contradictory terminals never reprice."""
     attempt_id = binding.attempt_id
     digest = _receipt_digest(receipt)
     prior = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
+        "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+        "FROM provider_receipt_evidence_v1 r LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+        "ON g.attempt_id=r.attempt_id AND g.digest=r.digest WHERE r.attempt_id=?",
+        (attempt_id,),
     ).fetchall()
     recorded = any(row["digest"] == digest for row in prior)
     if not recorded and len(prior) >= 16:
         return digest, True
     usage = receipt.usage
+    write = getattr(usage, "cache_write_input_tokens", None)
+    served_model = getattr(receipt, "observed_served_model", None)
+    served_effort = getattr(receipt, "observed_served_effort", None)
     fields = (
         receipt.http_status,
         usage.input_tokens,
@@ -820,9 +975,16 @@ def _record_observation(
         usage.cached_input_tokens,
         usage.reasoning_output_tokens,
     )
-    comparison = (*fields[:3], settlement_cache_tokens(binding, receipt), fields[4])
-    # Missing Pro may still have known physical usage; it is not proof of
-    # accepted domain output. Never derive attestation from the request.
+    comparison = (
+        receipt.http_status,
+        usage.input_tokens,
+        usage.output_tokens,
+        settlement_cache_tokens(binding, receipt),
+        usage.reasoning_output_tokens,
+        write,
+        served_model,
+        served_effort,
+    )
     mode = receipt.observed_effective_mode
     contradiction = mode is not None and (
         mode != "pro"
@@ -832,6 +994,15 @@ def _record_observation(
         or receipt.state != "terminal"
         or receipt.http_status != 200
     )
+    if binding.family != "gateway" and (
+        served_model is not None or served_effort is not None or write is not None
+    ):
+        contradiction = True
+    if binding.family == "gateway" and (
+        (served_model is not None and not binding.permits_served_model(served_model))
+        or (served_effort is not None and served_model is None)
+    ):
+        contradiction = True
     if receipt.state == "terminal":
         for row in prior:
             if row["state"] != "terminal" or row["digest"] == digest:
@@ -844,6 +1015,9 @@ def _record_observation(
                 old_usage.output_tokens,
                 settlement_cache_tokens(binding, old_receipt),
                 old_usage.reasoning_output_tokens,
+                getattr(old_usage, "cache_write_input_tokens", None),
+                getattr(old_receipt, "observed_served_model", None),
+                getattr(old_receipt, "observed_served_effort", None),
             )
             if (
                 row["invalid"]
@@ -863,6 +1037,15 @@ def _record_observation(
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (attempt_id, digest, receipt.state, *fields, int(usage.invalid), mode),
         )
+        if binding.family == "gateway" and (
+            write is not None or served_model is not None or served_effort is not None
+        ):
+            db.execute(
+                "INSERT INTO provider_receipt_gateway_evidence_v1 "
+                "(attempt_id,digest,cache_write_input_tokens,"
+                "observed_served_model,observed_served_effort) VALUES (?,?,?,?,?)",
+                (attempt_id, digest, write, served_model, served_effort),
+            )
     return digest, contradiction
 
 
@@ -942,6 +1125,17 @@ def finish_intent(binding: InferenceBinding, receipt: AttemptReceipt, claim_id: 
                 or (
                     type(usage.reasoning_output_tokens) is int
                     and 0 <= usage.reasoning_output_tokens <= outgoing
+                )
+            )
+            and (
+                getattr(usage, "cache_write_input_tokens", None) is None
+                or (
+                    type(usage.cache_write_input_tokens) is int
+                    and 0 <= usage.cache_write_input_tokens <= incoming
+                    and (
+                        usage.cached_input_tokens is None
+                        or usage.cache_write_input_tokens + usage.cached_input_tokens <= incoming
+                    )
                 )
             )
         )

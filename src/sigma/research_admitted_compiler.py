@@ -74,6 +74,19 @@ def registered_auxiliary_settled(
         or not model
         or not isinstance(effort, str)
         or not effort
+        or (
+            family == "gateway"
+            and (
+                not isinstance(observation.get("observed_served_model"), str)
+                or not observation.get("observed_served_model")
+                or not isinstance(observation.get("observed_served_effort"), str)
+                or not observation.get("observed_served_effort")
+            )
+        )
+        or (
+            family != "gateway"
+            and ("observed_served_model" in observation or "observed_served_effort" in observation)
+        )
     ):
         return False
     proof = jobs.auxiliary_settlement(
@@ -91,6 +104,13 @@ def registered_auxiliary_settled(
         and (proof.attempt_id, proof.claim_id, proof.wire_sha256)
         == (intent.attempt_id, claim_id, wire_sha256)
         and (proof.family, proof.model, proof.effort) == (family, model, effort)
+        and (
+            family != "gateway"
+            or (
+                proof.observed_served_model == observation.get("observed_served_model")
+                and proof.observed_served_effort == observation.get("observed_served_effort")
+            )
+        )
         and _result_digest(asdict(proof.usage)) == _result_digest(usage)
     )
 
@@ -154,7 +174,7 @@ def _checkpoint(record: dict[str, Any], intent: ResearchAuxiliaryIntent) -> bool
 
 
 def _observation(event: InferenceObservation) -> dict[str, Any]:
-    return {
+    result = {
         "attempt_id": event.binding.attempt_id,
         "claim_id": event.claim_id,
         "provider": event.binding.family,
@@ -167,6 +187,10 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
         "receipt_state": event.receipt.state,
         "usage": asdict(event.receipt.usage),
     }
+    if event.binding.family == "gateway":
+        result["observed_served_model"] = event.receipt.observed_served_model
+        result["observed_served_effort"] = event.receipt.observed_served_effort
+    return result
 
 
 def _usage_matches(entry: dict[str, Any], observation: dict[str, Any]) -> bool:

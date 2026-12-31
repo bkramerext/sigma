@@ -5,7 +5,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -23,6 +23,7 @@ from sigma.inference_adapter import (
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError, initialize_project
+from sigma.provider_vertex_json import VertexDomainJSON
 
 
 class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
@@ -120,6 +121,7 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             second.connection_id, second.model, "global", "high", "HIGH", (second.model,), False
         )
         vertex_finish = "STOP"
+        invalid_role_output = False
 
         async def vertex_fixture(binding, **kwargs):
             async def handler(request):
@@ -129,7 +131,20 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     payload["generationConfig"]["responseMimeType"], "application/json"
                 )
-                self.assertIn("systemInstruction", payload)
+                config = payload["generationConfig"]
+                # Exercise the real full Skeptic contract through the SDK.
+                # A provider grammar-size rejection cannot occur because the
+                # exact admitted JSON-mode request has no native schema.
+                self.assertNotIn("responseSchema", config)
+                self.assertNotIn("responseJsonSchema", config)
+                semantic = rs._role_request_payload(
+                    rs._read(view.path, operation), "skeptic", review_context, semantic_only=True
+                )
+                self.assertTrue(
+                    VertexDomainJSON(semantic["text"]["format"]["schema"]).matches_wire(
+                        payload, semantic["input"], semantic["instructions"]
+                    )
+                )
                 wires.append(payload)
                 return httpx2.Response(
                     200,
@@ -140,7 +155,15 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                             {
                                 "content": {
                                     "role": "model",
-                                    "parts": [{"text": json.dumps(skeptic(1))}],
+                                    "parts": [
+                                        {
+                                            "text": json.dumps(
+                                                {"response": "invalid"}
+                                                if invalid_role_output
+                                                else skeptic(1)
+                                            )
+                                        }
+                                    ],
                                 },
                                 "finishReason": vertex_finish,
                             }
@@ -252,6 +275,36 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             denied.resolve.assert_awaited_once()
             denied.before_dispatch.assert_not_awaited()
             denied.finish.assert_not_awaited()
+            # An SDK preparation failure after a valid lease is not an
+            # account-sign-in failure or an admitted physical attempt.
+            preparing = replace(second, attempt_id=str(uuid4()))
+            preparing_authority = AsyncMock()
+            preparing_authority.resolve.return_value = CredentialLease(
+                preparing, {"access_token": "fixture-vertex-preparation-token"}
+            )
+            preparing_step = add_step(preparing, "skeptic", review_context)
+            diagnostics = ingress.RoleAttemptDiagnostics()
+            with (
+                patch(
+                    "sigma.inference_vertex.model_request",
+                    side_effect=ProjectError("Synthetic SDK preparation failure"),
+                ),
+                self.assertRaises(ProjectError),
+            ):
+                await ingress.dispatch_saved_role(
+                    view.path,
+                    "skeptic",
+                    review_context,
+                    ingress.ResearchRoleRoute(
+                        preparing, preparing_authority, limits, vertex_capability=capability
+                    ),
+                    diagnostics=diagnostics,
+                )
+            self.assertEqual(diagnostics.phase, "provider_preparation")
+            preparing_authority.resolve.assert_awaited_once()
+            preparing_authority.before_dispatch.assert_not_awaited()
+            preparing_authority.finish.assert_not_awaited()
+            self.assertEqual(rs._read(view.path, operation)["steps"][-1], preparing_step)
             # A proven partial terminal is settled but cannot become output.
             partial = replace(second, attempt_id=str(uuid4()))
             partial_authority = AsyncMock()
@@ -277,8 +330,31 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(observed[0].receipt.state, "terminal")
             self.assertEqual(observed[0].claim_id, partial_authority.finish.await_args.args[2])
             self.assertEqual(rs._read(view.path, operation)["steps"][-1], partial_step)
+            # JSON mode does not weaken the domain gate: valid JSON with
+            # missing role fields must settle once and remain unaccepted.
+            invalid = replace(second, attempt_id=str(uuid4()))
+            invalid_authority = AsyncMock()
+            invalid_authority.resolve.return_value = CredentialLease(
+                invalid, {"access_token": "fixture-vertex-opaque-invalid"}
+            )
+            vertex_finish = "STOP"
+            invalid_role_output = True
+            invalid_step = add_step(invalid, "skeptic", review_context)
+            with self.assertRaises(ProjectError):
+                await ingress.dispatch_saved_role(
+                    view.path,
+                    "skeptic",
+                    review_context,
+                    ingress.ResearchRoleRoute(
+                        invalid, invalid_authority, limits, vertex_capability=capability
+                    ),
+                )
+            invalid_authority.before_dispatch.assert_awaited_once()
+            invalid_authority.finish.assert_awaited_once()
+            self.assertEqual(invalid_authority.finish.await_args.args[1].state, "terminal")
+            self.assertEqual(rs._read(view.path, operation)["steps"][-1], invalid_step)
             old.assert_not_called()
-        self.assertEqual(len(wires), 3)
+        self.assertEqual(len(wires), 4)
         for binding, authority in zip((first, second), authorities, strict=True):
             authority.resolve.assert_awaited_once()
             authority.before_dispatch.assert_awaited_once()
@@ -289,12 +365,157 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(claim, authority.before_dispatch.await_args.args[2])
         self.assertEqual(rs._read(view.path, operation)["steps"][0]["output"], saved)
 
+    def test_gateway_admitted_evidence_keeps_requested_alias_separate_from_served_candidate(self):
+        import hashlib
+
+        from sigma.research_admitted_evidence import FIELD, VERSION, accepted_evidence, observe_wire
+
+        attempt_id = str(uuid4())
+        alias = "fixture/auto"
+        served = "vendor-b/model"
+        effort = "medium"
+        served_effort = "high"
+        context = {"objective": "A bounded question"}
+        instructions = "Investigate the stated question."
+        semantic = {
+            "input": json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+            "instructions": instructions,
+            "text": {"format": {"name": "research_investigator"}},
+        }
+        body = json.dumps(
+            {
+                "model": alias,
+                "reasoning": {"effort": effort},
+                "instructions": instructions,
+                "input": semantic["input"],
+                "stream": True,
+                "store": False,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+        projection = observe_wire(body, "gateway", semantic, attempt_id)
+        semantic_sha = hashlib.sha256(
+            json.dumps(semantic, ensure_ascii=False, separators=(",", ":")).encode()
+        ).hexdigest()
+        claim_id = str(uuid4())
+        receipt = {
+            "claim_id": claim_id,
+            "attempt_id": attempt_id,
+            "provider": "gateway",
+            "model": alias,
+            "reasoning_effort": effort,
+            "receipt_state": "terminal",
+            "request_sha256": projection["wire_sha256"],
+            "observed_served_model": served,
+            "observed_served_effort": served_effort,
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 4,
+                "cached_input_tokens": 2,
+                "reasoning_output_tokens": 1,
+                "cache_write_input_tokens": 3,
+                "invalid": False,
+            },
+        }
+        provenance = {
+            "attempt_id": attempt_id,
+            "provider": "gateway",
+            "requested_model": alias,
+            "model": served,
+            "reasoning_effort": served_effort,
+        }
+        step = {
+            "id": attempt_id,
+            "role": "investigator",
+            "status": "completed",
+            "inference_admission_version": VERSION,
+            "reasoning_effort": effort,
+            "token_usage_status": "reported",
+            "semantic_checkpoint": {
+                "role": "investigator",
+                "version": VERSION,
+                "sha256": semantic_sha,
+            },
+            FIELD: projection,
+            "inference_observation": receipt,
+            "provenance": provenance,
+        }
+        self.assertEqual(accepted_evidence(step), projection)
+        mismatched = {**step, "provenance": {**provenance, "requested_model": served}}
+        self.assertIsNone(accepted_evidence(mismatched))
+
 
 class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
     async def test_compiler_requires_settlement_and_does_not_replay(self):
         for proof, late_failure in ((True, False), (False, False), (True, True)):
             with self.subTest(proof=proof, late_failure=late_failure):
                 await self._exercise_compiler(proof, late_failure)
+
+    def test_gateway_auxiliary_settlement_matches_receipt_served_candidate(self):
+        from dataclasses import asdict
+
+        from sigma.inference_adapter import UsageObservation
+        from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+        from sigma.provider_settlement_proof import ResearchSettlementProof
+        from sigma.research_admitted_compiler import registered_auxiliary_settled
+
+        attempt_id = uuid4().hex
+        claim_id = str(uuid4())
+        wire_sha256 = "a" * 64
+        usage = UsageObservation(10, 4, 2, 1, False, 3)
+        proof = ResearchSettlementProof(
+            attempt_id,
+            claim_id,
+            wire_sha256,
+            "receipt-digest",
+            "gateway",
+            "fixture/auto",
+            "medium",
+            "api_key",
+            usage,
+            100,
+            reserved_liability_units=200,
+            observed_served_model="vendor-b/model",
+            observed_served_effort="high",
+        )
+        jobs = Mock()
+        jobs.auxiliary_settlement.return_value = proof
+        intent = ResearchAuxiliaryIntent(
+            path="/fixture/project.json",
+            project_id="project",
+            session_id="session",
+            task_id="fixture-task",
+            attempt_id=attempt_id,
+            purpose="reference_compiler",
+            context_sha256="a" * 64,
+        )
+        observation = {
+            "attempt_id": attempt_id,
+            "claim_id": claim_id,
+            "wire_sha256": wire_sha256,
+            "provider": "gateway",
+            "model": "fixture/auto",
+            "reasoning_effort": "medium",
+            "receipt_state": "terminal",
+            "observed_served_model": "vendor-b/model",
+            "observed_served_effort": "high",
+            "usage": asdict(usage),
+        }
+        self.assertTrue(registered_auxiliary_settled(jobs, intent, observation))
+        jobs.auxiliary_settlement.assert_called_once_with(
+            intent,
+            claim_id=claim_id,
+            wire_sha256=wire_sha256,
+            family="gateway",
+            model="fixture/auto",
+            effort="medium",
+        )
+        self.assertFalse(
+            registered_auxiliary_settled(
+                jobs, intent, {**observation, "observed_served_effort": "medium"}
+            )
+        )
 
     async def _exercise_compiler(self, proof, late_failure):
         from contextlib import asynccontextmanager

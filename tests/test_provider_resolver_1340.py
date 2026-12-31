@@ -111,6 +111,37 @@ class ResolverTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ProjectError):
                 ProviderRegistration.managed_launch_route(invalid)
 
+    def test_vertex_binding_preserves_exact_project_principal_and_transport(self):
+        browser = BrowserAuthority("owner", "epoch", "proof")
+        request = AttemptRequest(
+            "p",
+            "/project.sigma",
+            "job",
+            "op",
+            10,
+            1000,
+            Decimal(1),
+            "metered",
+            attempt_id="original-attempt",
+        )
+        scope = CatalogScope(
+            "owner", "vertex", "vertex", "google-principal", "billed-project", "global", "g", "v"
+        )
+        selected = SelectedProvider(
+            "vertex", "gemini", "vertex", "m", "high", scope, transport_mode="gemini"
+        )
+        result = binding_for(browser, selected, request)
+        self.assertEqual(result.family, "vertex")
+        self.assertEqual(result.kind, "gemini")
+        self.assertEqual(result.funding, "google_project")
+        self.assertEqual(result.inference_principal, "google-principal")
+        self.assertEqual(result.billing_project, "billed-project")
+        self.assertEqual(result.location, "global")
+        self.assertEqual(result.attempt_id, "original-attempt")
+        self.assertEqual(result.authorization_generation, "g")
+        with self.assertRaises(ProjectError):
+            binding_for(browser, replace(selected, transport_mode="api_key"), request)
+
     def test_foreign_scope_rejected(self):
         browser = BrowserAuthority("owner", "epoch", "proof")
         request = AttemptRequest(

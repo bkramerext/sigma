@@ -5,6 +5,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import SigmaSelect from './SigmaSelect';
 import DialogDismissButton from './DialogDismissButton';
+import ProviderErrorToast, { revealProviderOutcome } from './ProviderErrorToast';
 import { automaticDraftAction, draftActions, type DraftAction, type DraftFlow } from './provider-draft-flow';
 import type { KeyDraftProjection, DraftCatalog, DraftPreview } from './provider-key-draft-projection';
 import './provider-ui.css';
@@ -53,7 +54,7 @@ export function ProviderKeyDraftDialog({projection, flow, catalogRead, preview, 
     return () => { if (element?.open) element.close(); };
   }, []);
   useLayoutEffect(() => {
-    if (flow.error) outcome.current?.scrollIntoView({block: 'nearest'});
+    if (flow.error) revealProviderOutcome(outcome.current);
   }, [flow.error]);
 
   const sameView = projection.view.id === flow.view.id
@@ -104,11 +105,7 @@ export function ProviderKeyDraftDialog({projection, flow, catalogRead, preview, 
     <div className="settings-body model-provider-fields" role="tabpanel" id={heading + '-slot'} aria-labelledby={heading + '-' + projection.view.slot}>
       <div ref={outcome}>
         {!sameView ? <p className="settings-hint" role="status">Refreshing draft status…</p>
-          : flow.error ? <div className="request-toast model-provider-error-toast" data-kind="error" role="alert">
-            <div className="request-toast-content"><strong>Request Failed</strong><p>{flow.error.message}</p></div>
-            <button className="request-toast-dismiss" type="button" aria-label="Dismiss request error"
-              onClick={onDismissError}>×</button>
-          </div>
+          : flow.error ? <ProviderErrorToast message={flow.error.message} dismiss={onDismissError}/>
           : flow.pending ? <p className="settings-hint" role="status">Checking original status…</p>
           : flow.needsRefresh ? <p className="settings-hint" role="status">Draft status unavailable.</p>
           : published ? <div className="model-provider-project">

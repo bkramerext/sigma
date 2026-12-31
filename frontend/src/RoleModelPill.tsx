@@ -1,15 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderUiTransport } from './ProviderUi';
-import { compatibleEffort, eligibleModels, isHigherCost, providerLabels, modeCompatible, modeForSave, modeLabel,
+import { compatibleEffort, eligibleModels, providerLabels, modeCompatible, modeForSave, modeLabel,
   type Catalog, type Inventory, type Model, type PMTSlot } from './provider-ui-contract';
-import { nextLowerCostModel } from './model-cycle';
-import { shortModelPillLine, pillWidthCandidates } from './model-pill-label';
+import { nextHigherCostModel, nextHigherThinking } from './model-cycle';
+import { shortModelPillModel, pillWidthCandidates } from './model-pill-label';
 
 export function RoleModelPill({ slot, rightmost, inventory, transport, runMutation, onOpen, disabled, stale,
   sponsorAllowance, onTrigger }: {
   slot: PMTSlot; rightmost: boolean; inventory: Inventory; transport: ProviderUiTransport;
   runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
-  onOpen: (slot: PMTSlot) => void; disabled: boolean; stale: boolean;
+  onOpen: (slot: PMTSlot, element: HTMLButtonElement) => void; disabled: boolean; stale: boolean;
   sponsorAllowance?: string; onTrigger?: (element: HTMLElement | null) => void;
 }) {
   const role = slot === 'primary' ? 'Primary' : 'Secondary';
@@ -25,15 +25,16 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogKeyRevision, setCatalogKeyRevision] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [rotation, setRotation] = useState<{part: 'model' | 'thinking'; from: string; to: string; serial: number} | null>(null);
+  const rotationSerial = useRef(0);
   const [error, setError] = useState('');
-  const [pending, setPending] = useState<Model | null>(null);
-  const trigger = useRef<HTMLElement | null>(null);
+  const surface = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     // Preserve the last confirmed model/Thinking display on routine refresh.
     // A disconnect or changed effective connection still clears stale data.
     setCatalog(previous => available && previous?.connection_id === effectiveId && catalogKeyRevision === keyRevision ? previous : null);
-    setError(''); setPending(null);
+    setError('');
     if (available && effectiveId) {
       void transport.catalog(effectiveId, controller.signal, slot).then(result => {
         if (!controller.signal.aborted && result.connection_id === effectiveId) { setCatalog(result); setCatalogKeyRevision(keyRevision); }
@@ -47,18 +48,21 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
   const model = current?.models.find(item => item.id === current.selected_model_id);
   const effort = model?.efforts.find(item => item.id === current?.selected_thinking_id);
   const usable = available && !error && model?.availability === 'available' && !!effort && modeCompatible(model, current?.selected_mode_id);
-  // Move down in cost; only the lowest-to-highest wrap needs confirmation.
-  const next = usable && current ? nextLowerCostModel(eligibleModels(current).filter(choice => modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
+  // Cycle only options supported by the selected connection and saved mode.
+  const next = usable && current ? nextHigherCostModel(eligibleModels(current).filter(choice => current.prefer_pro !== undefined || modeCompatible(choice, current.selected_mode_id)), model?.id ?? null) : null;
   const nextEffort = next ? compatibleEffort(next, current?.selected_thinking_id ?? null) : null;
+  const nextThinking = usable && model ? nextHigherThinking(model.efforts, current?.selected_thinking_id ?? null) : null;
   const provider = connection ? providerLabels[connection.provider] : 'No provider';
   const mode = current?.selected_mode_id;
-  const line = usable ? shortModelPillLine(model!, effort!.label, mode) : available && !current && !error
+  const modelText = usable ? shortModelPillModel(model!) : '';
+  const thinkingText = usable ? effort!.label + (mode === 'pro' ? ' · Pro' : '') : '';
+  const line = available && !current && !error
     ? 'Checking models…' : 'Model unavailable';
-  const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro') : [];
+  const widthCandidates = current ? pillWidthCandidates(eligibleModels(current), mode === 'pro' || current.prefer_pro === true) : [];
   // A role pill's intrinsic width remains fixed across every eligible model.
   // The Google sign-in pill follows the rightmost role pill's measured width.
   useLayoutEffect(() => {
-    const element = trigger.current;
+    const element = surface.current;
     const column = element?.closest<HTMLElement>('.sigma-header-account-column');
     if (!element || !column || !rightmost) return;
     const sync = () => column.style.setProperty(
@@ -78,61 +82,77 @@ export function RoleModelPill({ slot, rightmost, inventory, transport, runMutati
     : 'No verified Model/Thinking; open configuration')
     + (connection?.project_id ? '; Project: ' + connection.project_id : '')
     + allowance + (error ? '; ' + error : '')
-    + '. Select the upper line for settings; select the lower line to cycle from higher to lower cost (wrapping to the top requires confirmation).';
-  async function save(choice: Model) {
+    + '.';
+  async function save(choice: Model, requestedThinking?: string) {
     if (!current || !effectiveId || !usable || busy || disabled || stale) return;
-    const thinking = compatibleEffort(choice, current.selected_thinking_id);
-    if (!thinking || !choice.efforts.some(item => item.id === thinking) || !modeCompatible(choice, current.selected_mode_id)) return;
-    if (isHigherCost(model, choice) && pending !== choice) { setPending(choice); return; }
-    setPending(null); setBusy(true); setError('');
+    const thinking = requestedThinking ?? compatibleEffort(choice, current.selected_thinking_id);
+    if (!thinking || !choice.efforts.some(item => item.id === thinking) || (current.prefer_pro === undefined && !modeCompatible(choice, current.selected_mode_id))) return;
+    setBusy(true); setError('');
+    const part = requestedThinking === undefined ? 'model' : 'thinking';
+    const from = part === 'model' ? modelText : thinkingText;
     try {
       await runMutation(async signal => {
-        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, modeForSave(choice, current.selected_mode_id));
+        await transport.saveModel(effectiveId, current.revision, choice.id, thinking, signal, slot, inventory.revision, current.prefer_pro === undefined ? modeForSave(choice, current.selected_mode_id) : undefined, current.prefer_pro);
         await transport.inventory(signal);
       });
       // Always re-read the saved catalog after the server confirms the change.
       const controller = new AbortController();
       const updated = await transport.catalog(effectiveId, controller.signal, slot);
-      if (updated.connection_id === effectiveId) setCatalog(updated);
+      if (updated.connection_id === effectiveId) {
+        const savedModel = updated.models.find(item => item.id === updated.selected_model_id);
+        const savedEffort = savedModel?.efforts.find(item => item.id === updated.selected_thinking_id);
+        const to = part === 'model' && savedModel ? shortModelPillModel(savedModel)
+          : part === 'thinking' && savedEffort ? savedEffort.label + (updated.selected_mode_id === 'pro' ? ' · Pro' : '') : '';
+        if (to && to !== from) setRotation({part, from, to, serial: ++rotationSerial.current});
+        setCatalog(updated);
+      }
     } catch {
       setError('Model change could not be confirmed. Open settings to retry.');
       setCatalog(null);
     } finally { setBusy(false); }
   }
-  const cycle = () => { if (next && nextEffort) void save(next); else onOpen(slot); };
+  const blocked = disabled || stale || busy;
+  function rotatingLabel(part: 'model' | 'thinking', value: string) {
+    const active = rotation?.part === part && rotation.to === value ? rotation : null;
+    return <span className="provider-role-pill-label" data-previous={active?.from}
+      data-part={part} onAnimationEnd={() => {
+        if (active) setRotation(previous => previous?.serial === active.serial ? null : previous);
+      }}><span key={active?.serial ?? 'static'}>{value}</span></span>;
+  }
   return <div className="provider-role-pill">
-    <details><summary ref={element => { trigger.current = element; onTrigger?.(element); }}
-      role="combobox" aria-haspopup="dialog" aria-label={tooltip}
-      aria-disabled={disabled || stale || busy} data-tooltip={tooltip}
-      onClick={event => {
-        event.preventDefault();
-        if (disabled || stale || busy) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        if (event.detail !== 0 && event.clientY >= rect.top + rect.height / 2) cycle();
-        else onOpen(slot);
-      }}
-      onKeyDown={event => {
-        if (event.key === 'ArrowDown') { event.preventDefault(); if (!disabled && !stale && !busy) cycle(); }
-      }}>
+    <div ref={surface} className="provider-role-pill-surface" role="group" aria-label={tooltip}
+      aria-disabled={blocked}>
       <span className="provider-role-pill-top">
+        <button type="button" ref={onTrigger} className="provider-role-pill-hit provider-role-pill-settings"
+          aria-haspopup="dialog" aria-label={'Open ' + role + ' model provider'}
+          data-tooltip={tooltip + ' Open model provider.'} disabled={blocked}
+          onClick={event => onOpen(slot, event.currentTarget)}/>
         <span className={`connection-dot connection-${usable ? 'connected' : 'disconnected'}`} aria-hidden="true"/>
         <span>{provider}</span>
       </span>
-      <span className="provider-role-pill-bottom" aria-live="polite">{line}
-        {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
+      <span className="provider-role-pill-bottom" aria-live="polite">
+        {usable ? <>
+          {rotatingLabel('model', modelText)}{' · '}{rotatingLabel('thinking', thinkingText)}
+          {next && <span aria-hidden="true" className="provider-role-pill-cycle"> ↻</span>}
+          <span className="provider-role-pill-cycle-targets">
+            <button type="button" className="provider-role-pill-hit provider-role-pill-model"
+              aria-label={'Cycle ' + role + ' model'} data-width-label={modelText}
+              data-tooltip={next && nextEffort ? 'Click to rotate to a higher model' : 'No other model'}
+              disabled={blocked || !next || !nextEffort}
+              onClick={() => { if (next && nextEffort) void save(next); }}/>
+            <button type="button" className="provider-role-pill-hit provider-role-pill-thinking"
+              aria-label={'Cycle ' + role + ' thinking'}
+              data-tooltip={nextThinking ? 'Click to rotate to higher thinking' : 'No other level'}
+              disabled={blocked || !nextThinking}
+              onClick={() => { if (model && nextThinking) void save(model, nextThinking.id); }}/>
+          </span>
+        </> : line}
       </span>
       <span className="provider-role-pill-width-reserve" aria-hidden="true">
         {widthCandidates.map((candidate, index) =>
           <span key={index}>{candidate}{next ? ' ↻' : ''}</span>)}
       </span>
-    </summary></details>
-    {pending && <div className="project-model-confirm-popover provider-role-pill-confirm" role="group" aria-label="Confirm higher model cost">
-      <p>Switch {role} to {pending.label} at the higher API cost tier ({pending.relative_cost} vs. {model?.relative_cost ?? 'unknown'})?</p>
-      <div className="project-model-confirm-actions">
-        <button type="button" onClick={() => void save(pending)}>Confirm</button>
-        <button type="button" onClick={() => { setPending(null); trigger.current?.focus(); }}>Cancel</button>
-      </div>
-    </div>}
+    </div>
     {error && <span className="provider-role-pill-error" role="alert">{error}</span>}
   </div>;
 }

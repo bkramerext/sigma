@@ -371,6 +371,14 @@ class _ObserveReceipt:
         self.claim: tuple[InferenceBinding, str] | None = None
         self.settled_claim: tuple[InferenceBinding, str] | None = None
 
+    @property
+    def gateway_adapter(self):
+        return getattr(self.authority, "gateway_adapter", None)
+
+    @property
+    def gateway_candidate_efforts(self):
+        return getattr(self.authority, "gateway_candidate_efforts", ())
+
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         return await self.authority.resolve(binding)
 
@@ -404,6 +412,8 @@ class PaperAttempt:
     usage: UsageObservation | None = None
     # Only an authenticated, settled Pro response adds this historical field.
     reasoning_mode: Literal["pro"] | None = None
+    observed_served_model: str | None = None
+    observed_served_effort: str | None = None
 
     @classmethod
     def from_binding(
@@ -415,6 +425,19 @@ class PaperAttempt:
         response: Mapping[str, Any] | None = None,
     ) -> PaperAttempt:
         confirmed: Literal["pro"] | None = None
+        observed_served_model = None
+        observed_served_effort = None
+        if binding.family == "gateway":
+            if (
+                receipt is None
+                or receipt.state != "terminal"
+                or receipt.usage != usage
+                or not binding.permits_served_model(receipt.observed_served_model)
+                or not receipt.observed_served_effort
+            ):
+                raise ProjectError("Paper gateway provenance requires its exact settled candidate.")
+            observed_served_model = receipt.observed_served_model
+            observed_served_effort = receipt.observed_served_effort
         if binding.reasoning_mode == "pro":
             if (
                 receipt is None
@@ -441,13 +464,25 @@ class PaperAttempt:
             binding.connection_id,
             usage,
             confirmed,
+            observed_served_model,
+            observed_served_effort,
         )
 
     def metadata(self) -> dict[str, Any]:
         # Preserve the legacy shape when historical attribution was never recorded.
         result = asdict(self)
+        # Avoid changing the historical paper metadata when the optional
+        # gateway cache-write bucket was not actually observed.
+        if (
+            isinstance(result.get("usage"), dict)
+            and result["usage"].get("cache_write_input_tokens") is None
+        ):
+            result["usage"].pop("cache_write_input_tokens", None)
         if self.reasoning_mode is None:
             result.pop("reasoning_mode")
+        if self.observed_served_model is None and self.observed_served_effort is None:
+            result.pop("observed_served_model", None)
+            result.pop("observed_served_effort", None)
         if self.funding is None and self.connection_id is None and self.usage is None:
             for key in ("funding", "connection_id", "usage"):
                 result.pop(key)
@@ -489,12 +524,22 @@ def valid_attempt_metadata(value: Any) -> bool:
     """Validate descriptive history, never a routing or funding authorization."""
     legacy = {"provider", "model", "effort", "attempt_id"}
     attributed = legacy | {"funding", "connection_id", "usage"}
+    gateway_attributed = attributed | {"observed_served_model", "observed_served_effort"}
     if (
         not isinstance(value, dict)
-        or set(value) not in (legacy, attributed, attributed | {"reasoning_mode"})
+        or set(value)
+        not in (legacy, attributed, attributed | {"reasoning_mode"}, gateway_attributed)
         or not all(isinstance(value[key], str) and 0 < len(value[key]) <= 256 for key in legacy)
-        or value["provider"] not in {"openai", "vertex"}
+        or value["provider"] not in {"openai", "vertex", "gateway"}
     ):
+        return False
+    if value["provider"] == "gateway":
+        if set(value) != gateway_attributed or not all(
+            isinstance(value[key], str) and 0 < len(value[key]) <= 256
+            for key in ("observed_served_model", "observed_served_effort")
+        ):
+            return False
+    elif "observed_served_model" in value or "observed_served_effort" in value:
         return False
     if set(value) == legacy:
         return True
@@ -502,6 +547,8 @@ def valid_attempt_metadata(value: Any) -> bool:
     allowed = {"personal", "sponsored", "api_key"}
     if value["provider"] == "vertex":
         allowed = {"google_project"}
+    elif value["provider"] == "gateway":
+        allowed = {"api_key"}
     if (
         not isinstance(funding, str)
         or funding not in allowed
@@ -519,22 +566,35 @@ def valid_attempt_metadata(value: Any) -> bool:
     if usage is None:
         return True
     counts = {"input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens"}
+    allowed_usage_keys = counts | {"invalid"}
+    if isinstance(usage, dict) and "cache_write_input_tokens" in usage:
+        allowed_usage_keys.add("cache_write_input_tokens")
     if (
         not isinstance(usage, dict)
-        or set(usage) != counts | {"invalid"}
+        or set(usage) != allowed_usage_keys
         or type(usage["invalid"]) is not bool
         or any(
             usage[key] is not None and (type(usage[key]) is not int or usage[key] < 0)
-            for key in counts
+            for key in allowed_usage_keys - {"invalid"}
         )
     ):
         return False
-    return all(
+    child_buckets = [
+        ("cached_input_tokens", "input_tokens"),
+        ("reasoning_output_tokens", "output_tokens"),
+    ]
+    if "cache_write_input_tokens" in usage:
+        child_buckets.append(("cache_write_input_tokens", "input_tokens"))
+    if not all(
         usage[child] is None or (usage[parent] is not None and usage[child] <= usage[parent])
-        for child, parent in (
-            ("cached_input_tokens", "input_tokens"),
-            ("reasoning_output_tokens", "output_tokens"),
-        )
+        for child, parent in child_buckets
+    ):
+        return False
+    return (
+        "cache_write_input_tokens" not in usage
+        or usage["cache_write_input_tokens"] is None
+        or usage["cached_input_tokens"] is None
+        or usage["cache_write_input_tokens"] + usage["cached_input_tokens"] <= usage["input_tokens"]
     )
 
 
@@ -598,7 +658,7 @@ async def dispatch(
 
     async def invoke() -> BaseModel:
         nonlocal authenticated_response
-        if binding.family == "openai":
+        if binding.family in ("openai", "gateway"):
             wire = deepcopy(payload)
             if "mode" in wire["reasoning"] and wire["reasoning"]["mode"] != binding.reasoning_mode:
                 raise ProjectError("Paper reasoning mode binding changed.")
@@ -608,7 +668,7 @@ async def dispatch(
                     wire.pop("max_output_tokens")
                 wire["stream"] = True
                 wire["input"] = [{"role": "user", "content": payload["input"]}]
-            elif route.stream:
+            elif route.stream or binding.family == "gateway":
                 wire["stream"] = True
             raw = await dispatch_openai(
                 prepare_openai(binding, wire, limits, personal_worker=route.personal_worker),

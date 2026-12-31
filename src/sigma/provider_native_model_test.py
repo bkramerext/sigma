@@ -1,4 +1,4 @@
-"""Explicit one-call Personal subscription diagnostic (operator-approved #1587).
+"""Explicit one-call Personal or Sponsored subscription diagnostic.
 
 Reuse ordinary native workspace claim and settlement. No upstream token or
 dollar ceiling is asserted, no new monetary authority or fallback is granted.
@@ -11,8 +11,8 @@ import hmac
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING
+from dataclasses import asdict, dataclass, replace
+from typing import TYPE_CHECKING, Literal
 
 import httpx
 
@@ -23,6 +23,7 @@ from sigma.inference_adapter import (
     CredentialLease,
     InferenceBinding,
     InferenceObservation,
+    Limits,
     PreparedOpenAI,
     WireAdmission,
     dispatch_openai,
@@ -33,7 +34,13 @@ from sigma.model_catalog import validate_pair
 from sigma.plan_stream import ChatGPTProviderRejection
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
-from sigma.provider_model_test import LIMITS, PROMPT, _logged_explicit_selection, _test_event
+from sigma.provider_model_test import (
+    LIMITS,
+    MAX_TEST_COST,
+    PROMPT,
+    _logged_explicit_selection,
+    _test_event,
+)
 from sigma.provider_native_claims import (
     _authored,
     _closed_projection_matches,
@@ -46,7 +53,11 @@ from sigma.provider_native_claims import (
     _schema,
     reserve_native_workspace,
 )
-from sigma.provider_openai_authority import context_scope, credential_fence
+from sigma.provider_openai_authority import (
+    context_scope,
+    credential_fence,
+    sponsored_plan_credential_fence,
+)
 from sigma.provider_workspace_operations import (
     WorkspaceOperation,
     semantic_digest,
@@ -63,6 +74,10 @@ if TYPE_CHECKING:
 
 _LEGACY_POLICY = "personal_native_one_call_v1"
 _POLICY = "personal_native_one_call_v2"
+_SPONSORED_POLICY = "sponsored_native_one_call_v1"
+# Native plan output is not capped upstream. This is only the existing
+# internal Sponsored allowance reservation estimate; a paid API key is never used.
+_SPONSORED_LIMITS = replace(LIMITS, output_tokens=128)
 _STALE_TOMBSTONE = "personal_diagnostic_stale_preclaim_v1"
 _USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 
@@ -78,7 +93,7 @@ def _payload(model: str, effort: str, *, policy: str | None = None) -> dict:
     # Keep the legacy wire reproducible for original receipt verification;
     # new tests use the same explicit instructions field as ordinary ChatGPT chat.
     policy = _POLICY if policy is None else policy
-    if policy not in (_LEGACY_POLICY, _POLICY):
+    if policy not in (_LEGACY_POLICY, _POLICY, _SPONSORED_POLICY):
         raise ProjectError("Original Personal diagnostic policy unavailable.")
     payload = {
         "model": model,
@@ -98,15 +113,56 @@ def _selection_record(selected: SelectedProvider) -> dict:
     return record
 
 
+def _funding(selected: SelectedProvider) -> Literal["personal", "sponsored"]:
+    if selected.kind == "chatgpt":
+        return "personal"
+    if selected.kind == "chatgpt_sponsored":
+        return "sponsored"
+    raise ProjectError("Native diagnostic payer unavailable.")
+
+
+def _policy(funding: str) -> str:
+    return _SPONSORED_POLICY if funding == "sponsored" else _POLICY
+
+
+def _limits(funding: str) -> Limits:
+    return _SPONSORED_LIMITS if funding == "sponsored" else LIMITS
+
+
+def _intent_limits(binding: InferenceBinding, prepared: PreparedOpenAI) -> dict:
+    limits = _limits(binding.funding)
+    result: dict = {
+        "call_limit": 1,
+        "timeout_seconds": limits.timeout_seconds,
+        "max_request_bytes": limits.max_request_bytes,
+        "max_response_bytes": limits.max_response_bytes,
+        "output_token_bound": None,
+        "maximum_liability_usd": None,
+    }
+    if binding.funding == "sponsored":
+        amount, _ = ledger.standalone_call_reservation(
+            binding.model,
+            ledger.provider_request_input_bytes(json.loads(prepared.admission.body)),
+            limits.output_tokens,
+        )
+        if ledger._usd_units(amount) > ledger._usd_units(MAX_TEST_COST):
+            raise ProjectError("Sponsored diagnostic exceeds the ordinary allowance estimate.")
+        result["allowance_estimate_usd"] = str(amount)
+        result["allowance_output_estimate"] = limits.output_tokens
+    return result
+
+
 def _require_selection(selected: SelectedProvider) -> None:
+    funding = _funding(selected)
+    principal_prefix = "cloud_sponsor:" if funding == "sponsored" else "cloud_personal_chatgpt:"
     if (
-        selected.kind != "chatgpt"
+        selected.kind not in ("chatgpt", "chatgpt_sponsored")
         or selected.family != "openai"
         or selected.transport_mode != "chatgpt"
         or selected.reasoning_mode != "standard"
         or selected.scope.family != "openai"
         or selected.scope.connection_id != selected.connection_id
-        or not selected.scope.inference_principal.startswith("cloud_personal_chatgpt:")
+        or not selected.scope.inference_principal.startswith(principal_prefix)
         or selected.scope.billing_project is not None
         or selected.scope.location is not None
         or selected.require_secondary_absent
@@ -125,6 +181,8 @@ def _plan(browser: BrowserAuthority, selected: SelectedProvider, operation_id: s
     workspace = verified_workspace(browser)
     if selected.scope.owner != browser.owner:
         raise ProjectError("Personal native diagnostic owner changed.")
+    funding = _funding(selected)
+    policy = _policy(funding)
     binding = InferenceBinding(
         browser.owner,
         workspace_scope_key(workspace.workspace_id),
@@ -132,34 +190,31 @@ def _plan(browser: BrowserAuthority, selected: SelectedProvider, operation_id: s
         operation_id.replace("-", ""),
         selected.connection_id,
         "openai",
-        "chatgpt",
-        "personal",
+        selected.kind,
+        funding,
         selected.scope.inference_principal,
         None,
         None,
         selected.scope.authorization_generation,
         selected.model,
         selected.effort,
+        openai_mode="chatgpt" if funding == "sponsored" else None,
     )
     prepared = prepare_openai(
-        binding, _payload(binding.model, binding.effort), LIMITS, native_allowance=True
+        binding,
+        _payload(binding.model, binding.effort, policy=policy),
+        _limits(funding),
+        native_allowance=True,
     )
     wire = prepared.admission
     intent = {
-        "policy": _POLICY,
+        "policy": policy,
         "session_generation": browser.generation,
         "selection": _selection_record(selected),
         "binding": asdict(binding),
         "wire_sha": wire.body_sha256,
         "wire_bytes": wire.body_bytes,
-        "limits": {
-            "call_limit": 1,
-            "timeout_seconds": LIMITS.timeout_seconds,
-            "max_request_bytes": LIMITS.max_request_bytes,
-            "max_response_bytes": LIMITS.max_response_bytes,
-            "output_token_bound": None,
-            "maximum_liability_usd": None,
-        },
+        "limits": _intent_limits(binding, prepared),
     }
     operation = WorkspaceOperation(
         workspace.workspace_id, "test_model", operation_id, selected.slot, semantic_digest(intent)
@@ -169,6 +224,7 @@ def _plan(browser: BrowserAuthority, selected: SelectedProvider, operation_id: s
 
 def _public_preview(test: NativeTest) -> dict:
     selected = test.intent["selection"]
+    funding = test.prepared.admission.binding.funding
     return {
         "operation_id": test.operation.operation_id,
         "slot": selected["slot"],
@@ -176,7 +232,7 @@ def _public_preview(test: NativeTest) -> dict:
         "effort": selected["effort"],
         "mode": "standard",
         "transport": "chatgpt",
-        "funding": "personal",
+        "funding": funding,
         "budget_kind": "native_subscription_allowance",
         "region": None,
         "selection_revision": selected["selection_revision"],
@@ -192,8 +248,9 @@ def _public_preview(test: NativeTest) -> dict:
         "execution_available": True,
         "status": "ready",
         "message": (
-            "No model request was sent. One explicitly requested call uses ordinary Personal "
-            "subscription allowance; upstream output and dollar limits are not verified."
+            "No model request was sent. One explicitly requested call uses ordinary "
+            + ("Sponsored" if funding == "sponsored" else "Personal")
+            + " subscription allowance; upstream output and dollar limits are not verified."
         ),
     }
 
@@ -227,9 +284,15 @@ def validate_personal_test_claim(
 ) -> None:
     """Narrow existing native reservation guard, no alternative payer or task."""
     _require_selection(selected)
+    funding = _funding(selected)
+    policy = _policy(funding)
+    limits = _limits(funding)
     binding = InferenceBinding(**intent["binding"])
     prepared = prepare_openai(
-        binding, _payload(selected.model, selected.effort), LIMITS, native_allowance=True
+        binding,
+        _payload(selected.model, selected.effort, policy=policy),
+        limits,
+        native_allowance=True,
     )
     wire = prepared.admission
     if (
@@ -237,7 +300,7 @@ def validate_personal_test_claim(
         or operation.resource_id != selected.slot
         or operation.semantic_v2_sha256 is not None
         or operation.input_sha256 != semantic_digest(intent)
-        or intent["policy"] != _POLICY
+        or intent["policy"] != policy
         or intent["selection"] != _selection_record(selected)
         or binding.owner != live.principal.subject
         or binding.project != operation.scope_key
@@ -248,21 +311,13 @@ def validate_personal_test_claim(
         or binding.inference_principal != selected.scope.inference_principal
         or binding.authorization_generation != selected.scope.authorization_generation
         or (binding.family, binding.kind, binding.funding, binding.reasoning_mode)
-        != ("openai", "chatgpt", "personal", "standard")
+        != ("openai", selected.kind, funding, "standard")
         or binding.effective_openai_mode() != "chatgpt"
-        or payload != _payload(selected.model, selected.effort)
-        or output_tokens != LIMITS.output_tokens
+        or payload != _payload(selected.model, selected.effort, policy=policy)
+        or output_tokens != limits.output_tokens
         or intent["wire_sha"] != wire.body_sha256
         or intent["wire_bytes"] != wire.body_bytes
-        or intent["limits"]
-        != {
-            "call_limit": 1,
-            "timeout_seconds": LIMITS.timeout_seconds,
-            "max_request_bytes": LIMITS.max_request_bytes,
-            "max_response_bytes": LIMITS.max_response_bytes,
-            "output_token_bound": None,
-            "maximum_liability_usd": None,
-        }
+        or intent["limits"] != _intent_limits(binding, prepared)
     ):
         raise ProjectError("Personal native diagnostic claim changed.")
 
@@ -282,18 +337,23 @@ class _PersonalTestAuthority:
         self.attempt: ledger.ProviderAttempt | None = None
         self.claim_id: str | None = None
 
+    def _credential_writer(self):
+        if self.selected.kind == "chatgpt_sponsored":
+            return sponsored_plan_credential_fence(self.browser)
+        return credential_fence(self.browser, "chatgpt")
+
     def _check(self, binding: InferenceBinding, context) -> None:
         if (
             binding != self.test.prepared.admission.binding
             or context["mode"] != "chatgpt"
             or context["status"] != "connected"
             or context.get("transport") is not None
-            or context_scope(self.browser, "chatgpt", context) != self.selected.scope
+            or context_scope(self.browser, self.selected.kind, context) != self.selected.scope
         ):
             raise ProjectError("Personal native diagnostic credential changed.")
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
-        async with credential_fence(self.browser, "chatgpt") as context:
+        async with self._credential_writer() as context:
             self._check(binding, context)
             return CredentialLease(
                 binding, {"mode": "chatgpt", "status": "connected", "token": context["token"]}
@@ -309,7 +369,7 @@ class _PersonalTestAuthority:
             or not claim_id
         ):
             raise ProjectError("Personal native diagnostic cannot be repeated.")
-        async with credential_fence(self.browser, "chatgpt") as context:
+        async with self._credential_writer() as context:
             self._check(wire.binding, context)
             token = lease.credential.get("token")
             if not isinstance(token, str) or not hmac.compare_digest(token, context["token"]):
@@ -318,7 +378,7 @@ class _PersonalTestAuthority:
                 role_fence(self.browser) as live,
                 self.selected.dispatch_fence(self.store, self.browser.owner),
             ):
-                quota = locked_job_quota(live, self.browser.owner, "personal")
+                quota = locked_job_quota(live, self.browser.owner, _funding(self.selected))
                 if quota.workspace.workspace_id != self.test.operation.workspace_id:
                     raise ProjectError("Personal native diagnostic workspace changed.")
                 if self.test.intent["session_generation"] != self.browser.generation:
@@ -360,11 +420,30 @@ class _PersonalTestAuthority:
                 input_tokens=usage.input_tokens if known else None,
                 output_tokens=usage.output_tokens if known else None,
                 cached_input_tokens=usage.cached_input_tokens if known else None,
-                estimated_cost_usd=None,
+                estimated_cost_usd=_estimate(binding, usage) if known else None,
             )
             self.attempt.settled = True
         finally:
             ledger.finish_provider_attempt(self.attempt)
+
+
+def _estimate(binding: InferenceBinding, usage) -> float | None:
+    if binding.funding != "sponsored":
+        return None
+    from sigma.research_sessions import _estimate_cost
+
+    return _estimate_cost(binding.model, asdict(usage))
+
+
+def _settled_usage(funding: str, proof: dict) -> list:
+    usage = proof["usage"]
+    return [
+        "usage_estimated" if funding == "sponsored" else "usage_reported",
+        usage["input_tokens"],
+        usage["output_tokens"],
+        proof.get("estimated_cost_usd"),
+        usage["cached_input_tokens"],
+    ]
 
 
 def _proof(test: NativeTest, raw: dict, observation: InferenceObservation) -> dict:
@@ -414,6 +493,11 @@ def _proof(test: NativeTest, raw: dict, observation: InferenceObservation) -> di
         "http_status": 200,
         "exact_ok": True,
         "usage": asdict(usage),
+        **(
+            {"estimated_cost_usd": _estimate(wire.binding, usage)}
+            if wire.binding.funding == "sponsored"
+            else {}
+        ),
     }
 
 
@@ -442,17 +526,10 @@ def _publish(
             != _fingerprint(
                 authority.selected,
                 json.loads(test.prepared.admission.body),
-                LIMITS.output_tokens,
+                test.prepared.admission.output_limit,
                 _authored(test.operation),
             )
-            or json.loads(marker["usage_json"])
-            != [
-                "usage_reported",
-                proof["usage"]["input_tokens"],
-                proof["usage"]["output_tokens"],
-                None,
-                proof["usage"]["cached_input_tokens"],
-            ]
+            or json.loads(marker["usage_json"]) != _settled_usage(marker["funding"], proof)
             or marker["result_text"] is not None
             or marker["result_receipt_sha"] is not None
         ):
@@ -531,7 +608,7 @@ async def _dispatch_native_personal(
     try:
         raw = await dispatch_openai(
             test.prepared,
-            limits=LIMITS,
+            limits=_limits(test.prepared.admission.binding.funding),
             authority=authority,
             transport=transport,
             on_observation=observe,
@@ -643,11 +720,12 @@ def _settle_stale_preclaim(
                     "INSERT INTO native_workspace_claims_v1("
                     "workspace_id,operation_id,owner,funding,fingerprint,model,epoch,"
                     "state,receipt_sha,authored_intent,usage_json)"
-                    " VALUES(?,?,?,'personal',?,?,?,'not_dispatched',?,?,?)",
+                    " VALUES(?,?,?,?,?,?,?,'not_dispatched',?,?,?)",
                     (
                         operation.workspace_id,
                         operation.operation_id,
                         browser.owner,
+                        consent.funding,
                         _stale_fingerprint(browser.owner, operation),
                         _STALE_TOMBSTONE,
                         ledger._PROCESS_EPOCH,
@@ -780,28 +858,46 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 operation.kind != "test_model"
                 or operation.workspace_id != workspace.workspace_id
                 or operation.operation_id != operation_id
-                or marker["funding"] != "personal"
-                or any(
-                    marker[key] is not None
-                    for key in (
-                        "job_id",
-                        "call_id",
-                        "reserved_units",
-                        "reserved_tokens",
-                    )
-                )
+                or marker["funding"] not in ("personal", "sponsored")
             ):
                 raise ProjectError("Original Personal diagnostic unavailable.")
+            funding = marker["funding"]
+            job = call = None
+            if marker["model"] == _STALE_TOMBSTONE:
+                if any(
+                    marker[key] is not None
+                    for key in ("job_id", "call_id", "reserved_units", "reserved_tokens")
+                ):
+                    raise ProjectError("Original stale diagnostic has unexpected billing rows.")
+            else:
+                attempt = ledger.ProviderAttempt(
+                    marker["job_id"] or "",
+                    marker["call_id"] or "",
+                    marker["model"],
+                    native_claim=(
+                        workspace.workspace_id,
+                        operation_id,
+                        browser.owner,
+                        marker["fingerprint"],
+                    ),
+                    native_funding=funding,
+                    native_authored_sha256=hashlib.sha256(
+                        marker["authored_intent"].encode()
+                    ).hexdigest(),
+                )
+                marker, job, call = _original_rows(db, attempt, historical_epoch=marker["epoch"])
             _require_no_registered_result(db, operation)
             status = "unknown"
             verified = False
             http_status = None
             if marker["state"] != "reserved":
-                if not _closed_projection_matches(marker, None, None):
+                if not _closed_projection_matches(marker, job, call):
                     raise ProjectError("Original Personal diagnostic settlement changed.")
                 if marker["state"] == "not_dispatched":
                     status = "not_dispatched"
-                elif marker["state"] == "usage_reported":
+                elif marker["state"] == (
+                    "usage_estimated" if funding == "sponsored" else "usage_reported"
+                ):
                     status = "response_not_verified"
             encoded = marker["result_text"]
             if marker["model"] == _STALE_TOMBSTONE and (
@@ -819,7 +915,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 prepared = prepare_openai(
                     binding,
                     _payload(binding.model, binding.effort, policy=intent["policy"]),
-                    LIMITS,
+                    _limits(funding),
                     native_allowance=True,
                 )
                 wire = prepared.admission
@@ -828,7 +924,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                         [
                             intent["selection"],
                             json.loads(wire.body),
-                            LIMITS.output_tokens,
+                            wire.output_limit,
                             _authored(operation),
                         ],
                         sort_keys=True,
@@ -840,7 +936,12 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 if (
                     status != "response_not_verified"
                     or marker["result_receipt_sha"] != _result_digest(marker, encoded)
-                    or intent["policy"] not in (_LEGACY_POLICY, _POLICY)
+                    or intent["policy"]
+                    not in (
+                        (_SPONSORED_POLICY,)
+                        if funding == "sponsored"
+                        else (_LEGACY_POLICY, _POLICY)
+                    )
                     or semantic_digest(intent) != operation.input_sha256
                     or marker["fingerprint"] != fingerprint
                     or binding.owner != browser.owner
@@ -848,7 +949,13 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                     or binding.operation_id != operation_id
                     or binding.model != marker["model"]
                     or (binding.family, binding.kind, binding.funding, binding.reasoning_mode)
-                    != ("openai", "chatgpt", "personal", "standard")
+                    != (
+                        "openai",
+                        "chatgpt_sponsored" if funding == "sponsored" else "chatgpt",
+                        funding,
+                        "standard",
+                    )
+                    or binding.effective_openai_mode() != "chatgpt"
                     or intent["selection"]["slot"] != operation.resource_id
                     or intent["wire_sha"] != wire.body_sha256
                     or intent["wire_bytes"] != wire.body_bytes
@@ -856,14 +963,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                     or proof["http_status"] != 200
                     or proof["exact_ok"] is not True
                     or not proof["claim_id"]
-                    or json.loads(marker["usage_json"])
-                    != [
-                        "usage_reported",
-                        proof["usage"]["input_tokens"],
-                        proof["usage"]["output_tokens"],
-                        None,
-                        proof["usage"]["cached_input_tokens"],
-                    ]
+                    or json.loads(marker["usage_json"]) != _settled_usage(funding, proof)
                 ):
                     raise ProjectError("Original Personal diagnostic proof changed.")
                 status, verified, http_status = "model_responded", True, 200
@@ -890,7 +990,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
                 "slot": operation.resource_id,
                 "model": marker["model"],
                 "transport": "chatgpt",
-                "funding": "personal",
+                "funding": funding,
                 "mode": "standard",
             }
             if encoded is not None:
@@ -909,7 +1009,7 @@ def original_native_personal_status(browser: BrowserAuthority, operation_id: str
             return {
                 "operation_id": operation_id,
                 "slot": operation.resource_id,
-                "funding": "personal",
+                "funding": funding,
                 "budget_kind": "native_subscription_allowance",
                 "status": status,
                 "http_status": http_status,

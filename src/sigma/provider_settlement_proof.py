@@ -43,6 +43,9 @@ class ResearchSettlementProof:
     charged_units: int | None
     # Original single-attempt maximum liability, not a current hold or invoice.
     reserved_liability_units: int | None = None
+    # Actual served identity is distinct from the originally requested route.
+    observed_served_model: str | None = None
+    observed_served_effort: str | None = None
 
 
 def _read_native_compiler(
@@ -141,6 +144,9 @@ def _read_native_compiler(
         or usage.invalid is not False
         or receipt.http_status != 200
         or receipt.observed_effective_mode is not None
+        or receipt.observed_served_model is not None
+        or receipt.observed_served_effort is not None
+        or usage.cache_write_input_tokens is not None
         or _receipt_json(receipt) != native["receipt_json"]
         or native_digest(receipt) != native["receipt_sha"]
     ):
@@ -288,7 +294,10 @@ def _read(
         or row["state"] != "settled"
         or row["conflict"] != 0
         or type(row["wire_bytes"]) is not int
-        or not 0 < row["wire_bytes"] <= row["input_bound"]
+        or row["wire_bytes"] <= 0
+        or type(row["input_bound"]) is not int
+        or row["input_bound"] <= 0
+        or (family != "gateway" and row["wire_bytes"] > row["input_bound"])
         or type(row["output_bound"]) is not int
         or row["output_bound"] < 1
         or not row["receipt_digest"]
@@ -346,10 +355,22 @@ def _read(
         or _digest(binding) != row["binding_digest"]
     ):
         return None
-    receipt_row = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
-        (attempt_id, row["receipt_digest"]),
-    ).fetchone()
+    if binding.family == "gateway":
+        # The sidecar belongs to the exact physical receipt, not the latest
+        # receipt for this attempt or the currently selected provider.
+        receipt_row = db.execute(
+            "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+            "FROM provider_receipt_evidence_v1 r JOIN provider_receipt_gateway_evidence_v1 g "
+            "ON g.attempt_id=r.attempt_id AND g.digest=r.digest "
+            "WHERE r.attempt_id=? AND r.digest=?",
+            (attempt_id, row["receipt_digest"]),
+        ).fetchone()
+    else:
+        # Legacy ledgers need not contain a gateway sidecar table at all.
+        receipt_row = db.execute(
+            "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+            (attempt_id, row["receipt_digest"]),
+        ).fetchone()
     if receipt_row is None or receipt_row["state"] != "terminal" or receipt_row["invalid"] != 0:
         return None
     incoming, outgoing = receipt_row["input_tokens"], receipt_row["output_tokens"]
@@ -440,6 +461,8 @@ def _read(
         usage,
         charge,
         reserved_liability_units=row["held_units"],
+        observed_served_model=receipt.observed_served_model,
+        observed_served_effort=receipt.observed_served_effort,
     )
 
 

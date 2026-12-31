@@ -20,6 +20,7 @@ class ReasoningModeCatalog(unittest.TestCase):
         *,
         verified: bool = True,
         scope: CatalogScope | None = None,
+        prefer_pro: bool | None = None,
     ):
         scope = scope if scope is not None else self.scope
         capability = ReviewedCapability(model, model, (("high", "High"),), True, True)
@@ -33,6 +34,7 @@ class ReasoningModeCatalog(unittest.TestCase):
             selected_mode_id="pro",
             transport_mode=transport,
             require_streaming=False,
+            prefer_pro=prefer_pro,
         )
 
     def test_only_reviewed_api_model_has_pro(self):
@@ -65,6 +67,22 @@ class ReasoningModeCatalog(unittest.TestCase):
         ):
             self.assertNotIn("modes", dto["models"][0])
             self.assertNotIn("selected_mode_id", dto)
+
+    def test_opportunistic_pro_resolves_only_from_current_reviewed_capability(self):
+        for model, transport, verified, preferred, effective in (
+            ("gpt-6.1-sol", "api_key", True, True, "pro"),
+            ("gpt-6-luna", "api_key", True, True, "pro"),
+            ("gpt-6-astra", "api_key", True, True, "standard"),
+            ("gpt-6.1-sol", "chatgpt", True, True, "standard"),
+            ("gpt-6.1-sol", "api_key", False, True, "standard"),
+            ("gpt-6.1-sol", "api_key", True, False, "standard"),
+        ):
+            with self.subTest(
+                model=model, transport=transport, verified=verified, preferred=preferred
+            ):
+                dto = self.dto(model, transport, verified=verified, prefer_pro=preferred)
+                self.assertIs(dto["prefer_pro"], preferred)
+                self.assertEqual(dto["selected_mode_id"], effective)
 
     def test_pmt_standard_legacy_and_pro_provenance(self):
         standard = PMT("openai", "gpt-6.1-sol", "high", True)

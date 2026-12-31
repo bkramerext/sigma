@@ -199,7 +199,7 @@ def _same_operation(saved: dict[str, Any], operation: WorkspaceOperation) -> boo
     }
 
 
-def _marker(operation, browser, selected):
+def _marker(operation, browser, selected, *, model_test_routine=False):
     marker = {
         "operation": _operation_record(operation),
         "owner": browser.owner,
@@ -208,7 +208,7 @@ def _marker(operation, browser, selected):
     if operation.kind == "test_model":
         from sigma.provider_model_test import diagnostic_selection
 
-        marker["model_test"] = diagnostic_selection(browser, selected)
+        marker["model_test"] = diagnostic_selection(browser, selected, routine=model_test_routine)
     return _encode(marker)
 
 
@@ -285,6 +285,7 @@ def start_workspace(
     replay_resource_fence: Callable[[], AbstractContextManager[None]] | None = None,
     model_test_store: ProviderSettings | None = None,
     model_test_one_shot: bool = False,
+    model_test_routine: bool = False,
 ) -> WorkspaceJob | dict[str, Any]:
     workspace = verified_workspace(browser)
     if workspace.workspace_id != operation.workspace_id or selected.scope.owner != browser.owner:
@@ -293,15 +294,22 @@ def start_workspace(
         from sigma.provider_model_test import validate_reservation
 
         validate_reservation(
-            browser, operation, selected, budget, model_test_store, one_shot=model_test_one_shot
+            browser,
+            operation,
+            selected,
+            budget,
+            model_test_store,
+            one_shot=model_test_one_shot,
+            routine=model_test_routine,
         )
-    elif model_test_store is not None or model_test_one_shot:
+    elif model_test_store is not None or model_test_one_shot or model_test_routine:
         raise ProjectError("Diagnostic authority cannot admit another operation.")
     funding = {
         "chatgpt": "personal",
         "chatgpt_sponsored": "sponsored",
         "gemini": "google_project",
         "api_key": "api_key",
+        "gateway": "api_key",
     }.get(_physical_kind(selected))
     if funding is None:
         raise ProjectError("Workspace provider grant unavailable.")
@@ -319,7 +327,7 @@ def start_workspace(
         or budget.cost_limit < 0
     ):
         raise ProjectError("Workspace one-call funding budget unavailable.")
-    marker = _marker(operation, browser, selected)
+    marker = _marker(operation, browser, selected, model_test_routine=model_test_routine)
     key = "workspace:" + semantic_digest((operation.scope_key, operation.operation_id))
     job = WorkspaceJob(
         operation,
@@ -555,7 +563,9 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
         "SELECT * FROM provider_binding_evidence_v1 WHERE attempt_id=?", (attempt,)
     ).fetchone()
     receipt = db.execute(
-        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=? AND digest=?",
+        "SELECT r.*,g.cache_write_input_tokens,g.observed_served_model,g.observed_served_effort "
+        "FROM provider_receipt_evidence_v1 r LEFT JOIN provider_receipt_gateway_evidence_v1 g "
+        "ON g.attempt_id=r.attempt_id AND g.digest=r.digest WHERE r.attempt_id=? AND r.digest=?",
         (attempt, row["receipt_digest"]),
     ).fetchone()
     if (
@@ -604,7 +614,11 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
         )
         or (incoming, outgoing, incoming + outgoing)
         != (row["observed_input"], row["observed_output"], row["token_hold"])
-        or not 0 < row["wire_bytes"] <= row["input_bound"]
+        or type(row["wire_bytes"]) is not int
+        or row["wire_bytes"] <= 0
+        or type(row["input_bound"]) is not int
+        or row["input_bound"] <= 0
+        or (binding.family != "gateway" and row["wire_bytes"] > row["input_bound"])
         or row["input_bound"] + row["output_bound"] > saved["token_limit"]
     ):
         raise ProjectError("Workspace settlement usage changed.")

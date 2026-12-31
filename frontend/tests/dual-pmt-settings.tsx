@@ -13,7 +13,7 @@ function FixtureDialog() {
       onClick={() => setOpen(true)}>Open provider fixture</button>
     {open && value?.inventory && <ModelProviderDialog
       inventory={value.inventory} transport={value.transport}
-      runMutation={value.mutate} stale={value.stale}
+      runMutation={value.mutate} stale={value.stale} sponsorAllowance="Unlimited"
       onClose={() => setOpen(false)}/>}
   </>;
 }

@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sigma import cloud_research, cloud_workspaces, research_sessions
 from sigma.agentic_evidence import now as evidence_now
 from sigma.agentic_evidence import save as save_evidence
-from sigma.inference_adapter import InferenceBinding, Limits
+from sigma.inference_adapter import InferenceObservation, Limits
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.plan_stream import completed, failure
 from sigma.projects import (
@@ -324,6 +324,8 @@ async def _invoke_admitted(
     data: dict[str, Any],
     view: ProjectView,
     route: AdmittedAgenticRoute,
+    *,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> Candidate | Review:
     if (
         route.binding.project != view.project.id
@@ -342,7 +344,7 @@ async def _invoke_admitted(
         min(MAX_RESPONSE, ceiling.max_response_bytes),
         min(MAX_OUTPUT_TOKENS, ceiling.output_tokens),
     )
-    result, _observation = await infer_agentic_step(
+    result, observation = await infer_agentic_step(
         route,
         instructions=instructions,
         context=context,
@@ -350,6 +352,8 @@ async def _invoke_admitted(
         schema_name=f"strategy_{role}",
         limits=limits,
     )
+    if on_observation is not None:
+        on_observation(observation)
     try:
         return _validate_role_result(result)
     except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
@@ -537,7 +541,7 @@ async def agentic_events(
     evidence: dict[str, Any] | None = None
     current_step: dict[str, Any] | None = None
     finalized = False
-    candidate_provider: InferenceBinding | None = None
+    candidate_provider: tuple[str, str, str] | None = None
 
     def event(event_type: EventType, **kwargs: Any) -> dict[str, Any]:
         nonlocal sequence
@@ -702,9 +706,41 @@ async def agentic_events(
                 "reasoning_effort": binding.effort,
             }
             save_progress()
-            result = await _invoke_admitted(role, data, view, route)
+            observed_provider: tuple[str, str, str] | None = None
+
+            def record_observation(observation: InferenceObservation) -> None:
+                nonlocal observed_provider
+                receipt = observation.receipt
+                if binding.family == "gateway":
+                    served_model = receipt.observed_served_model
+                    served_effort = receipt.observed_served_effort
+                    if not served_model or not served_effort:
+                        raise ProjectError(
+                            "Gateway strategy receipt lacks served-model provenance."
+                        )
+                else:
+                    served_model = binding.model
+                    served_effort = binding.effort
+                observed_provider = (binding.family, served_model, served_effort)
+                if current_step is None:
+                    raise ProjectError(
+                        "Strategy step checkpoint unavailable for provider provenance."
+                    )
+                current_step["provider"] = {
+                    "name": binding.family,
+                    "mode": binding.kind,
+                    "model": served_model,
+                    "reasoning_effort": served_effort,
+                }
+                save_progress()
+
+            result = await _invoke_admitted(
+                role, data, view, route, on_observation=record_observation
+            )
             if isinstance(result, Candidate):
-                candidate_provider = binding
+                if observed_provider is None:
+                    raise ProjectError("Candidate provider provenance unavailable.")
+                candidate_provider = observed_provider
             return result
 
     def add_decision(outcome: str, summary: str, **metadata: Any) -> None:
@@ -971,9 +1007,7 @@ async def agentic_events(
                         if admitted_lifecycle is not None:
                             if candidate_provider is None:
                                 raise ProjectError("Candidate provider provenance unavailable.")
-                            provider = candidate_provider.family
-                            model = candidate_provider.model
-                            effort = candidate_provider.effort
+                            provider, model, effort = candidate_provider
                         else:
                             provider = "openai"
                             model = config["model"]

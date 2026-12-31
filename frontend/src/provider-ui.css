@@ -11,19 +11,18 @@
 
 /* Reuse Settings modal typography, geometry and metadata. Scope overrides to
    the approved inline provider action and content-sized controls only. */
-.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(610px, calc(100vw - 32px)); height: min(580px, calc(100dvh - 32px)); box-sizing: border-box; padding: 0; max-height: calc(100dvh - 32px); overflow: hidden; }
+.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(702px, calc(100vw - 32px)); height: min(680px, calc(100dvh - 32px)); box-sizing: border-box; padding: 0; max-height: calc(100dvh - 32px); overflow: clip; }
 .project-settings-dialog.model-provider-dialog .model-provider-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 12px; }
 .project-settings-dialog.model-provider-dialog .model-provider-title { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: nowrap; gap: 12px; min-width: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-title h2 { flex: 0 0 auto; width: auto; margin: 0; white-space: nowrap; }
 .project-settings-dialog.model-provider-dialog .model-provider-fields, .project-settings-dialog.model-provider-dialog .model-provider-project { display: grid; gap: 12px; justify-items: start; }
 .project-settings-dialog.model-provider-dialog .model-provider-fields p { margin: 0; }
-.project-settings-dialog.model-provider-dialog .model-provider-fields p.model-provider-caption { padding-left: 26px; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline.project-preference-checkbox { flex-wrap: nowrap; margin: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline input:is([type="checkbox"], [type="radio"]) { display: inline-block; flex: 0 0 17px; width: 17px; height: 17px; margin: 0; padding: 0; accent-color: #bd8355; }
 .project-settings-dialog.model-provider-dialog .model-provider-inline .sigma-select.sigma-select-compact { flex: 0 1 auto; width: max-content; max-width: 100%; min-width: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-project label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-.project-settings-dialog.model-provider-dialog .model-provider-project .model-provider-inline input:not([type="radio"]) { width: 24ch; max-width: 100%; }
+.project-settings-dialog.model-provider-dialog .model-provider-project .model-provider-inline input:not([type="radio"]):not([type="checkbox"]) { width: 24ch; max-width: 100%; }
 .project-settings-dialog.model-provider-dialog .text-view-link { display: inline; flex: 0 0 auto; width: auto; min-width: 0; min-height: 0; margin: 0; padding: 2px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--sigma-copper-foreground); font: 12px/1.3 Inter, ui-sans-serif, system-ui, sans-serif; text-decoration: underline; text-underline-offset: 3px; text-align: left; white-space: nowrap; }
 .project-settings-dialog.model-provider-dialog .text-view-link:hover:not(:disabled) { color: var(--sigma-copper-foreground); background: transparent; border: 0; box-shadow: none; }
 .project-settings-dialog.model-provider-dialog .text-view-link:disabled { color: #aab9c7; opacity: .65; cursor: default; background: transparent; }
@@ -34,8 +33,10 @@
   .project-settings-dialog.model-provider-dialog .model-provider-fields { padding-inline: 14px; }
 }
 
-/* Account metadata and action share the same typographic baseline. */
-.project-settings-dialog.model-provider-dialog .model-provider-account { align-items: baseline; }
+/* Align text actions with adjacent metadata, not the centers of their boxes.
+   Keep radio, input and select rows centered. */
+.project-settings-dialog.model-provider-dialog .model-provider-account,
+.project-settings-dialog.model-provider-dialog :is(.model-provider-step-controls, .model-provider-inline):has(> .settings-hint):has(> .text-view-link) { align-items: baseline; }
 
 /* Stable worst-case envelope for authorization, project discovery and feedback. */
 .project-settings-dialog.model-provider-dialog[open] { display: flex; flex-direction: column; }
@@ -46,11 +47,17 @@
   box-sizing: border-box; flex: 1 1 0; min-height: 0; min-width: 0;
   grid-template-columns: minmax(0, 1fr); align-content: start;
   overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain;
+  overflow-anchor: none; touch-action: pan-y;
   scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #80503e #091521;
   overflow-wrap: anywhere;
 }
 .project-settings-dialog.model-provider-dialog > .model-provider-fields > * { min-width: 0; max-width: 100%; }
-.project-settings-dialog.model-provider-dialog .model-provider-error-toast { box-sizing: border-box; width: 100%; max-width: 100%; flex: 0 0 auto; }
+/* The fields body is the sole scrollport, including long inline errors.
+   The standard toast uses a scrollport only when it is a floating toast. */
+.project-settings-dialog.model-provider-dialog .model-provider-error-toast {
+  box-sizing: border-box; width: 100%; max-width: 100%; flex: 0 0 auto;
+  max-height: none; overflow: visible;
+}
 .project-settings-dialog.model-provider-dialog .model-provider-error-toast .request-toast-dismiss { text-decoration: none; }
 
 /* Match User Settings tabs: the selected underline is not a hover effect. */
@@ -86,8 +93,7 @@
   width: max-content; max-width: min(520px, calc(100vw - 20px)); margin-left: auto;
 }
 .provider-role-pill { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
-.provider-role-pill details { margin: 0; padding: 0; min-width: 0; max-width: 100%; }
-.provider-role-pill details > summary {
+.provider-role-pill-surface {
   box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 1px;
   width: max-content; max-width: min(250px, calc(100vw - 20px)); min-height: 40px;
   padding: 5px 12px; margin: 0; border: 1px solid #a9654875; border-radius: 999px;
@@ -95,13 +101,12 @@
   font: 500 11px/1.35 Inter, ui-sans-serif, system-ui, sans-serif;
   cursor: pointer; list-style: none; text-decoration: none; white-space: nowrap;
 }
-.provider-role-pill details > summary::-webkit-details-marker { display: none; }
-.provider-role-pill details > summary:hover:not([aria-disabled="true"]),
-.provider-role-pill details > summary:focus-visible {
+.provider-role-pill-surface:hover:not([aria-disabled="true"]),
+.provider-role-pill-surface:has(:focus-visible) {
   background: #172536fa; color: #fff2e9; border-color: #cd9270; text-decoration: none;
 }
-.provider-role-pill details > summary:focus-visible { outline: 2px solid #edbc77; outline-offset: 2px; }
-.provider-role-pill details > summary[aria-disabled="true"] { cursor: default; opacity: .7; }
+.provider-role-pill-surface:has(:focus-visible) { outline: 2px solid #edbc77; outline-offset: 2px; }
+.provider-role-pill-surface[aria-disabled="true"] { cursor: default; opacity: .7; }
 .provider-role-pill-top { display: inline-flex; align-items: center; justify-content: center; gap: var(--role-pill-dot-gap); }
 .provider-role-pill-bottom { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .provider-role-pill-cycle { color: #e5a785; }
@@ -111,12 +116,12 @@
   max-width: 280px; background: #101820; color: #f1aaa0; font-size: 11px; }
 @media (max-width: 650px) {
   .provider-role-pill-group.api-connection { gap: 5px; }
-  .provider-role-pill details > summary { font-size: 10px; padding: 4px 9px; max-width: min(180px, calc(100vw - 20px)); }
+  .provider-role-pill-surface { font-size: 10px; padding: 4px 9px; max-width: min(180px, calc(100vw - 20px)); }
 }
 
 /* The width reserve participates in intrinsic width without adding height.
    Visible Model/Thinking text can change without moving neighboring pills. */
-.provider-role-pill details > summary {
+.provider-role-pill-surface {
   display: grid;
   --role-pill-dot-size: 6px;
   --role-pill-dot-gap: 5px;
@@ -165,6 +170,45 @@
   padding-inline-start: var(--role-pill-text-inset);
 }
 .provider-role-pill-width-reserve > span { grid-area: 1 / 1; }
+/* Keep the original visible two-line pill. Invisible native-button hit
+   targets follow the packed labels without adding layout boxes or spacing. */
+.provider-role-pill-top, .provider-role-pill-bottom { position: relative; }
+.provider-role-pill-surface button.provider-role-pill-hit {
+  all: unset; box-sizing: border-box; display: block; font: inherit;
+  min-width: 0; min-height: 0; border: 0; border-radius: 3px; margin: 0;
+  background: transparent; box-shadow: none; cursor: pointer;
+}
+/* The transparent hit targets must never acquire Home/Project's generic
+   rectangular button hover or active fill. The enclosing pill owns hover. */
+.provider-role-pill .provider-role-pill-surface button.provider-role-pill-hit:is(:hover, :active, :focus-visible) {
+  background: transparent; border-color: transparent; box-shadow: none;
+}
+.provider-role-pill-surface button.provider-role-pill-hit:disabled { cursor: default; }
+.provider-role-pill-surface button.provider-role-pill-hit:focus-visible {
+  outline: none;
+}
+.provider-role-pill-surface button.provider-role-pill-settings { position: absolute; inset: 0; z-index: 1; }
+.provider-role-pill-cycle-targets { position: absolute; inset: 0; z-index: 1; display: flex; }
+.provider-role-pill-surface button.provider-role-pill-model { flex: 0 1 auto; padding-inline-start: var(--role-pill-text-inset); }
+.provider-role-pill-model::before { content: attr(data-width-label); visibility: hidden; }
+.provider-role-pill-surface button.provider-role-pill-thinking { flex: 1 1 auto; min-width: 2.5em; }
+/* Reuse the existing circular label animation, clipped to the selected
+   value alone. Resting labels retain precisely the original inline layout. */
+.provider-role-pill-label[data-previous] {
+  display: inline-block; position: relative; overflow: hidden; vertical-align: bottom;
+}
+.provider-role-pill-label[data-previous]::before {
+  content: attr(data-previous); position: absolute; inset: 0;
+  animation: sigma-label-out-left 210ms ease-in-out both;
+}
+.provider-role-pill-label[data-previous] > span {
+  display: inline-block; animation: sigma-label-in-right 210ms ease-in-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .provider-role-pill-label[data-previous]::before { display: none; animation: none; }
+  .provider-role-pill-label[data-previous] > span { animation-duration: 1ms; }
+}
+
 .provider-role-pill-group.api-connection {
   max-width: min(690px, calc(100vw - 20px));
 }
@@ -321,23 +365,14 @@
   }
 }
 
-/* Compact payer/status metadata belongs in the existing dialog header. */
-.project-settings-dialog.model-provider-dialog .model-provider-billing {
-  margin: 0 0 0 auto; min-width: 0; text-align: right; font-size: 11px;
-  line-height: 1.3; overflow-wrap: anywhere;
-}
-@media (max-width: 460px) {
-  .project-settings-dialog.model-provider-dialog .model-provider-billing { font-size: 10px; }
-}
-
 /* Mounted provider configuration: one aligned row per visible hierarchy step.
    Keep the modal envelope and the fixed swap footer; only the body scrolls. */
 .project-settings-dialog.model-provider-dialog .model-provider-fields:has(.model-provider-step) {
   gap: 0; justify-items: stretch;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-step {
-  display: grid; grid-template-columns: 84px minmax(0, 1fr);
-  align-items: start; column-gap: 12px; padding-block: 10px;
+  display: grid; grid-template-columns: 76px minmax(0, 1fr);
+  align-items: baseline; column-gap: 16px; padding-block: 10px;
   border-bottom: 1px solid rgba(221, 175, 128, .16);
   box-sizing: border-box; min-width: 0;
 }
@@ -345,11 +380,11 @@
   border-bottom: 0;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-step-label {
-  align-self: start; padding-top: 5px; color: var(--sigma-copper-foreground);
+  align-self: baseline; color: var(--sigma-copper-foreground);
   font-size: 12px;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-step-controls {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px;
   min-width: 0; max-width: 100%;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-step-controls > * {
@@ -359,20 +394,31 @@
   display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; flex: 0 0 auto;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-radios label {
-  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
-  font-size: 11px; margin: 0; cursor: pointer;
+  display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap;
+  font-size: 11px; margin: 0; cursor: pointer; pointer-events: auto;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-radios input[type="radio"] {
   appearance: auto; accent-color: #bd8355; width: 15px; height: 15px;
-  flex: 0 0 15px; padding: 0; margin: 0;
+  flex: 0 0 15px; align-self: center; padding: 0; margin: 0;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-radios input[type="radio"]:focus-visible {
   outline: 2px solid #edbc77; outline-offset: 2px;
 }
-.project-settings-dialog.model-provider-dialog .model-provider-key-fields {
-  display: grid; gap: 4px; flex: 1 1 120px; min-width: 0;
+.project-settings-dialog.model-provider-dialog .model-provider-pro-option {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; margin: 0; cursor: pointer; pointer-events: auto;
 }
-.project-settings-dialog.model-provider-dialog .model-provider-step-controls input:not([type="radio"]) {
+.project-settings-dialog.model-provider-dialog .model-provider-pro-option input[type="checkbox"] {
+  appearance: auto; accent-color: #bd8355; width: 15px; height: 15px;
+  flex: 0 0 15px; padding: 0; margin: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-pro-option input[type="checkbox"]:focus-visible {
+  outline: 2px solid #edbc77; outline-offset: 2px;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-key-fields {
+  display: grid; gap: 4px; flex: 0 0 auto; width: 100%; min-width: 0;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-step-controls input:not([type="radio"]):not([type="checkbox"]) {
   width: 18ch; max-width: 100%; box-sizing: border-box;
 }
 .project-settings-dialog.model-provider-dialog .model-provider-fields:has(.model-provider-step) > :not(.model-provider-step) {
@@ -380,7 +426,7 @@
 }
 @media (max-width: 460px) {
   .project-settings-dialog.model-provider-dialog .model-provider-step {
-    grid-template-columns: 72px minmax(0, 1fr); column-gap: 8px; padding-block: 8px;
+    grid-template-columns: 76px minmax(0, 1fr); column-gap: 12px; padding-block: 8px;
   }
   .project-settings-dialog.model-provider-dialog .model-provider-radios { gap: 7px; flex-wrap: wrap; }
   .project-settings-dialog.model-provider-dialog .model-provider-step-controls > .model-provider-branch,
@@ -391,10 +437,18 @@
 .project-settings-dialog.model-provider-dialog .model-provider-verification {
   display: grid; justify-items: start; gap: 10px; width: 100%; min-width: 0;
 }
+.project-settings-dialog.model-provider-dialog .model-provider-verification-action {
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+}
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div:empty { display: none; }
 .project-settings-dialog.model-provider-dialog .model-provider-verification > div { width: 100%; min-width: 0; scroll-margin-block: 4px; }
 .project-settings-dialog.model-provider-dialog .model-provider-step-controls { column-gap: 12px; }
-.project-settings-dialog.model-provider-dialog .model-provider-key-fields .model-provider-inline { column-gap: 12px; }
+.project-settings-dialog.model-provider-dialog .model-provider-key-fields .model-provider-inline {
+  column-gap: 12px; flex-wrap: nowrap; width: 100%;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-key-fields .model-provider-inline input[type="password"] {
+  flex: 1 1 0; width: auto; min-width: 0; max-width: 100%;
+}
 
 /* ChatGPT connection methods occupy their own lines; actions/status follow. */
 .project-settings-dialog.model-provider-dialog .model-provider-connection-stack {
@@ -406,4 +460,38 @@
 
 .project-settings-dialog.model-provider-dialog .model-provider-account-stack {
   display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; max-width: 100%;
+}
+
+/* Quiet, full-width summary after the selection rows. */
+.project-settings-dialog.model-provider-dialog .model-provider-connection-summary {
+  border-top: 1px solid rgba(221, 175, 128, .35);
+  padding-top: 14px;
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the outgoing snapshot visually steady while its write is reconciled. */
+.project-settings-dialog.model-provider-dialog[data-updating="true"] :is(.sigma-select-trigger, .text-view-link, input, .settings-tabs button):disabled {
+  opacity: 1;
+}
+.project-settings-dialog.model-provider-dialog[data-updating="true"] .text-view-link:disabled {
+  color: var(--sigma-copper-foreground);
+}
+/* The dialog keeps most controls visually steady during selection updates.
+   A model test is different: the busy Test model action must look disabled
+   throughout verification, including the automatic post-selection check. */
+.project-settings-dialog.model-provider-dialog[data-updating="true"] .model-provider-verification-action > button.text-view-link[aria-busy="true"]:disabled {
+  color: #8994a1;
+  opacity: .55;
+  cursor: default;
+  pointer-events: none;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-project-stack {
+  display: grid; justify-items: start; gap: 10px; min-width: 0; max-width: 100%;
+}
+.project-settings-dialog.model-provider-dialog .model-provider-key-fields input::placeholder {
+  color: currentColor; opacity: 1;
 }

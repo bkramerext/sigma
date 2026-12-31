@@ -14,6 +14,7 @@ on:
       - 'src/sigma/provider_registration.py'
       - 'src/sigma/provider_auxiliary_jobs.py'
       - 'tests/test_registered_paper_http_acceptance_1341.py'
+      - 'tests/test_gateway_domain_conformance_1461.py'
       - '.github/workflows/registered-paper-real-pdf.yml'
   workflow_dispatch:
 
@@ -70,7 +71,11 @@ jobs:
           class RealPDF(RegisteredPaperHTTPAcceptance):
               async def test_real_pdf_recovery(self):
                   await self.exercise_paper(recover_score=True, real_pdf=True)
-          suite = unittest.TestSuite([RealPDF("test_real_pdf_recovery")])
+          from test_gateway_domain_conformance_1461 import GatewayDomainConformance
+          suite = unittest.TestSuite([
+              RealPDF("test_real_pdf_recovery"),
+              GatewayDomainConformance("test_registered_paper_continuation_and_auxiliary"),
+          ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           raise SystemExit(0 if result.wasSuccessful() else 1)
           PY

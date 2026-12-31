@@ -706,7 +706,7 @@ def commit_inference_candidate(
 
     provider = record.get("returned_provider", "openai")
     effort = record.get("returned_effort") or record["project_settings"][5]
-    if provider not in ("openai", "vertex"):
+    if provider not in ("openai", "vertex", "gateway"):
         raise ProjectError("Invalid inference provider provenance.")
     view = create_strategy(
         path,
@@ -1803,8 +1803,24 @@ async def generate_proposal(
                 schema=schema,
                 limits=limits,
             )
-            returned_model = observation.binding.model
+            returned_model = (
+                observation.receipt.observed_served_model
+                if observation.binding.family == "gateway"
+                else observation.binding.model
+            )
+            returned_effort = (
+                observation.receipt.observed_served_effort
+                if observation.binding.family == "gateway"
+                else observation.binding.effort
+            )
+            if not returned_model or not returned_effort:
+                raise ProjectError("Proposal lacks verified served-model provenance.")
             provider = observation.binding.family
+            config = {
+                **config,
+                "model": returned_model,
+                "reasoning_effort": returned_effort,
+            }
             raw = None
         else:
             assert credential is not None
@@ -1888,6 +1904,7 @@ async def generate_proposal(
                 raw = await _read_proposal_response(credential, headers, payload)
             cloud_research.settle_provider_attempt(cloud_attempt, raw)
             returned_model = raw.get("model", config["model"])
+            returned_effort = config["reasoning_effort"]
             if native is not None and raw.get("model") != native.selected.model:
                 raise ProjectError("Provider returned a different model; no strategy was saved.")
             provider = "openai"
@@ -1918,7 +1935,7 @@ async def generate_proposal(
                 context,
                 project_id,
                 config["model"],
-                config["reasoning_effort"],
+                returned_effort,
                 provider=provider,
                 admitted=admitted_route is not None or native is not None,
             )

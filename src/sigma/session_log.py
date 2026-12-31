@@ -1020,6 +1020,85 @@ def _reference_markdown(summary: dict[str, Any]) -> list[str]:
     return rows
 
 
+def _gemini_token_evidence(session: dict[str, Any]) -> list[str]:
+    """Summarize saved original Vertex receipts without dispatch or billing claims.
+
+    The session's current cap can change on Resume. It is not proof of the
+    historical wire cap; unknown usage and missing reasoning remain unknown.
+    """
+    rows: list[str] = []
+    steps = session.get("steps")
+    if not isinstance(steps, list):
+        return rows
+
+    def count(value: Any) -> str:
+        return f"{value:,}" if type(value) is int and 0 <= value <= 2**53 - 1 else "unknown"
+
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        observation = step.get("inference_observation")
+        if not isinstance(observation, dict) or observation.get("provider") != "vertex":
+            continue
+        model = observation.get("model")
+        model_label = (
+            model
+            if isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", model)
+            else "unknown"
+        )
+        usage = observation.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        incoming = usage.get("input_tokens")
+        outgoing = usage.get("output_tokens")
+        reasoning = usage.get("reasoning_output_tokens")
+        visible = (
+            outgoing - reasoning
+            if type(outgoing) is int
+            and type(reasoning) is int
+            and 0 <= reasoning <= outgoing <= 2**53 - 1
+            else None
+        )
+        role = step.get("role")
+        role_label = role if role in {"investigator", "skeptic"} else "other"
+        status = step.get("status")
+        status_label = (
+            status if status in {"completed", "incomplete", "interrupted", "failed"} else "unknown"
+        )
+        receipt = observation.get("receipt_state")
+        receipt_label = receipt if receipt in {"terminal", "unknown"} else "unknown"
+        terminal = observation.get("terminal_reason")
+        terminal_label = terminal if terminal in {"STOP", "MAX_TOKENS"} else "other/unknown"
+        cycle = step.get("cycle")
+        cycle_label = str(cycle) if type(cycle) is int and 0 < cycle <= 100000 else "unknown"
+        validity = "invalid" if usage.get("invalid") is True else "unverified"
+        rows.append(
+            f"| {cycle_label} / {role_label} | {model_label} | {status_label} | "
+            f"{receipt_label} / {terminal_label} | {count(incoming)} | {count(outgoing)} | "
+            f"{count(reasoning)} | {count(visible)} | {validity} |"
+        )
+    if not rows:
+        return []
+    cap = session.get("output_token_limit")
+    return [
+        "## Gemini token evidence (saved attempts)",
+        "",
+        (
+            "These counts come from saved provider observations; they are not a Google Cloud "
+            "quota report or proof of billing settlement. Output includes thinking tokens; "
+            "visible output excludes known thinking tokens only. Missing counts remain unknown."
+        ),
+        "",
+        "Session output-token setting at export: "
+        + count(cap)
+        + ". It may have changed on Resume; **the historical per-attempt wire cap is not established**.",
+        "",
+        "| Turn / role | Model | Saved status | Receipt / finish | Input | Output incl. thinking | Thinking | Visible output | Usage validity |",
+        "|---|---|---|---|---:|---:|---:|---:|---|",
+        *rows,
+        "",
+    ]
+
+
 def markdown_export(
     events: list[dict[str, Any]],
     session: dict[str, Any],
@@ -1049,6 +1128,7 @@ def markdown_export(
         )
     if reference_preparation is not None:
         output.extend(_reference_markdown(reference_preparation))
+    output.extend(_gemini_token_evidence(session))
     completed: set[str] = set()
     by_request: dict[str, dict[str, Any]] = {
         str(event["request_id"]): event
