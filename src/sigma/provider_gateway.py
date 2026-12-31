@@ -50,6 +50,10 @@ class GatewayProviderRegistration:
     effort: str = "medium"
     label: str = "Gateway"
     named_capabilities: tuple[ReviewedCapability, ...] = ()
+    expose_routing_alias: bool = False
+    reviewed_input_capacity: int | None = None
+    reviewed_input_bound: Callable[[WireAdmission], int] | None = None
+    unattested_effort_models: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -65,18 +69,27 @@ class GatewayProviderRegistration:
             or not self.label.strip()
             or not isinstance(self.tariffs, CandidateTariffs)
             or not 1 <= len(self.tariffs.candidates) <= 32
+            or type(self.expose_routing_alias) is not bool
+            or (
+                self.reviewed_input_capacity is not None
+                and (
+                    type(self.reviewed_input_capacity) is not int
+                    or self.reviewed_input_capacity <= 0
+                )
+            )
+            or (not self.expose_routing_alias and self.reviewed_input_capacity is None)
+            or (
+                self.reviewed_input_bound is not None
+                and (
+                    self.reviewed_input_capacity is None or not callable(self.reviewed_input_bound)
+                )
+            )
         ):
             raise ValueError("Invalid gateway provider registration.")
         models = tuple(row.model for row in self.tariffs.candidates)
+        identities = {(row.model, row.effort) for row in self.tariffs.candidates}
         if (
-            len(set(models)) != len(models)
-            or self.default_candidate_model not in models
-            or next(
-                row.effort
-                for row in self.tariffs.candidates
-                if row.model == self.default_candidate_model
-            )
-            != self.effort
+            (self.default_candidate_model, self.effort) not in identities
             or self.model in models
             or any(
                 row.tariff.cache_write_input_rate is None
@@ -84,32 +97,47 @@ class GatewayProviderRegistration:
                 for row in self.tariffs.candidates
             )
         ):
-            raise ValueError("Gateway registration requires one reviewed tariff per candidate.")
-        identities = {(row.model, row.effort) for row in self.tariffs.candidates}
+            raise ValueError(
+                "Gateway registration requires reviewed tariff evidence for every candidate."
+            )
         named_ids = [cap.model_id for cap in self.named_capabilities]
         if (
             not isinstance(self.named_capabilities, tuple)
             or len(set(named_ids)) != len(named_ids)
+            or (not self.expose_routing_alias and not named_ids)
             or any(
                 not cap.label
-                or len(cap.efforts) != 1
-                or not cap.efforts[0][1]
-                or (cap.model_id, cap.efforts[0][0]) not in identities
+                or not cap.efforts
+                or len({effort for effort, _ in cap.efforts}) != len(cap.efforts)
+                or any(
+                    not label or (cap.model_id, effort) not in identities
+                    for effort, label in cap.efforts
+                )
                 for cap in self.named_capabilities
             )
         ):
             raise ValueError("Invalid named gateway capability evidence.")
+        if (
+            not isinstance(self.unattested_effort_models, tuple)
+            or len(set(self.unattested_effort_models)) != len(self.unattested_effort_models)
+            or any(
+                model not in named_ids
+                or len({row.tariff for row in self.tariffs.candidates if row.model == model}) != 1
+                for model in self.unattested_effort_models
+            )
+        ):
+            raise ValueError("Unattested effort requires an explicitly reviewed invariant tariff.")
 
     @property
     def candidate_models(self) -> tuple[str, ...]:
-        return tuple(row.model for row in self.tariffs.candidates)
+        return tuple(dict.fromkeys(row.model for row in self.tariffs.candidates))
 
     @property
     def candidate_efforts(self) -> tuple[tuple[str, str], ...]:
         return tuple((row.model, row.effort) for row in self.tariffs.candidates)
 
     def allows_choice(self, model: str, effort: str) -> bool:
-        if (model, effort) == (self.model, self.effort):
+        if self.expose_routing_alias and (model, effort) == (self.model, self.effort):
             return True
         return any(
             cap.model_id == model
@@ -130,6 +158,16 @@ class GatewayProviderRegistration:
                 row for row in self.tariffs.candidates if (row.model, row.effort) == (model, effort)
             ),
         )
+
+    def input_tokens_bound(self, wire: WireAdmission) -> int:
+        """Use the reviewed adapter bound; the byte estimate is fixture-only."""
+        capacity = self.reviewed_input_capacity
+        if capacity is None:
+            return wire.body_bytes + 8192
+        bound = self.reviewed_input_bound(wire) if self.reviewed_input_bound else capacity
+        if type(bound) is not int or not wire.body_bytes <= bound <= capacity:
+            raise ProjectError("Gateway input bound is outside reviewed capacity.")
+        return bound
 
     def connection_id(self, owner: str) -> str:
         return opaque_connection_id(owner, "gateway", self.inference_principal)
@@ -168,9 +206,14 @@ class GatewayProviderRegistration:
             True,
             True,
         )
+        capabilities = (
+            (capability, *self.named_capabilities)
+            if self.expose_routing_alias
+            else self.named_capabilities
+        )
         return tuple(
             (cap, ModelEvidence(scope, cap.model_id, True, True, "available", True))
-            for cap in (capability, *self.named_capabilities)
+            for cap in capabilities
         )
 
     @staticmethod
@@ -183,7 +226,7 @@ class GatewayProviderRegistration:
         self, browser: BrowserAuthority, binding: InferenceBinding, value: Mapping[str, Any]
     ) -> str:
         tariffs = self.tariffs_for(binding.model, binding.effort)
-        candidates = tuple(row.model for row in tariffs.candidates)
+        candidates = tuple(dict.fromkeys(row.model for row in tariffs.candidates))
         default = self.default_candidate_model if binding.model == self.model else binding.model
         if (
             binding.family != "gateway"
@@ -230,6 +273,10 @@ class GatewayAttemptAuthority:
     def gateway_candidate_efforts(self) -> tuple[tuple[str, str], ...]:
         return self.registration.candidate_efforts
 
+    @property
+    def gateway_unattested_effort_models(self) -> tuple[str, ...]:
+        return self.registration.unattested_effort_models
+
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         async with self.registration.credential_fence(self.browser) as fresh:
             token = self.registration._token(self.browser, binding, fresh)
@@ -263,6 +310,11 @@ class GatewayAttemptAuthority:
                 policy = self.policy(wire, live.principal)
                 if policy.tariff != self.registration.tariffs_for(binding.model, binding.effort):
                     raise ProjectError("Gateway candidate tariff evidence changed.")
+                if (
+                    self.registration.reviewed_input_capacity is not None
+                    and policy.input_bound != self.registration.input_tokens_bound(wire)
+                ):
+                    raise ProjectError("Gateway reviewed input bound changed.")
                 reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
 
     async def finish(

@@ -59,7 +59,9 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
     return ReviewedBounds(input_bound, wire.output_limit, tariff, estimate_kind)
 
 
-def reviewed_gateway_bounds(wire: WireAdmission, tariffs: CandidateTariffs) -> ReviewedBounds:
+def reviewed_gateway_bounds(
+    wire: WireAdmission, tariffs: CandidateTariffs, *, input_bound: int | None = None
+) -> ReviewedBounds:
     """Freeze all-candidate liability for an explicit registered gateway attempt."""
     binding = wire.binding
     if (
@@ -69,7 +71,12 @@ def reviewed_gateway_bounds(wire: WireAdmission, tariffs: CandidateTariffs) -> R
         or not binding.candidate_models
         or binding.default_candidate_model not in binding.candidate_models
         or {row.model for row in tariffs.candidates} != set(binding.candidate_models)
-        or len(tariffs.candidates) != len(binding.candidate_models)
+        or (
+            binding.candidate_models == (binding.model,)
+            and (
+                len(tariffs.candidates) != 1 or tariffs.candidates[0].effort != binding.effort
+            )
+        )
         or any(
             row.tariff.cache_write_input_rate is None
             or any(band.cache_write_input_rate is None for band in row.tariff.context_bands)
@@ -82,8 +89,11 @@ def reviewed_gateway_bounds(wire: WireAdmission, tariffs: CandidateTariffs) -> R
         or wire.output_limit <= 0
     ):
         raise ValueError("Unreviewed gateway candidate or wire bounds.")
+    bound = wire.body_bytes + 8192 if input_bound is None else input_bound
+    if type(bound) is not int or bound < wire.body_bytes:
+        raise ValueError("Unreviewed gateway input bound.")
     return ReviewedBounds(
-        wire.body_bytes + 8192,
+        bound,
         wire.output_limit,
         tariffs,
         "gateway_candidate_upper_bound",
@@ -133,6 +143,7 @@ def research_headroom_upper_bound(
     *,
     vertex_enabled: bool,
     gateway_tariffs: CandidateTariffs | None = None,
+    gateway_input_capacity: int | None = None,
 ) -> tuple[int, Decimal]:
     """Worst single claim across registered route families, without selecting one.
 
@@ -164,10 +175,11 @@ def research_headroom_upper_bound(
         # Candidate limits are adapter-enforced at dispatch. Using the full
         # configured output limit here is deliberately conservative across
         # every frozen gateway (model, effort) tariff pair.
+        gateway_bound = input_bound if gateway_input_capacity is None else gateway_input_capacity
         candidates.append(
             (
-                input_bound + limits.output_tokens,
-                maximum_liability(gateway_tariffs, input_bound, limits.output_tokens),
+                gateway_bound + limits.output_tokens,
+                maximum_liability(gateway_tariffs, gateway_bound, limits.output_tokens),
             )
         )
     return max(item[0] for item in candidates), max(item[1] for item in candidates)

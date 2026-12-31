@@ -108,7 +108,9 @@ class ProviderRegistration:
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
         managed_local_candidate: bool = False,
-        gateway_registration: GatewayProviderRegistration | None = None,
+        gateway_registration: GatewayProviderRegistration
+        | Callable[[BrowserAuthority], GatewayProviderRegistration | None]
+        | None = None,
     ) -> None:
         if bounded_vertex_admission and (
             vertex_source is not None or vertex_scope_verifier is not None
@@ -138,9 +140,12 @@ class ProviderRegistration:
             return self._managed_snapshot_fence(browser)
         return self.snapshot_fence(browser)
 
+    def _gateway_for(self, browser: BrowserAuthority) -> GatewayProviderRegistration | None:
+        source = self._gateway_registration
+        return source(browser) if callable(source) else source
+
     def _with_gateway(self, browser: BrowserAuthority, base: SnapshotFence) -> SnapshotFence:
-        registration = self._gateway_registration
-        if registration is None:
+        if self._gateway_registration is None:
             return base
 
         @asynccontextmanager
@@ -148,6 +153,10 @@ class ProviderRegistration:
             async with base(session, connection_id) as snapshot:
                 if session.owner != browser.owner or session.generation != browser.generation:
                     raise projects.ProjectError("Gateway registration session changed.")
+                registration = self._gateway_for(browser)
+                if registration is None:
+                    yield snapshot
+                    return
                 option = registration.option(browser)
                 scope = registration.scope(browser)
                 if any(row.connection_id == option.connection_id for row in snapshot.options):
@@ -538,7 +547,7 @@ class ProviderRegistration:
         return router
 
     def _resolver(self, browser: BrowserAuthority) -> RouteResolver:
-        gateway_registration = self._gateway_registration
+        gateway_registration = self._gateway_for(browser)
         return RouteResolver(
             browser,
             self.store,
@@ -553,12 +562,17 @@ class ProviderRegistration:
                     if gateway_registration is not None and wire.binding.family == "gateway"
                     else None
                 ),
+                gateway_input_bound=(
+                    gateway_registration.input_tokens_bound(wire)
+                    if gateway_registration is not None and wire.binding.family == "gateway"
+                    else None
+                ),
             ),
             vertex_source=self._vertex_source,
             bounded_vertex_admission=self._bounded_vertex_admission,
             vertex_scope_verifier=self._vertex_scope_verifier,
             personal_source=self._personal_source,
-            gateway_registration=self._gateway_registration,
+            gateway_registration=gateway_registration,
         )
 
     async def workspace_selection(self, browser: BrowserAuthority) -> SelectedProvider:
@@ -627,6 +641,7 @@ class ProviderRegistration:
                 browser, budget, intent, verify_checkpoint=verify_checkpoint
             )
 
+        gateway_registration = self._gateway_for(browser)
         return FundedResearchJobs(
             browser,
             budget.auxiliary_budget(),
@@ -638,8 +653,11 @@ class ProviderRegistration:
                 vertex_enabled=self._bounded_vertex_admission
                 or (self._vertex_source is not None and self._vertex_scope_verifier is not None),
                 gateway_tariffs=(
-                    self._gateway_registration.tariffs
-                    if self._gateway_registration is not None
+                    gateway_registration.tariffs if gateway_registration is not None else None
+                ),
+                gateway_input_capacity=(
+                    gateway_registration.reviewed_input_capacity
+                    if gateway_registration is not None
                     else None
                 ),
             ),

@@ -80,8 +80,13 @@ class FixtureGatewayAdapter:
             or payload.keys() != {"model", "reasoning", "input", "max_output_tokens", "stream"}
         ):
             raise ProjectError("Invalid fixture gateway request.")
-        allowed = {"vendor-a/model": "medium", "vendor-b/model": "high", "fixture/auto": "medium"}
-        if allowed.get(binding.model) != binding.effort:
+        allowed = {
+            ("vendor-a/model", "medium"),
+            ("vendor-a/model", "high"),
+            ("vendor-b/model", "high"),
+            ("fixture/auto", "medium"),
+        }
+        if (binding.model, binding.effort) not in allowed:
             raise ProjectError("Unsupported fixture model/effort.")
         body = httpx.Request("POST", FIXTURE_URL, json=payload).content
         return admit_wire(binding, body, limits)
@@ -340,6 +345,37 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(receipt.state, terminal)
             self.assertEqual(receipt.observed_served_model, model)
 
+    async def test_named_unattested_effort_requires_explicit_invariant_tariff(self):
+        binding = replace(
+            BINDING,
+            candidate_models=("vendor-a/model",),
+            default_candidate_model="vendor-a/model",
+        )
+        for permitted in ((), ("vendor-a/model",)):
+            authority = self.authority(binding)
+            authority.gateway_unattested_effort_models = permitted
+            response = httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text=response_stream(binding.model, effort=None),
+            )
+            call = dispatch_gateway(
+                FixtureGatewayAdapter(),
+                binding,
+                payload(binding),
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(lambda _, saved=response: saved),
+            )
+            if permitted:
+                self.assertEqual((await call)["model"], binding.model)
+            else:
+                with self.assertRaises(ProjectError):
+                    await call
+            receipt = authority.finish.await_args.args[1]
+            self.assertEqual(receipt.state, "terminal" if permitted else "unknown")
+            self.assertIsNone(receipt.observed_served_effort)
+
     async def test_no_send_before_claim_and_cancel_keeps_unknown(self):
         authority = self.authority()
         authority.before_dispatch.side_effect = ProjectError("stale")
@@ -557,6 +593,7 @@ class RegisteredGatewayPathTests(unittest.IsolatedAsyncioTestCase):
             "vendor-a/model",
             model="fixture/auto",
             effort="medium",
+            expose_routing_alias=True,
             named_capabilities=(
                 ReviewedCapability(
                     "vendor-a/model", "Vendor A", (("medium", "Medium"),), True, True
@@ -899,6 +936,9 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
     async def test_registered_named_vendor_a_claim_and_settlement(self):
         await self._registered_route("vendor-a/model", "medium", "vendor-a/model")
 
+    async def test_registered_named_vendor_a_high_claim_and_settlement(self):
+        await self._registered_route("vendor-a/model", "high", "vendor-a/model")
+
     async def test_registered_named_vendor_b_claim_and_settlement(self):
         await self._registered_route("vendor-b/model", "high", "vendor-b/model")
 
@@ -943,6 +983,18 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 ),
                 CandidateTariff(
+                    "vendor-a/model",
+                    "high",
+                    Tariff(
+                        "registered-gateway-vendor-a-high-v1",
+                        Decimal("1.3"),
+                        Decimal("2.3"),
+                        Decimal("0.7"),
+                        Decimal("2.3"),
+                        Decimal("1.8"),
+                    ),
+                ),
+                CandidateTariff(
                     "vendor-b/model",
                     "high",
                     Tariff(
@@ -966,16 +1018,30 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             "vendor-a/model",
             model="fixture/auto",
             effort="medium",
+            expose_routing_alias=model == "fixture/auto",
+            reviewed_input_capacity=20000,
+            reviewed_input_bound=lambda _wire: 10000,
             named_capabilities=(
                 ReviewedCapability(
-                    "vendor-a/model", "Vendor A", (("medium", "Medium"),), True, True
+                    "vendor-a/model",
+                    "Vendor A",
+                    (("medium", "Medium"), ("high", "High")),
+                    True,
+                    True,
                 ),
                 ReviewedCapability("vendor-b/model", "Vendor B", (("high", "High"),), True, True),
             ),
         )
+        with self.assertRaises(ValueError):
+            replace(gateway, unattested_effort_models=("vendor-a/model",))
         self.registration = ProviderRegistration(
             Path(self.fixture.view.path).parent,
-            gateway_registration=gateway,
+            gateway_registration=lambda browser: (
+                gateway if browser.owner == self.fixture.owner else None
+            ),
+        )
+        self.assertIsNone(
+            self.registration._gateway_for(replace(self.fixture.browser, owner="other-owner"))
         )
         self.store = self.registration.store
         self.snapshot = self.registration.snapshot_fence(self.fixture.browser)
@@ -986,6 +1052,12 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             _inventory(self.store, self.fixture.session, snapshot)
             self.assertEqual(_authorized(snapshot)[self.connection], "gateway")
             self.assertEqual(snapshot.scope, gateway.scope(self.fixture.browser))
+            self.assertEqual(
+                {cap.model_id for cap, _ in snapshot.models},
+                {"fixture/auto", "vendor-a/model", "vendor-b/model"}
+                if model == "fixture/auto"
+                else {"vendor-a/model", "vendor-b/model"},
+            )
             capability, evidence = next(row for row in snapshot.models if row[0].model_id == model)
             selected = self.store.mutate(
                 self.fixture.owner,
@@ -1053,10 +1125,10 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(request.content)["reasoning"], {"effort": effort})
             with _transaction() as db:
                 held = db.execute(
-                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE attempt_id=? AND state='intent'",
+                    "SELECT input_bound FROM provider_attempts_v1 WHERE attempt_id=? AND state='intent'",
                     (route.binding.attempt_id,),
-                ).fetchone()[0]
-            self.assertEqual(held, 1, "the registered liability hold must exist before send")
+                ).fetchone()
+            self.assertEqual(held[0], 10000, "the reviewed input bound must be held before send")
             sent.append(request)
             return httpx.Response(
                 200,
@@ -1123,7 +1195,11 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                text=response_stream("vendor-c/unregistered"),
+                text=(
+                    response_stream("vendor-a/model", effort="medium")
+                    if (model, effort) == ("vendor-a/model", "high")
+                    else response_stream("vendor-c/unregistered")
+                ),
             )
 
         transport = httpx.MockTransport(unknown_handler)

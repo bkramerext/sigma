@@ -1209,7 +1209,7 @@ with sync_playwright() as playwright:
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     role_pill = page.get_by_role("group", name=re.compile(r"^Primary ·"))
     expect(role_pill).to_be_visible()
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     dialog = page.get_by_role("dialog", name="Model provider")
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
@@ -1289,7 +1289,7 @@ with sync_playwright() as playwright:
         if effective is None:
             # A configured but unbound Secondary has no header pill, yet its
             # genuine dual-PMT settings tab remains available for recovery.
-            primary_pill.locator(".provider-role-pill-top").click()
+            primary_pill.get_by_role("button", name="Open Primary model provider").click()
             expect(dialog.get_by_role("tab", name="Secondary")).to_be_visible()
             dialog.get_by_role("button", name="Close model provider").click()
             expect(dialog).to_have_count(0)
@@ -1300,7 +1300,7 @@ with sync_playwright() as playwright:
         expect(secondary_pill).to_be_visible()
         expect_rightmost_width()
 
-    secondary_pill.locator(".provider-role-pill-top").click()
+    secondary_pill.get_by_role("button", name="Open Secondary model provider").click()
     expect(dialog.get_by_role("tab", name="Secondary")).to_have_attribute("aria-selected", "true")
     expect(dialog.get_by_role("combobox", name="Model")).to_be_visible()
     expect(dialog.get_by_role("combobox", name="Thinking")).to_be_visible()
@@ -1371,7 +1371,7 @@ with sync_playwright() as playwright:
     page.wait_for_function("window.__sigmaPillRotations.length >= 5")
     assert page.evaluate("window.__sigmaPillRotations") == ["model"] * 3 + ["thinking"] * 2
     page.evaluate("window.__sigmaPillRotationObserver.disconnect()")
-    primary_pill.locator(".provider-role-pill-top").click()
+    primary_pill.get_by_role("button", name="Open Primary model provider").click()
     mode_picker = dialog.get_by_role("checkbox", name="Enable when available", exact=True)
     expect(mode_picker).not_to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
@@ -1400,7 +1400,7 @@ with sync_playwright() as playwright:
     expect(primary_pill.locator(".provider-role-pill-bottom")).to_contain_text("Middle $ · High")
     expect(primary_pill.locator(".provider-role-pill-bottom")).not_to_contain_text("· Pro")
     assert [body for name, body in calls if name == mode_path][-1]["prefer_pro"] is True
-    primary_pill.locator(".provider-role-pill-top").click()
+    primary_pill.get_by_role("button", name="Open Primary model provider").click()
     expect(mode_picker).to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
     dialog.get_by_role("button", name="Close model provider").click()
@@ -1411,7 +1411,7 @@ with sync_playwright() as playwright:
         "Top $$ · High · Pro"
     )
     assert count(mode_path) == original_writes + 3
-    primary_pill.locator(".provider-role-pill-top").click()
+    primary_pill.get_by_role("button", name="Open Primary model provider").click()
     dialog.get_by_role("button", name="Swap with Secondary").click()
     expect(secondary_pill.locator(".provider-role-pill-bottom")).to_contain_text(
         "Top $$ · High · Pro"
@@ -1442,7 +1442,7 @@ with sync_playwright() as playwright:
         secondary_write = [body for name, body in calls if name == mode_path][-1]
         assert secondary_write["slot"] == "secondary" and secondary_write["prefer_pro"] is True
         assert secondary_write["model_id"] == "top"
-    secondary_pill.locator(".provider-role-pill-top").click()
+    secondary_pill.get_by_role("button", name="Open Secondary model provider").click()
     expect(mode_picker).to_be_checked()
     # A rejected mode change must preserve the actual saved Pro selection.
     state["mode_reject"] = True
@@ -1465,7 +1465,7 @@ with sync_playwright() as playwright:
     assert pro_preferences[sponsored["connection_id"]] is True
     dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
-    secondary_pill.locator(".provider-role-pill-top").click()
+    secondary_pill.get_by_role("button", name="Open Secondary model provider").click()
     expect(mode_picker).to_be_checked()
     # Applied response with inconsistent mode readback must not be accepted.
     state["mode_bad_readback"] = True
@@ -1494,7 +1494,7 @@ with sync_playwright() as playwright:
     expect(secondary_pill.locator(".provider-role-pill-bottom")).not_to_contain_text("· Pro")
     revoked_writes = count(mode_path)
     expect(secondary_pill.get_by_role("button", name="Cycle Secondary model")).to_be_enabled()
-    secondary_pill.locator(".provider-role-pill-top").click()
+    secondary_pill.get_by_role("button", name="Open Secondary model provider").click()
     expect(dialog).to_be_visible()
     expect(mode_picker).to_be_checked()
     expect(dialog.get_by_role("region", name="Connection summary")).to_contain_text("Standard mode")
@@ -1503,7 +1503,7 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     # Native ChatGPT can record the preference without pretending that Pro
     # is supported or automatically sending a model test for unchanged PMT.
-    primary_pill.locator(".provider-role-pill-top").click()
+    primary_pill.get_by_role("button", name="Open Primary model provider").click()
     expect(mode_picker).not_to_be_checked()
     before_tests = count("providers/model-test/preview")
     mode_picker.click()
@@ -1526,7 +1526,7 @@ with sync_playwright() as playwright:
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     expect(secondary_pill).to_have_count(0)
     expect_rightmost_width()
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     # As above, this compatibility inventory has no Secondary DTO.
     expect(provider).to_have_attribute("data-value", "chatgpt")
     before = count("providers/select")
@@ -1546,7 +1546,7 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     expect(role_pill).to_contain_text("Model unavailable")
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     expect(provider).to_have_attribute("data-value", "none")
     with page.expect_response(
         lambda response: (
@@ -1640,7 +1640,7 @@ with sync_playwright() as playwright:
     expect(dialog).to_have_count(0)
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     expect(role_pill).to_be_visible()
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
@@ -1705,7 +1705,7 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     state["scenario"] = "multiple"
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
     dialog.get_by_role("button", name="Connect", exact=True).click()
@@ -1827,7 +1827,7 @@ with sync_playwright() as playwright:
     expect(model).to_have_count(0)
     # Changing to an already authorized provider applies live. Changing
     # the account preserves the payer until the new grant commits.
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt")
@@ -1846,7 +1846,7 @@ with sync_playwright() as playwright:
     state["api_key_configuration_available"] = True
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     # A transient inventory read failure freezes method choice but must not
     # strand the account sign-in user in a silent, disabled radio group.
     account_radio = dialog.get_by_role("radio", name="Account sign-in", exact=True)
@@ -1910,7 +1910,7 @@ with sync_playwright() as playwright:
     assert count("personal/stage/cancel") == 1
     # Explicit None remains paused until an explicit account-method choice;
     # choosing the existing account activates it without a second control.
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     provider.click()
     options.get_by_role("option", name="None", exact=True).click()
     expect(provider).to_have_attribute("data-value", "none")
@@ -1918,7 +1918,7 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     assert not state["model_selection_enabled"]
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     method = dialog.get_by_role("radiogroup", name="Connection method", exact=True)
@@ -1950,7 +1950,7 @@ with sync_playwright() as playwright:
     before_selection = state["selected"]
     page.reload()
     expect(role_pill).to_be_visible()
-    role_pill.locator(".provider-role-pill-top").click()
+    role_pill.get_by_role("button", name="Open Primary model provider").click()
     expect(dialog).to_be_visible()
     provider.click()
     expect(options.get_by_role("option", name="Gemini", exact=True)).to_have_count(0)

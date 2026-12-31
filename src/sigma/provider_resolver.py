@@ -133,7 +133,7 @@ def binding_for(
             scope.authorization_generation,
             selected.model,
             selected.effort,
-            candidate_models=tuple(row.model for row in tariffs.candidates),
+            candidate_models=tuple(dict.fromkeys(row.model for row in tariffs.candidates)),
             default_candidate_model=(
                 gateway_registration.default_candidate_model
                 if selected.model == gateway_registration.model
@@ -692,6 +692,7 @@ def reviewed_policy(
     *,
     vertex_evidence: PreparedVertexEvidence | None = None,
     gateway_tariffs: CandidateTariffs | None = None,
+    gateway_input_bound: int | None = None,
 ) -> AdmissionPolicy:
     """Pure quota policy after independent project/execution authorization.
 
@@ -713,7 +714,7 @@ def reviewed_policy(
     elif wire.binding.family == "gateway":
         if gateway_tariffs is None:
             raise projects.ProjectError("No reviewed gateway tariff evidence.")
-        bounds = reviewed_gateway_bounds(wire, gateway_tariffs)
+        bounds = reviewed_gateway_bounds(wire, gateway_tariffs, input_bound=gateway_input_bound)
     else:
         bounds = reviewed_openai_bounds(wire)
     return AdmissionPolicy(
