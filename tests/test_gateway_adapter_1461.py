@@ -1021,6 +1021,64 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
             ("settled", 10, 4, "vendor-a/model", "medium"),
         )
 
+        # A subsequent registered attempt has a distinct claim and preserves
+        # the first settlement. An out-of-set response is not accepted or
+        # eligible for a second physical dispatch of the same attempt.
+        second_request = replace(request, attempt_id=str(uuid4()))
+        second = await self.registration._resolver(self.fixture.browser).route(
+            second_request, require_intent=lambda _binding: None
+        )
+        second_wire = prepare_openai(second.binding, content, LIMITS)
+        unknown_sends = []
+
+        def unknown_handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), FIXTURE_URL)
+            with _transaction() as db:
+                held = db.execute(
+                    "SELECT state,held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                    (second.binding.attempt_id,),
+                ).fetchone()
+            self.assertEqual(held[0], "intent")
+            self.assertGreater(held[1], 0)
+            unknown_sends.append(request)
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text=response_stream("vendor-c/unregistered"),
+            )
+
+        transport = httpx.MockTransport(unknown_handler)
+        with self.assertRaises(ProjectError):
+            await dispatch_openai(
+                second_wire, limits=LIMITS, authority=second.authority, transport=transport
+            )
+
+        def evidence(attempt_id: str) -> tuple[Any, ...]:
+            with _transaction() as db:
+                row = db.execute(
+                    "SELECT state,claim_id,binding_digest,held_units,charged_units,"
+                    "receipt_digest,conflict FROM provider_attempts_v1 WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                self.assertIsNotNone(row)
+                return tuple(row)
+
+        original = evidence(route.binding.attempt_id)
+        unknown = evidence(second.binding.attempt_id)
+        self.assertEqual(original[0], "settled")
+        self.assertEqual(unknown[0], "unknown")
+        self.assertGreater(unknown[3], 0)
+        self.assertIsNone(unknown[4])
+        self.assertEqual(unknown[6], 0)
+        with self.assertRaises(ProjectError):
+            await dispatch_openai(
+                second_wire, limits=LIMITS, authority=second.authority, transport=transport
+            )
+        self.assertEqual(len(unknown_sends), 1)
+        self.assertEqual(evidence(second.binding.attempt_id), unknown)
+        self.assertEqual(evidence(route.binding.attempt_id), original)
+
+
 
 class ProposalFixtureGatewayAdapter(FixtureGatewayAdapter):
     def prepare(
