@@ -619,7 +619,6 @@ class DualPMTSettingsTests(unittest.TestCase):
                     )
                     db.execute("ALTER TABLE provider_preferences DROP COLUMN prefer_pro")
                     db.execute("ALTER TABLE provider_preferences DROP COLUMN mode_id")
-                    db.execute("ALTER TABLE provider_preferences DROP COLUMN prefer_pro")
                     db.execute("DROP TABLE provider_secondary_preferences")
                     db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_requested")
                     db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_last_selected")

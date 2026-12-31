@@ -352,7 +352,9 @@ async def dispatch_saved_role(
             if binding.kind in ("chatgpt", "gateway") or route.native_allowance:
                 payload["stream"] = True
                 payload["input"] = [{"role": "user", "content": payload["input"]}]
-            else:
+            if binding.family == "gateway" or (
+                binding.kind != "chatgpt" and not route.native_allowance
+            ):
                 payload["max_output_tokens"] = limits.output_tokens
             if payload["reasoning"] != openai_reasoning_payload(binding):
                 raise ProjectError("Research reasoning mode binding changed.")

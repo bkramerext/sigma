@@ -243,6 +243,7 @@ async def test_concurrent_strategy_portfolio(path: Path):
     limits = research_sessions.save_limits(str(path), limits)
     state = {"active": 0, "maximum": 0}
     request_contexts = []
+    first_wave = asyncio.Event()
 
     async def handler(request):
         payload = json.loads(request.content)
@@ -251,6 +252,11 @@ async def test_concurrent_strategy_portfolio(path: Path):
         state["active"] += 1
         state["maximum"] = max(state["maximum"], state["active"])
         try:
+            # Require actual overlap rather than depending on CI scheduling speed.
+            if len(request_contexts) <= 3:
+                if state["active"] == 3:
+                    first_wave.set()
+                await asyncio.wait_for(first_wave.wait(), timeout=5)
             await asyncio.sleep(0.04)
             strategy_name = context["strategy"]["title"]
             cycle = context["cycle"]
