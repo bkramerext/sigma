@@ -1040,18 +1040,9 @@ async def dispatch_gateway(
             terminal_reason = raw.get("status") if terminal else None
             candidate_efforts = getattr(authority, "gateway_candidate_efforts", ())
             if binding.candidate_models == (binding.model,):
-                unattested = getattr(authority, "gateway_unattested_effort_models", ())
-                effort_permitted = (
+                effort_permitted = observed_effort == binding.effort and (
                     isinstance(candidate_efforts, tuple)
-                    and (binding.model, binding.effort) in candidate_efforts
-                    and (
-                        observed_effort == binding.effort
-                        or (
-                            observed_effort is None
-                            and isinstance(unattested, tuple)
-                            and binding.model in unattested
-                        )
-                    )
+                    and (observed_model, observed_effort) in candidate_efforts
                 )
             elif binding.candidate_models:
                 effort_permitted = (

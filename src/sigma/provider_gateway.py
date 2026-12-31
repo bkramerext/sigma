@@ -53,7 +53,6 @@ class GatewayProviderRegistration:
     expose_routing_alias: bool = False
     reviewed_input_capacity: int | None = None
     reviewed_input_bound: Callable[[WireAdmission], int] | None = None
-    unattested_effort_models: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -117,16 +116,6 @@ class GatewayProviderRegistration:
             )
         ):
             raise ValueError("Invalid named gateway capability evidence.")
-        if (
-            not isinstance(self.unattested_effort_models, tuple)
-            or len(set(self.unattested_effort_models)) != len(self.unattested_effort_models)
-            or any(
-                model not in named_ids
-                or len({row.tariff for row in self.tariffs.candidates if row.model == model}) != 1
-                for model in self.unattested_effort_models
-            )
-        ):
-            raise ValueError("Unattested effort requires an explicitly reviewed invariant tariff.")
 
     @property
     def candidate_models(self) -> tuple[str, ...]:
@@ -272,10 +261,6 @@ class GatewayAttemptAuthority:
     @property
     def gateway_candidate_efforts(self) -> tuple[tuple[str, str], ...]:
         return self.registration.candidate_efforts
-
-    @property
-    def gateway_unattested_effort_models(self) -> tuple[str, ...]:
-        return self.registration.unattested_effort_models
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         async with self.registration.credential_fence(self.browser) as fresh:

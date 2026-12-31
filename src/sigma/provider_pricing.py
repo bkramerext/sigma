@@ -73,9 +73,7 @@ def reviewed_gateway_bounds(
         or {row.model for row in tariffs.candidates} != set(binding.candidate_models)
         or (
             binding.candidate_models == (binding.model,)
-            and (
-                len(tariffs.candidates) != 1 or tariffs.candidates[0].effort != binding.effort
-            )
+            and (len(tariffs.candidates) != 1 or tariffs.candidates[0].effort != binding.effort)
         )
         or any(
             row.tariff.cache_write_input_rate is None

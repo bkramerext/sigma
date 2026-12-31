@@ -75,6 +75,14 @@ jobs:
           sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
             PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
             "$PWD/.venv/bin/python" tests/test_gateway_domain_conformance_1461.py GatewayDomainConformance.test_signed_in_compiler_pair_and_resume GatewayDomainConformance.test_registered_workspace_chat_and_replay
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" -m unittest discover -s tests -p test_gateway_adapter_1461.py -v
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" -m unittest discover -s tests -p test_gateway_accounting_1461.py -v
           echo "## Signed-in mixed-provider fixture executed" >> "$GITHUB_STEP_SUMMARY"
       - name: Record remaining integration gaps
         if: always()

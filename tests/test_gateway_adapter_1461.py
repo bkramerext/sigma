@@ -345,36 +345,35 @@ class GatewayAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(receipt.state, terminal)
             self.assertEqual(receipt.observed_served_model, model)
 
-    async def test_named_unattested_effort_requires_explicit_invariant_tariff(self):
+    async def test_named_model_rejects_unattested_or_different_reviewed_effort(self):
         binding = replace(
             BINDING,
             candidate_models=("vendor-a/model",),
             default_candidate_model="vendor-a/model",
         )
-        for permitted in ((), ("vendor-a/model",)):
+        for observed in ("high", None):
             authority = self.authority(binding)
-            authority.gateway_unattested_effort_models = permitted
+            authority.gateway_candidate_efforts = (
+                ("vendor-a/model", "medium"),
+                ("vendor-a/model", "high"),
+            )
             response = httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                text=response_stream(binding.model, effort=None),
+                text=response_stream(binding.model, effort=observed),
             )
-            call = dispatch_gateway(
-                FixtureGatewayAdapter(),
-                binding,
-                payload(binding),
-                limits=LIMITS,
-                authority=authority,
-                transport=httpx.MockTransport(lambda _, saved=response: saved),
-            )
-            if permitted:
-                self.assertEqual((await call)["model"], binding.model)
-            else:
-                with self.assertRaises(ProjectError):
-                    await call
+            with self.assertRaises(ProjectError):
+                await dispatch_gateway(
+                    FixtureGatewayAdapter(),
+                    binding,
+                    payload(binding),
+                    limits=LIMITS,
+                    authority=authority,
+                    transport=httpx.MockTransport(lambda _, saved=response: saved),
+                )
             receipt = authority.finish.await_args.args[1]
-            self.assertEqual(receipt.state, "terminal" if permitted else "unknown")
-            self.assertIsNone(receipt.observed_served_effort)
+            self.assertEqual(receipt.state, "unknown")
+            self.assertEqual(receipt.observed_served_effort, observed)
 
     async def test_no_send_before_claim_and_cancel_keeps_unknown(self):
         authority = self.authority()
@@ -1032,8 +1031,6 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
                 ReviewedCapability("vendor-b/model", "Vendor B", (("high", "High"),), True, True),
             ),
         )
-        with self.assertRaises(ValueError):
-            replace(gateway, unattested_effort_models=("vendor-a/model",))
         self.registration = ProviderRegistration(
             Path(self.fixture.view.path).parent,
             gateway_registration=lambda browser: (
