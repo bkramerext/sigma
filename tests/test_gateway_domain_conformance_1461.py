@@ -382,6 +382,7 @@ class GatewayDomainConformance(unittest.IsolatedAsyncioTestCase):
                 def handler(wire, request):
                     stage = json.loads(request.content)["text"]["format"]["name"]
                     return terminal(wire, request, respond(stage))
+
                 return patch.object(fixture.adapter, "handler", side_effect=handler)
 
             def assert_provider_rows(self, rows, fixture, db):
