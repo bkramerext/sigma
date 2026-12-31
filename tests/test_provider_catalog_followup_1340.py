@@ -6,10 +6,12 @@ import json
 import unittest
 from dataclasses import replace
 from decimal import Decimal, localcontext
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
+from sigma.cloud_workspaces import Workspace
 from sigma.gemini_connection import GeminiAccess, GeminiService, OAuthConfig
 from sigma.inference_adapter import InferenceBinding, ProviderRateLimitError, WireAdmission
 from sigma.personal_vault import Vault
@@ -17,14 +19,54 @@ from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import (
     _VERTEX_REVISION,
+    DiscoveredConnection,
     _vertex_catalog_rows,
+    discover_catalog,
     reviewed_vertex_capability,
 )
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_pricing import reviewed_vertex_bounds
-from sigma.provider_routing import CatalogScope, model_availability
+from sigma.provider_routing import CatalogScope, ConnectionOption, model_availability
 
 
 class CatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_catalog_family_dispatch_retains_shared_authority_fence(self):
+        browser = BrowserAuthority("owner", "epoch", "proof")
+        workspace = Workspace("w", "subject-hash", Path("/unused"), verified_subject="owner")
+        openai = DiscoveredConnection(
+            ConnectionOption("owner", "openai-id", "chatgpt", "available", True),
+            CatalogScope("owner", "openai-id", "openai", "principal", None, None, "g", "v"),
+        )
+        vertex = DiscoveredConnection(
+            ConnectionOption("owner", "vertex-id", "gemini", "available", True),
+            CatalogScope(
+                "owner", "vertex-id", "vertex", "google-principal", "billed", "global", "g", "v"
+            ),
+        )
+        cache = CatalogCache()
+        openai_driver = AsyncMock(return_value=())
+        vertex_driver = AsyncMock(return_value=())
+        with (
+            patch(
+                "sigma.provider_inventory.cloud_auth.verified_provider_session_generation",
+                return_value="epoch",
+            ),
+            patch("sigma.provider_inventory.cloud_workspaces.current", return_value=workspace),
+            patch.dict(
+                "sigma.provider_inventory._CATALOG_DRIVERS",
+                {"openai": openai_driver, "vertex": vertex_driver},
+                clear=True,
+            ),
+        ):
+            self.assertEqual(await discover_catalog(browser, openai, cache), ())
+            self.assertEqual(await discover_catalog(browser, vertex, cache), ())
+            with self.assertRaisesRegex(ValueError, "scope unavailable"):
+                await discover_catalog(replace(browser, owner="foreign"), vertex, cache)
+            with self.assertRaisesRegex(ValueError, "session changed"):
+                await discover_catalog(replace(browser, generation="changed"), vertex, cache)
+        openai_driver.assert_awaited_once_with(browser, openai, cache, workspace)
+        vertex_driver.assert_awaited_once_with(browser, vertex, cache, workspace)
+
     async def test_cancel_suppression_cannot_escape_capacity(self):
         cache = CatalogCache(max_inflight=1)
         scope = CatalogScope("o", "c", "openai", "p", None, None, "g", "v")

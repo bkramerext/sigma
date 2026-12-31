@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type Ref } from 'react';
-import { createPortal } from 'react-dom';
 import { modelDisplayLabel, modelDisplayName } from './model-display';
 import './global-model-pill.css';
 
@@ -93,12 +92,9 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [pending, setPending] = useState<ModelChoice | null>(null);
-  const [popup, setPopup] = useState({ left: 8, top: 8 });
   const [modelCycleRevision, setModelCycleRevision] = useState(0);
   const [thinkingCycleRevision, setThinkingCycleRevision] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
-  const confirm = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!enabled) { setReady(true); return; }
     let alive = true;
@@ -120,38 +116,12 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
     window.addEventListener('sigma-model-provider-confirmed', refresh);
     return () => { alive = false; window.removeEventListener('sigma-global-settings-saved', refresh); window.removeEventListener('sigma-model-provider-confirmed', refresh); };
   }, [enabled]);
-  useEffect(() => {
-    if (!pending) return;
-    const position = () => {
-      const bounds = trigger.current?.getBoundingClientRect();
-      if (!bounds) return;
-      const width = Math.min(320, window.innerWidth - 16);
-      const height = 150;
-      setPopup({
-        left: Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8)),
-        top: bounds.bottom + height + 8 < window.innerHeight ? bounds.bottom + 8 : Math.max(8, bounds.top - height - 8),
-      });
-    };
-    position();
-    confirm.current?.focus();
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); setPending(null); trigger.current?.focus(); }
-    };
-    window.addEventListener('resize', position);
-    window.addEventListener('scroll', position, true);
-    document.addEventListener('keydown', keydown, true);
-    return () => {
-      window.removeEventListener('resize', position);
-      window.removeEventListener('scroll', position, true);
-      document.removeEventListener('keydown', keydown, true);
-    };
-  }, [pending]);
   const effective = settings;
   const selected = models.find(m => m.id === effective?.ai_model);
   const choices = models.filter(m => m.availability !== 'unavailable' && m.efforts?.length)
     .sort((a, b) => costTier(a.relative_cost) - costTier(b.relative_cost) || a.label.localeCompare(b.label));
   const selectedIndex = choices.findIndex(m => m.id === effective?.ai_model);
-  const next = choices.length > 1 ? choices[(selectedIndex - 1 + choices.length) % choices.length]
+  const next = choices.length > 1 ? choices[(selectedIndex + 1) % choices.length]
     : choices.length === 1 && selectedIndex < 0 ? choices[0] : undefined;
   const nextEffort = next && effective ? suitableEffort(next, effective.reasoning_effort) : null;
   const supportedEfforts = selected?.efforts.filter(effort => effortOrder.includes(effort))
@@ -199,27 +169,17 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
   }
   function cycle() {
     if (!next || !effective || !nextEffort) return;
-    if (selected && costTier(next.relative_cost) > costTier(selected.relative_cost)) setPending(next);
-    else void save(next, undefined, 'model');
+    void save(next, undefined, 'model');
   }
   function cycleThinking() {
     if (!selected || !nextThinking || !effective) return;
     void save(selected, nextThinking, 'thinking');
   }
-  const dismiss = () => { setPending(null); trigger.current?.focus(); };
   return <span className="global-model-pill-position" style={{visibility: ready ? 'visible' : 'hidden'}}>
     <ModelThinkingPillButton buttonRef={trigger} label={label} thinkingLabel={thinkingLabel}
-      tooltip={tooltip} disabled={!enabled || !ready || busy || !!pending || !settings || (!next && !nextThinking)}
+      tooltip={tooltip} disabled={!enabled || !ready || busy || !settings || (!next && !nextThinking)}
       modelCycleRevision={modelCycleRevision} thinkingCycleRevision={thinkingCycleRevision}
       onCycleModel={cycle} onCycleThinking={cycleThinking}/>
     {settings && error && <span className="global-model-error" role="alert">{error}</span>}
-    {pending && createPortal(<div className="project-model-confirm-popover global-model-confirm-popover"
-      role="group" aria-label={'Confirm switch to ' + modelName(pending, pending.id)} style={popup}>
-      <p>Switch to {modelName(pending, pending.id)} at the higher API cost tier ({pending.relative_cost} vs. {selected?.relative_cost ?? 'unknown'})?</p>
-      <div className="project-model-confirm-actions">
-        <button ref={confirm} type="button" onClick={() => { const choice = pending; dismiss(); void save(choice, undefined, 'model'); }}>Confirm</button>
-        <button type="button" onClick={dismiss}>Cancel</button>
-      </div>
-    </div>, document.body)}
   </span>;
 }

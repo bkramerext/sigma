@@ -13,6 +13,7 @@ from sigma import session_supervisor
 from sigma.context_optimization import OptimizationConfig
 from sigma.context_optimization.admitted import AdmittedInput, valid_proof
 from sigma.projects import ProjectError
+from sigma.provider_vertex_json import VertexDomainJSON
 
 VERSION = 1
 FIELD = "admitted_context_evidence"
@@ -58,12 +59,8 @@ def observe_wire(
             "instructions"
         ) == instructions
     elif family == "vertex":
-        contents = payload.get("contents")
-        system = payload.get("systemInstruction")
-        matches = (
-            contents == [{"role": "user", "parts": [{"text": text}]}]
-            and isinstance(system, dict)
-            and system.get("parts") == [{"text": instructions}]
+        matches = VertexDomainJSON(semantic["text"]["format"]["schema"]).matches_wire(
+            payload, text, instructions
         )
     else:
         matches = False

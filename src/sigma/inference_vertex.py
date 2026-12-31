@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from copy import deepcopy
@@ -49,8 +50,10 @@ from sigma.inference_adapter import (
 )
 from sigma.projects import ProjectError
 from sigma.provider_accounting import settlement_cache_tokens
+from sigma.provider_vertex_json import VertexDomainJSON, rejection_category
 
 T = TypeVar("T", bound=BaseModel)
+_LOG = logging.getLogger("sigma.lifecycle.vertex")
 
 
 def _unique_response_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -170,7 +173,9 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         claim_id: str,
         structured: bool,
         system_instruction: str | None,
+        raw_contract: VertexDomainJSON | None = None,
     ) -> None:
+        self.raw_contract = raw_contract
         self.binding = binding
         self.lease = lease
         self.authority = authority
@@ -223,6 +228,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         levels = [thinking[k] for k in ("thinkingLevel", "thinking_level") if k in thinking]
         wire_schema = config.get("responseJsonSchema") or config.get("responseSchema")
         mime = config.get("responseMimeType")
+        sdk_structured = self.structured and self.raw_contract is None
         system = body.get("systemInstruction")
         if self.system_instruction is not None:
             if not isinstance(system, dict) or system.get("parts") != [
@@ -235,21 +241,39 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             levels != [self.capability.thinking_level]
             or {"thinkingBudget", "thinking_budget"} & thinking.keys()
             or config.get("maxOutputTokens") != self.limits.output_tokens
-            or (self.structured and (mime != "application/json" or not wire_schema))
-            or (not self.structured and (mime not in (None, "text/plain") or wire_schema))
+            or (sdk_structured and (mime != "application/json" or not wire_schema))
+            or (
+                not sdk_structured
+                and (
+                    mime not in (None, "text/plain")
+                    or {"responseJsonSchema", "responseSchema"} & config.keys()
+                )
+            )
             or body.get("tools")
         ):
             raise ProjectError("Vertex SDK wire policy changed.")
-        # Normalize only the known nested SDK spelling to documented REST JSON.
-        # The transformed bytes, not the original SDK bytes, are admitted/sent.
-        if "thinking_level" in thinking:
+        # Ordinary reviewed Gemini generation uses the documented stable v1
+        # endpoint, even when the SDK defaults to the beta API. Validate the
+        # original endpoint above before normalizing only the version segment.
+        # Keep the exact project, location, model, method and query unchanged.
+        stable_url = request.url.copy_with(path="/v1" + suffix)
+        normalized = "thinking_level" in thinking
+        if normalized:
             thinking["thinkingLevel"] = thinking.pop("thinking_level")
+        if self.raw_contract is not None:
+            # The SDK serialized a text request, without processing the
+            # domain schema. Request JSON MIME on the actual admitted wire;
+            # the full contract is in the verified system instruction.
+            self.raw_contract.normalize_config(config)
+            normalized = True
+        if normalized:
             wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        if normalized or request.url != stable_url:
             headers = dict(request.headers)
             headers.pop("content-length", None)
             request = httpx2.Request(
                 request.method,
-                request.url,
+                stable_url,
                 headers=headers,
                 content=wire,
                 extensions=request.extensions,
@@ -519,14 +543,15 @@ async def dispatch_vertex_raw(
     system_instruction: str | None = None,
     on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> str:
-    """Native structured wire; caller must normalize and validate before acceptance."""
+    """Domain-validated JSON wire; caller must validate the full schema before acceptance."""
     if not isinstance(json_schema, dict) or not json_schema or not schema_name.strip():
         raise ProjectError("Invalid native structured output schema.")
     return await _dispatch_vertex_text(
         binding,
         capability=capability,
         messages=messages,
-        output_object=OutputObjectDefinition(json_schema=deepcopy(json_schema), name=schema_name),
+        output_object=None,
+        raw_contract=VertexDomainJSON(deepcopy(json_schema)),
         limits=limits,
         authority=authority,
         stream=stream,
@@ -550,9 +575,11 @@ async def _dispatch_vertex_text(
     transport: httpx2.AsyncBaseTransport | None,
     system_instruction: str | None,
     on_observation: Callable[[InferenceObservation], None] | None,
+    raw_contract: VertexDomainJSON | None = None,
 ) -> str:
     """One physical Vertex attempt, settling independent wire usage before validation."""
-    thinking = capability.validate(binding, stream, structured=output_object is not None)
+    structured = output_object is not None or raw_contract is not None
+    thinking = capability.validate(binding, stream, structured=structured)
     if system_instruction is not None and not system_instruction.strip():
         raise ProjectError("Empty Vertex system instruction.")
     # Support the previously published messages contract as well as the
@@ -578,6 +605,8 @@ async def _dispatch_vertex_text(
                 request_messages.append(message)
     else:
         request_messages = list(messages)
+    if raw_contract is not None:
+        system_instruction = raw_contract.instructions(system_instruction)
     if system_instruction is not None:
         request_messages.insert(0, ModelRequest(parts=[SystemPromptPart(system_instruction)]))
     deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
@@ -598,8 +627,9 @@ async def _dispatch_vertex_text(
         token,
         inner,
         claim_id,
-        output_object is not None,
+        structured,
         system_instruction,
+        raw_contract,
     )
     response: ModelResponse
     try:
@@ -658,7 +688,27 @@ async def _dispatch_vertex_text(
                     model_request_parameters=parameters,
                     instrument=False,
                 )
-    except Exception:
+    except Exception as exc:
+        # The research session deliberately does not expose raw provider
+        # messages. Record safe transport facts for automatic diagnosis.
+        _LOG.warning(
+            "vertex dispatch failed: model=%s effort=%s stream=%s structured=%s schema_mode=%s "
+            "admission_started=%s admitted=%s http_status=%s exception_class=%s rejection_category=%s",
+            capability.model,
+            capability.effort,
+            stream,
+            structured,
+            "domain_json"
+            if raw_contract is not None
+            else "native"
+            if output_object is not None
+            else "text",
+            capture.admission_started,
+            capture.admitted,
+            capture.status,
+            type(exc).__name__,
+            rejection_category(capture.body, capture.status),
+        )
         # Only a response captured after the durable claim establishes 429.
         # CancelledError is not caught; settlement runs in the finally below.
         if capture.admitted and capture.status == 429:
@@ -694,6 +744,21 @@ async def _dispatch_vertex_text(
         or response.state != "complete"
         or response.finish_reason != "stop"
     ):
+        _LOG.warning(
+            "vertex response not accepted: model=%s effort=%s stream=%s structured=%s "
+            "http_status=%s receipt_terminal=%s stop=%s model_matches=%s sdk_complete=%s "
+            "sdk_stop=%s",
+            capability.model,
+            capability.effort,
+            stream,
+            structured,
+            receipt.http_status,
+            receipt.state == "terminal",
+            reason == "STOP",
+            actual_model in capability.response_models,
+            response.state == "complete",
+            response.finish_reason == "stop",
+        )
         raise ProjectError("Vertex response did not complete for the selected model.")
     text = _text(response)
     if not text.strip():

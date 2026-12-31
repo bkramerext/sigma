@@ -48,7 +48,7 @@ class SavedPreference:
     model_id: str | None
     thinking_id: str | None
     mode_id: ReasoningMode = "standard"
-    # Retain version-8 saved Pro intent even on branches without its UI.
+    # None retains legacy exact-Mode intent; bool is the new opportunistic preference.
     prefer_pro: bool | None = None
 
 
@@ -666,8 +666,8 @@ class ProviderSettings:
                 except ValueError:
                     error = "preference_unavailable"
                 current_pref = self._preference(db, owner, connection_id, slot)
-                # Saved exact-Pro and optional-Pro choices are independently
-                # versioned; older clients cannot silently erase either.
+                # Old exact-Pro selections remain strict until an explicit,
+                # revision-fenced opt-in/out of the new preference policy.
                 if current_pref.mode_id == "pro" and (
                     (mode_id is None and prefer_pro is None) or expected_selection_revision is None
                 ):
@@ -677,6 +677,7 @@ class ProviderSettings:
                     or expected_selection_revision is None
                 ):
                     error = "preference_unavailable"
+                # A legacy client must not overwrite a new checked policy.
                 if current_pref.prefer_pro is True and prefer_pro is None:
                     error = "preference_unavailable"
                 if chosen_mode == "pro" and (

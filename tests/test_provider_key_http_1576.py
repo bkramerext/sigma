@@ -203,7 +203,9 @@ class RegisteredKeyHttpTests(unittest.IsolatedAsyncioTestCase):
         malformed = await self.client.put(_KEY_PATH, json={**body, "unexpected": _KEY})
         self.assertEqual(malformed.status_code, 422)
         self.assertNotIn(_KEY, malformed.text)
-        self.assertEqual(await self.key_status(), {"configured": False, "revision": "0"})
+        self.assertEqual(
+            await self.key_status(), {"configured": False, "revision": "0", "key_length": 0}
+        )
         other = cloud_auth.resolve_session(self.other_raw)
         assert other is not None
         with (
@@ -222,6 +224,9 @@ class RegisteredKeyHttpTests(unittest.IsolatedAsyncioTestCase):
         enrolled = await self.configure(_KEY, before["revision"], "0")
         self.assertEqual(enrolled.status_code, 200, enrolled.text)
         first = enrolled.json()["revision"]
+        self.assertEqual(enrolled.json()["key_length"], len(_KEY))
+        self.assertEqual(await self.key_status(), enrolled.json())
+        self.assertNotIn(_KEY, enrolled.text)
         self.assertEqual((await self.inventory())["effective_connection_id"], self.sponsor_id)
         self.assertEqual((await self.configure(None, "0", first)).status_code, 409)
         self.assertEqual((await self.configure(None, before["revision"], "0")).status_code, 409)
@@ -301,4 +306,6 @@ class RegisteredKeyHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.status_code, 409)
             self.assertEqual((await self.client.get(_KEY_PATH)).status_code, 403)
             self.assertFalse((await self.inventory()).get("api_key_configuration_available", False))
-        self.assertEqual(await self.key_status(), {"configured": False, "revision": "0"})
+        self.assertEqual(
+            await self.key_status(), {"configured": False, "revision": "0", "key_length": 0}
+        )

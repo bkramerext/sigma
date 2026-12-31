@@ -18,8 +18,22 @@ test('width reserves every eligible model and Thinking, plus Pro if applicable',
   assert.ok(options.includes('Astra $$$ · Extra High'));
   assert.equal(pillWidthCandidates([model], false).length, 2);
 });
-test('unadorned model names retain their identity', () => {
-  assert.equal(shortModelPillLine({...model, label:'Gemini 4 Neon', relative_cost:'$'}, 'High'), 'Gemini 4 Neon $ · High');
+test('Gemini pill labels omit the provider prefix but preserve model-name order', () => {
+  for (const [label, cost, expected] of [
+    ['Gemini 4 Hydrogen', undefined, '4 Hydrogen · Medium'],
+    ['Gemini 4 Neon', '$', '4 Neon $ · Medium'],
+    ['Gemini 3.5 Flash Lite', undefined, '3.5 Flash Lite · Medium'],
+    ['Gemini 4', undefined, '4 · Medium'],
+    ['Gemini Experimental', undefined, 'Experimental · Medium'],
+    ['Gemini', undefined, 'Gemini · Medium'],
+    ['Other 4 Model', undefined, 'Other 4 Model · Medium'],
+  ]) {
+    const entry = {...model, label, relative_cost:cost};
+    assert.equal(shortModelPillLine(entry, 'Medium'), expected);
+    assert.ok(pillWidthCandidates([entry], false).includes(expected));
+    assert.equal(modelDisplayLabel(entry), cost ? label + ' · ' + cost : label);
+    assert.equal(compactModelName(entry), label);
+  }
 });
 
 test('dropdown labels preserve existing parenthesized and trailing cost tiers exactly once', () => {

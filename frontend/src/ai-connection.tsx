@@ -633,7 +633,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   // Connection pill text reflects only stable connection modes. Never turn the
   // pill into a startup, verification, or disconnect progress indicator.
   const visibleLabel = testConnected ? 'Connected to ChatGPT'
-    : sponsoredPill ? 'ChatGPT Sponsored'
+    : sponsoredPill ? providerLabels.chatgpt_sponsored
     : connected ? 'Connected to ChatGPT' : 'Connect to ChatGPT';
   const connectionTooltip = containerBrowserLab
     ? 'Click to attempt your Personal ChatGPT connection using a private container browser.'
@@ -669,7 +669,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   const sponsorProvisioningGuidance = cloudFunding?.provider?.provider === 'api_key'
     ? 'Hosted inference is currently routed to Sponsored OpenAI API key billing. SIGMA does not fall back between providers. To use the designated ChatGPT sponsor, set SIGMA_CLOUD_INFERENCE_PROVIDER=chatgpt and provision the sponsor registration using the supported local sign-in and protected VM import flow.'
     : 'Hosted ChatGPT sponsor credentials are not connected. The production HTTPS callback is not a supported ChatGPT sign-in flow. Complete sign-in locally with the designated account, then securely import its protected registration on the VM; SIGMA validates the account and scopes and keeps the VM host ID.';
-  const sponsoredAccessibleLabel = `ChatGPT Sponsored${forcedSponsored ? '; sponsored mode required' : ''}${connected && sponsoredSelected ? adminSponsored ? '; sponsor connected' : '; connected' : ''}`;
+  const sponsoredAccessibleLabel = `${providerLabels.chatgpt_sponsored}${forcedSponsored ? '; sponsored mode required' : ''}${connected && sponsoredSelected ? adminSponsored ? '; sponsor connected' : '; connected' : ''}`;
   const allowanceText = !sponsoredPresentation
     ? 'Personal'
     : adminSponsored
@@ -1038,7 +1038,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   const providerAllowanceText = cloudFunding?.sponsorshipUnlimited ? 'Unlimited' : typeof cloudFunding?.budget?.remaining_usd === 'number' ? 'Allocation: ' + cloudFunding.budget.remaining_usd.toFixed(2) : cloudFunding?.budget?.remaining_usd === null ? 'Unlimited' : 'Allowance unavailable';
   const providerPillContent = <>
     <span className={`connection-dot connection-${actual && !providerUI?.stale ? 'connected' : 'disconnected'}${actual && !providerUI?.stale && dotActive ? ' connection-active' : ''}`} aria-hidden="true"/>
-    {isSponsor && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">ChatGPT Sponsored</span><span className="sponsored-allowance-trigger"><span className="sponsored-allowance-inline">{providerAllowanceText}</span><span className="sponsored-allowance-tooltip" role="tooltip">{sponsorDetails}</span></span></span>
+    {isSponsor && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">{providerLabels.chatgpt_sponsored}</span><span className="sponsored-allowance-trigger"><span className="sponsored-allowance-inline">{providerAllowanceText}</span><span className="sponsored-allowance-tooltip" role="tooltip">{sponsorDetails}</span></span></span>
       : isGemini && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">Gemini</span><span className="provider-project-label">{actual?.project_id ?? 'Cloud project'}</span></span>
       : <span role="status">{providerPillText}{!inventory?.explicit_selection && displayConnection && !actual && inventory?.mode !== 'browse' && !providerUI?.stale ? ' · Unavailable' : ''}</span>}
   </>;

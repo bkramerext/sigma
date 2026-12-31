@@ -238,6 +238,99 @@ def test_readable_markdown_pairs_provider_traffic_and_keeps_canonical_json(tmp_p
     assert max(map(len, exported.splitlines())) < 1000
 
 
+def test_saved_gemini_token_evidence_handles_incomplete_and_unknown_attempts() -> None:
+    session = {
+        "number": 8,
+        "output_token_limit": 4000,
+        "steps": [
+            {
+                "role": "investigator",
+                "cycle": 1,
+                "status": "completed",
+                "inference_observation": {
+                    "provider": "vertex",
+                    "model": "gemini-4-neon",
+                    "receipt_state": "terminal",
+                    "terminal_reason": "STOP",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "output_tokens": 3500,
+                        "reasoning_output_tokens": 3100,
+                        "invalid": False,
+                    },
+                },
+            },
+            {
+                "role": "skeptic",
+                "cycle": 1,
+                "status": "incomplete",
+                "inference_observation": {
+                    "provider": "vertex",
+                    "model": "gemini-4-neon",
+                    "receipt_state": "terminal",
+                    "terminal_reason": "MAX_TOKENS",
+                    "usage": {
+                        "input_tokens": 1900,
+                        "output_tokens": 4000,
+                        "reasoning_output_tokens": 3950,
+                        "invalid": False,
+                    },
+                },
+            },
+            {
+                "role": "skeptic",
+                "cycle": 2,
+                "status": "interrupted",
+                "inference_observation": {
+                    "provider": "vertex",
+                    "model": "gemini-4-neon",
+                    "receipt_state": "unknown",
+                    "terminal_reason": None,
+                    "usage": {"input_tokens": None, "output_tokens": None, "invalid": True},
+                },
+            },
+            {
+                "role": "skeptic",
+                "cycle": 3,
+                "status": "failed",
+                "inference_observation": {
+                    "provider": "vertex",
+                    "model": "gemini-4-neon\nSECRET",
+                    "receipt_state": "terminal",
+                    "terminal_reason": "POTENTIALLY_PRIVATE",
+                    "usage": {},
+                },
+            },
+            {
+                "role": "skeptic",
+                "cycle": 4,
+                "inference_observation": {"provider": "openai", "usage": {}},
+            },
+        ],
+    }
+    exported = session_log.markdown_export([], session, "Research")
+    assert "## Gemini token evidence (saved attempts)" in exported
+    assert "Session output-token setting at export: 4,000" in exported
+    assert "historical per-attempt wire cap is not established" in exported
+    assert (
+        "| 1 / investigator | gemini-4-neon | completed | terminal / STOP | 1,000 | 3,500 | 3,100 | 400 | unverified |"
+        in exported
+    )
+    assert (
+        "| 1 / skeptic | gemini-4-neon | incomplete | terminal / MAX_TOKENS | 1,900 | 4,000 | 3,950 | 50 | unverified |"
+        in exported
+    )
+    assert (
+        "| 2 / skeptic | gemini-4-neon | interrupted | unknown / other/unknown | unknown | unknown | unknown | unknown | invalid |"
+        in exported
+    )
+    assert "SECRET" not in exported
+    assert "POTENTIALLY_PRIVATE" not in exported
+    assert "## Gemini token evidence" not in session_log.markdown_export(
+        [], {"number": 1}, "No Gemini"
+    )
+
+
 def test_legacy_and_markdown_frames_can_be_read_from_the_same_append_only_file(tmp_path: Path):
     target = tmp_path / "mixed.md"
     target.write_text("# Existing log\n", encoding="utf-8")

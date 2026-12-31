@@ -383,6 +383,78 @@ class RouterTests(unittest.TestCase):
 
 
 class SelectionReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preferred_pro_fences_effective_mode_without_overwriting_saved_intent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProviderSettings(Path(directory) / "settings.sqlite", explicit_only=True)
+            session = VerifiedSession("owner", "generation")
+            option = ConnectionOption("owner", "sponsor", "chatgpt_sponsored", "available", True)
+            scope = CatalogScope("owner", "sponsor", "openai", "payer", None, None, "g", "reviewed")
+            capability = ReviewedCapability("gpt-6.1-sol", "Sol", (("high", "High"),), True, True)
+            evidence = ModelEvidence(scope, capability.model_id, True, True, "available")
+            store.initialize(session.owner)
+            store.mutate(
+                session.owner,
+                session.generation,
+                str(uuid4()),
+                action="select",
+                expected_revision="1",
+                connection_id="sponsor",
+                verified_connections={"sponsor": "chatgpt_sponsored"},
+            )
+            transport: SelectedTransportMode = "chatgpt"
+
+            def save(preferred: bool):
+                return store.mutate(
+                    session.owner,
+                    session.generation,
+                    str(uuid4()),
+                    action="preference",
+                    expected_revision=store.preference(session.owner, "sponsor").revision,
+                    expected_selection_revision=store.selection(session.owner).revision,
+                    connection_id="sponsor",
+                    verified_connections={"sponsor": "chatgpt_sponsored"},
+                    model_id=capability.model_id,
+                    thinking_id="high",
+                    current_scope=scope,
+                    capability=capability,
+                    evidence=evidence,
+                    prefer_pro=preferred,
+                    transport_mode=transport,
+                )
+
+            @asynccontextmanager
+            async def fence(verified, connection_id):
+                yield ProviderSnapshot(
+                    verified.owner,
+                    verified.generation,
+                    (option,),
+                    True,
+                    False,
+                    None,
+                    scope if connection_id else None,
+                    ((capability, evidence),) if connection_id else (),
+                    transport if connection_id else None,
+                    catalog_current=lambda: True,
+                    connection_scopes=(scope,),
+                )
+
+            self.assertEqual(save(True)["status"], "applied")
+            native = await read_selection(store, fence, session)
+            self.assertEqual(native.reasoning_mode, "standard")
+            with native.dispatch_fence(store, session.owner):
+                pass
+            transport = "api_key"
+            supported = await read_selection(store, fence, session)
+            self.assertEqual(supported.reasoning_mode, "pro")
+            self.assertTrue(store.preference(session.owner, "sponsor").prefer_pro)
+            with supported.dispatch_fence(store, session.owner):
+                pass
+            self.assertEqual(save(False)["status"], "applied")
+            with self.assertRaises(ValueError), supported.dispatch_fence(store, session.owner):
+                self.fail("Stale Pro attempt was accepted.")
+            standard = await read_selection(store, fence, session)
+            self.assertEqual(standard.reasoning_mode, "standard")
+
     async def test_rejects_new_selection_revision_even_for_same_connection(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ProviderSettings(Path(directory) / "settings.sqlite")

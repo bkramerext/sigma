@@ -617,6 +617,7 @@ class DualPMTSettingsTests(unittest.TestCase):
                         "INSERT INTO provider_preferences (owner,connection_id,revision,model_id,thinking_id) "
                         "VALUES ('owner','existing',7,'model','high')"
                     )
+                    db.execute("ALTER TABLE provider_preferences DROP COLUMN prefer_pro")
                     db.execute("ALTER TABLE provider_preferences DROP COLUMN mode_id")
                     db.execute("ALTER TABLE provider_preferences DROP COLUMN prefer_pro")
                     db.execute("DROP TABLE provider_secondary_preferences")
