@@ -946,7 +946,7 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         from decimal import Decimal
         from pathlib import Path
 
-        from sigma.cloud_research import _transaction
+        from sigma.cloud_research import CloudResearchUnavailable, _transaction
         from sigma.provider_accounting import CandidateTariff, CandidateTariffs, Tariff
         from sigma.provider_gateway import GatewayProviderRegistration
         from sigma.provider_registration import ProviderRegistration
@@ -1210,8 +1210,11 @@ class RegisteredGatewayCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unknown[0], "unknown")
         self.assertGreater(unknown[3], 0)
         self.assertIsNone(unknown[4])
-        self.assertEqual(unknown[6], 0)
-        with self.assertRaises(ProjectError):
+        # An out-of-set served model is contradictory ledger evidence. An
+        # in-set model with unapproved effort remains unknown but is not an
+        # identity contradiction. Neither permits a second physical send.
+        self.assertEqual(unknown[6], int((model, effort) != ("vendor-a/model", "high")))
+        with self.assertRaisesRegex(CloudResearchUnavailable, "already claimed"):
             await dispatch_openai(
                 second_wire, limits=LIMITS, authority=second.authority, transport=transport
             )
