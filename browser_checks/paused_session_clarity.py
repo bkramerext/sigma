@@ -36,6 +36,10 @@ with sync_playwright() as playwright:
 
     page = new_page()
     page.goto(ui + "/")
+    welcome = page.locator("#invitation-welcome-dialog")
+    if welcome.count() and welcome.is_visible():
+        welcome.get_by_role("button", name="Let's get started", exact=True).click()
+        expect(welcome).to_be_hidden()
     created = page.evaluate(
         "async () => { const response=await fetch('/api/projects/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'Paused check '+crypto.randomUUID(),problem:'Inspect a bounded local research question.',investigation_type:'mathematical',difficulty:'easy'})}); return {status:response.status,body:await response.json()}; }"
     )
@@ -47,9 +51,19 @@ with sync_playwright() as playwright:
         path,
     )
     assert strategy["status"] == 201, strategy
-    page.goto(ui + "/project?path=" + quote(path, safe=""))
-    page.get_by_role("button", name="Start a new research session", exact=True).click()
-    page.get_by_role("button", name="Start new session #1", exact=True).click()
+    url = ui + "/project?path=" + quote(path, safe="")
+    page.goto(url)
+    page.wait_for_function(
+        """async path => {
+            const response = await fetch('/api/__fixture/browser-presence?' + new URLSearchParams({path}));
+            return response.ok && (await response.json()).connected;
+        }""",
+        arg=path,
+        timeout=20000,
+    )
+    heading = page.locator(".sessions-pane-heading")
+    heading.get_by_role("button", name="New session", exact=True).click()
+    heading.get_by_role("button", name="Start Session", exact=True).click()
     row = page.locator("li[data-session-id]").first
     expect(row.locator(".session-status")).to_have_text("running", timeout=15000)
     session_id = row.get_attribute("data-session-id")
@@ -58,7 +72,6 @@ with sync_playwright() as playwright:
         {"id": session_id, "path": path},
     )
     assert stopped["status"] == 200 and stopped["body"]["status"] == "stopped", stopped
-    url = page.url
     page.close()
     page = new_page()
     page.goto(url)
@@ -68,7 +81,7 @@ with sync_playwright() as playwright:
     expect(guidance).to_contain_text("Stopped by user")
     expect(guidance).to_contain_text("Resume when you are ready")
     expect(guidance).to_contain_text(
-        "The session is stopped and has not saved a complete Investigator/Skeptic finding. No answer to the project question is established yet."
+        "The session is stopped and has not completed an Investigator/Skeptic finding. No answer to the project question is established yet."
     )
     assert project_id == created["body"]["project"]["id"]
 
@@ -122,7 +135,7 @@ with sync_playwright() as playwright:
     expect(row.locator(".session-status")).to_have_text("stopped", timeout=15000)
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    row.get_by_role("button", name="Resume", exact=True).click()
+    row.get_by_role("button", name="Resume Session 1", exact=True).click()
     expect(row.locator(".session-status")).to_contain_text("running", timeout=15000)
     context.close()
     browser.close()
