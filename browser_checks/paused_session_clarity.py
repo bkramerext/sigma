@@ -47,7 +47,7 @@ with sync_playwright() as playwright:
     path = created["body"]["path"]
     project_id = created["body"]["project"]["id"]
     strategy = page.evaluate(
-        "async path => { const response=await fetch('/api/projects/strategies',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,title:'Stop clarity fixture',approach:'Inspect the saved objective and report one bounded observation.'})}); return {status:response.status,body:await response.json()}; }",
+        "async path => { const response=await fetch('/api/projects/strategies',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,title:'Pause and stop fixture strategy',approach:'Inspect the saved objective and report one bounded observation.'})}); return {status:response.status,body:await response.json()}; }",
         path,
     )
     assert strategy["status"] == 201, strategy
@@ -80,9 +80,21 @@ with sync_playwright() as playwright:
     guidance = row.get_by_role("note", name="Why session 1 stopped and what to do next")
     expect(guidance).to_contain_text("Stopped by user")
     expect(guidance).to_contain_text("Resume when you are ready")
-    expect(guidance).to_contain_text(
-        "The session is stopped and has not completed an Investigator/Skeptic finding. No answer to the project question is established yet."
+    # The fixture deliberately delays each research role. On a heavily loaded
+    # runner, however, Stop may arrive after a complete finding is persisted.
+    # In either case the notice must agree with the actual durable stop receipt.
+    complete_finding = any(
+        artifact["investigator_output"] and artifact["skeptic_output"]
+        for artifact in stopped["body"]["artifacts"]
     )
+    incomplete_notice = (
+        "The session is stopped and has not completed an Investigator/Skeptic finding. "
+        "No answer to the project question is established yet."
+    )
+    if complete_finding:
+        expect(guidance).not_to_contain_text(incomplete_notice)
+    else:
+        expect(guidance).to_contain_text(incomplete_notice)
     assert project_id == created["body"]["project"]["id"]
 
     # On the real Session page, Download is directly after Play and uses
