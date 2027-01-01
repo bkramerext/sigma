@@ -34,7 +34,7 @@ MIB = 1024 * 1024
 EXPECTED = {
     1: (
         ("collaboration_local_accounts.py",),
-        ("save_as_contract.py",),
+        ("save_as_contract.py", "paused_session_clarity.py"),
     ),
     2: (
         ("persistent_source_quality.py",),
@@ -110,8 +110,8 @@ def inventory(workflow: str) -> list[Fixture]:
     }
     if actual != EXPECTED or len(fixtures) != 16:
         raise ValueError("Browser inventory changed: reconcile all fixture groups/scripts first")
-    if len({script for item in fixtures for script in item.scripts}) != 30:
-        raise ValueError("Browser script inventory is not exactly 30 unique scripts")
+    if len({script for item in fixtures for script in item.scripts}) != 31:
+        raise ValueError("Browser script inventory is not exactly 31 unique scripts")
     return fixtures
 
 

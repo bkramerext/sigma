@@ -1955,9 +1955,7 @@ async def _admitted_role_with_capacity(
                                 reason = "Vertex returned MAX_TOKENS. " + reason
                             action = "Paused · clipped response"
                         else:
-                            reason = (
-                                "The provider did not return a usable response. Saved findings are intact."
-                            )
+                            reason = "The provider did not return a usable response. Saved findings are intact."
                             action = "Paused · provider attempt"
                         branch.update(status="paused", current_action=action, reason=reason)
                     _finish_step(record)

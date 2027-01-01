@@ -75,11 +75,7 @@ with sync_playwright() as playwright:
     # On the real Session page, Download is directly after Play and uses
     # exactly the same 28px hit target and button-to-button gap.
     page.goto(
-        ui
-        + "/session?session_log="
-        + quote(session_id, safe="")
-        + "&path="
-        + quote(path, safe="")
+        ui + "/session?session_log=" + quote(session_id, safe="") + "&path=" + quote(path, safe="")
     )
     toolbar = page.locator("#session-page-controls .session-heading-actions")
     play = toolbar.get_by_role("button", name="Resume Session 1")

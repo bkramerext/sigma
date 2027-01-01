@@ -538,7 +538,11 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _exercise_scheduler_roles(
-        self, *, invalid_vertex: bool, clipped_vertex: bool = False, unknown_vertex_usage: bool = False
+        self,
+        *,
+        invalid_vertex: bool,
+        clipped_vertex: bool = False,
+        unknown_vertex_usage: bool = False,
     ):
         path, session_id = await self._start_fixture()
         routes = []
