@@ -121,14 +121,18 @@ with sync_playwright() as playwright:
         return [style.backgroundColor, style.backgroundImage,
                 style.borderColor, style.borderRadius];
     }"""
-    play.hover()
-    play_hover = play.evaluate(hover_style)
-    download.hover()
-    download_hover = download.evaluate(hover_style)
-    assert play_hover == download_hover, (play_hover, download_hover)
+    # Shared workspace-icon-button styling transitions over 120ms. Compare
+    # the real settled hover state, not two different animation frames.
+    hover_states = []
+    for control in (play, download, settings):
+        control.hover()
+        expect(control).to_have_css("border-top-color", "rgb(172, 112, 84)")
+        hover_states.append(control.evaluate(hover_style))
+    assert hover_states[0] == hover_states[1] == hover_states[2], hover_states
     with page.expect_download() as download_info:
         download.click()
     assert download_info.value.suggested_filename.endswith(".md")
+    assert download_info.value.failure() is None
 
     page.goto(url)
     row = page.locator(f"li[data-session-id='{session_id}']")

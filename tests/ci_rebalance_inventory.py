@@ -237,14 +237,18 @@ def check_ci_rebalance_inventory() -> None:
         if kind == "browser":
             # #1612: reverse only the approved Session download regression at its
             # reviewed location. All historical commands and digests stay intact.
-            before_download = "          uv run --with playwright python browser_checks/save_as_contract.py\n"
+            before_download = (
+                "          uv run --with playwright python browser_checks/save_as_contract.py\n"
+            )
             download_fixture = (
                 "          # Exercise the real Session header download and stop/resume against the same offline API.\n"
                 "          SIGMA_PAUSED_UI=http://127.0.0.1:5173 "
                 "SIGMA_PAUSED_FIXTURE=http://127.0.0.1:8001 uv run --with playwright "
                 "python browser_checks/paused_session_clarity.py\n"
             )
-            after_download = "      # Upload failures must remain release-blocking. A single retry handles\n"
+            after_download = (
+                "      # Upload failures must remain release-blocking. A single retry handles\n"
+            )
             serial = _replace_once(
                 serial,
                 before_download + download_fixture + after_download,
