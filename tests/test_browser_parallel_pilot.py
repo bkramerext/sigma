@@ -27,12 +27,16 @@ class BrowserParallelPilotTests(unittest.TestCase):
         raw = pilot.WORKFLOW.read_text(encoding="utf-8")
         fixtures = pilot.inventory(raw)
         self.assertEqual(len(fixtures), 16)
-        self.assertEqual(sum(len(row.scripts) for row in fixtures), 28)
+        self.assertEqual(sum(len(row.scripts) for row in fixtures), 31)
         self.assertIn(
             "provider_session_generation.py",
             next(row.scripts for row in fixtures if "model_availability.py" in row.scripts),
         )
         self.assertEqual({row.group for row in fixtures}, {1, 2, 3, 4})
+        self.assertIn(
+            "paused_session_clarity.py",
+            next(row.scripts for row in fixtures if "save_as_contract.py" in row.scripts),
+        )
         with self.assertRaises(ValueError):
             pilot.inventory(raw.replace("python browser_checks/save_as_contract.py", "true"))
         with self.assertRaises(ValueError):

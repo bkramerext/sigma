@@ -543,7 +543,11 @@ function stoppedSessionGuidance(session: ResearchSession): { cause: string; next
     : [];
   const contextDiagnosis = [message, ...contextBranchReasons].join(' · ');
   if (/clipped|output.token limit/.test(evidence))
-    return { cause: 'The provider response was clipped before a complete research finding was saved.', next: 'Review provider allowance and session limits before resuming. Another provider call can consume allowance.' };
+    return {
+      cause: session.current_action === 'Paused · output limit' && /output was clipped/i.test(message)
+        ? message : 'The provider response was clipped before a complete research finding was saved.',
+      next: 'Review the original attempt settlement, per-call output-token limit and model Thinking. Resume only when the safety limits permit a new attempt. Another provider call can consume allowance.',
+    };
   // SIGMA's fixed UTF-8 safety guard is separate from a provider model's
   // token context window. Thinking level does not change this byte guard.
   const modelSelection = session.model || 'Unknown model';
@@ -2892,7 +2896,18 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                   {!guest && canRemove && !pendingAction && !['queued', 'running'].includes(item.status) && confirmRemoveId === item.id && <div className="session-remove-actions"><div className="research-stop-confirm" role="group" aria-label={`Confirm remove Session ${item.session_number}`}><p>{['queued', 'running', 'paused'].includes(item.status) ? `Stop and remove session ${item.session_number}?` : `Remove session ${item.session_number} and its saved work?`}</p><div className="session-remove-confirm-actions"><button type="button" className="text-view-link" data-tooltip={`Confirm removal of Session ${item.session_number}`} disabled={busy} onClick={() => void removeSession(item)}>Confirm</button><button type="button" className="text-view-link" disabled={busy} onClick={() => setConfirmRemoveId('')}>Cancel</button></div></div></div>}
                 </div>
                 {sessionPageId === item.id && sessionHeaderTarget && createPortal(
-                  <div className="session-heading-actions" aria-label={`Session ${item.session_number} actions`}>{runControls}{settingsControl}{settingsFeedback}</div>,
+                  <div className="session-heading-actions" aria-label={`Session ${item.session_number} actions`}>
+                    {runControls}
+                    {!guest && <a
+                      href={`/api/projects/research-sessions/${encodeURIComponent(item.id)}/log/download?${new URLSearchParams({ path })}`}
+                      className="text-view-link text-view-icon workspace-icon-button session-page-download-log"
+                      aria-label="Download session log" data-tooltip="Download full session log, including diagnostics">
+                      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M10 2.5v9m0 0 3.5-3.5M10 11.5 6.5 8M3.5 13v3.5h13V13"/>
+                      </svg>
+                    </a>}
+                    {settingsControl}{settingsFeedback}
+                  </div>,
                   sessionHeaderTarget,
                 )}
                 </div>

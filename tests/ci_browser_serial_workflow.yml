@@ -343,6 +343,8 @@ jobs:
           export SIGMA_BROWSER_BASE_URL=http://127.0.0.1:5173
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/save_as_contract.py
+          # Exercise the real Session header download and stop/resume against the same offline API.
+          SIGMA_PAUSED_UI=http://127.0.0.1:5173 SIGMA_PAUSED_FIXTURE=http://127.0.0.1:8001 uv run --with playwright python browser_checks/paused_session_clarity.py
       # Upload failures must remain release-blocking. A single retry handles
       # transient artifact-service failures without weakening browser tests.
       - name: Preserve browser screenshots and debug logs
