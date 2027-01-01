@@ -1883,6 +1883,21 @@ async def _admitted_role_with_capacity(
         receipt_state = receipt.state if receipt is not None else None
         cancelled = isinstance(exc, asyncio.CancelledError)
         failure_summary = diagnostics.summary(http_status, receipt_state)
+        clipped = (
+            isinstance(exc, IncompleteInference)
+            and receipt is not None
+            and receipt.state == "terminal"
+        )
+        # A terminal clipping reason is not proof of settled usage. Keep an
+        # unknown-usage attempt on the existing conservative recovery path.
+        known_usage = (
+            receipt is not None
+            and not receipt.usage.invalid
+            and receipt.usage.input_tokens is not None
+            and receipt.usage.output_tokens is not None
+        )
+        if clipped:
+            failure_summary += " Provider output limit reached (incomplete response)."
         if not cancelled:
             _LOG.warning(
                 "research role not accepted: session_id=%s attempt_id=%s role=%s model=%s "
@@ -1922,16 +1937,29 @@ async def _admitted_role_with_capacity(
                         saved.update(failure_stage=diagnostics.phase, reason=failure_summary)
                     if isinstance(exc, IncompleteInference):
                         saved["incomplete_reason"] = "max_output_tokens"
+                    if clipped:
+                        saved["output_token_limit"] = route.limits.output_tokens
                     rs._record_guidance_interruption(record, saved, "interrupted")
                     branch = _branch(record, strategy_id)
                     if record["status"] not in TERMINAL:
-                        branch.update(
-                            status="paused",
-                            current_action="Paused · provider attempt",
-                            reason=(
+                        if clipped and known_usage:
+                            reason = (
+                                f"{role.title()} output was clipped at the provider's "
+                                f"{route.limits.output_tokens:,}-token limit. "
+                                "No response was accepted; saved findings are intact. "
+                                "Review the per-call output-token limit, model Thinking and "
+                                "original attempt settlement before resuming. "
+                                "A new request may incur a charge."
+                            )
+                            if isinstance(exc, IncompleteInference) and exc.family == "vertex":
+                                reason = "Vertex returned MAX_TOKENS. " + reason
+                            action = "Paused · clipped response"
+                        else:
+                            reason = (
                                 "The provider did not return a usable response. Saved findings are intact."
-                            ),
-                        )
+                            )
+                            action = "Paused · provider attempt"
+                        branch.update(status="paused", current_action=action, reason=reason)
                     _finish_step(record)
                     rs._save(path, record)
                 elif observed:
